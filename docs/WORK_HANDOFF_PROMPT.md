@@ -21,6 +21,10 @@ git log -5 --oneline
 python3 scripts/verify_upstream.py
 ```
 
+## 桌面输入验收接手 · 2026-11-29
+
+先读[桌面系统输入接续](STATUS.md#桌面系统输入接续--2026-11-29)。macOS 草稿已用同一聚焦 Cocoa 编辑器证明内置布局可切换，目标输入源选中失败。在新登录的隔离 macOS 桌面按[系统步骤](APPLE_NATIVE.md#系统输入接续验收)复验。Windows [#40](https://github.com/ForceMind/ZapIME/pull/40) 保留原系统 profile 门禁和本机 `0804` 的只读对照。隔离会话先查 `0804`，再验实际组字、选词及恢复。
+
 ## 已经完成的本轮交付
 
 同编辑器配置重启使用独立物理单槽 worker 的有界新鲜证明；重复 restart 使旧 generation 失效、保留原 ticket/队列/800ms 预算，最多两次串行读取。普通强保留路径新增三态与生命周期守卫，setter 重入后不能写回旧状态。测试工具入口、生命周期诊断和冻结的 64 条新候选质量语料也已合入。

@@ -26,6 +26,10 @@ Bundle ID `org.zapime.inputmethod.ZapIME`，输入源 `org.zapime.inputmethod.Za
 
 使用同一窗口核对 ZapIME 在 TIS 的启用及可选状态、Cocoa 是否列出该输入源。只发一次系统选择，分别读回 TIS 和编辑器。两处都选中后才验收真实组字、空格选词上屏、英文直通和退格。原输入源和本轮启用项的恢复单独记录。[系统探针草稿 PR #12](https://github.com/ForceMind/ZapIME/pull/12)
 
+**2026-11-29 · macOS 15 Intel 托管 CI。** 固定 PR head `edb4267a248caacb41e4240057d4d34a72b67d95`，实际检出 `1acfa1c3a5c61ab55746a7172bbcc376833c117d`。原生开发包已构建。独立 Cocoa 编辑器成功从 `ABC` 切换到 `U.S.`，TIS 和编辑器同时确认，再切回 `ABC`，并读回 `U.S.` 已禁用。ZapIME 出现在启用列表中并显示可选，Cocoa 也列出该输入源。一次选择返回 `-50`，TIS 和编辑器继续报告 `ABC`，退出码 `78`。原输入源及本轮启用项恢复通过，组字和选词未执行。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46287044724/job/141421946699) · [日志原件](evidence/macos-input-ci-46287044724.log)
+
+同一会话能实际切换内置布局，下一次在干净的 macOS 测试账号先放入开发包，再退出账号并重新登录。通过「系统设置 → 键盘 → 文本输入 → 编辑」添加闪电输入法，从系统输入菜单切换后在 TextEdit 的空文档输入 `nihao`，检查标记组字、空格选出「你好」、英文输入和退格。最后切回原布局并只移除本轮测试输入源，记录系统版本、架构、实际结果及恢复。该步骤用于区分首次启动会话与输入源配置问题，根因尚待确认。
+
 ## iOS
 
 需要 Xcode、XcodeGen、Rust 与 Python。运行：

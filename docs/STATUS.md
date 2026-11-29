@@ -1,5 +1,11 @@
 # ZapIME 项目执行状态
 
+## 桌面系统输入接续 · 2026-11-29
+
+- **macOS**：草稿 [#12](https://github.com/ForceMind/ZapIME/pull/12) 的新系统对照成功在同一 Cocoa 编辑器切换 Apple 内置布局并清理。ZapIME 依然返回 `-50`，组字和选词未运行。下一步是已放入测试包的新登录会话，[操作与日志](APPLE_NATIVE.md#系统输入接续验收)。
+- **Windows**：本机只读 TSF 独立进程读到 `0804`，历史 CI 无 `0804`。实际 profile、切换及上屏继续在隔离运行环境核对。[草稿 #40](https://github.com/ForceMind/ZapIME/pull/40) · [只读对照提交](https://github.com/ForceMind/ZapIME/commit/08d30ac67b363e421d3ba0f428c7801873c89fd7)
+- 两端的正式签名、系统级上屏验收和安装发布仍待完成。
+
 ## 当前接续 · 2026-11-19（America/Los_Angeles）
 
 固定依赖与工具面板测试观察修复（PR #122 / #123）已整合至 main `c9207de739d6d1872502694826a69b8d29d4540e`。本轮完整 CI 验收固定 head `60beadee4af411541fc716fbb3bc0eb74b769591`、实际 checkout `95d93e4b6fc2dbd51cb4e2446d705c54a9166f33`，两者 tree 均为 `d4b891619c7a162e0d60db230bfadaed2b419c84`；八条工作流均在 attempt 1 最终 SUCCESS。[完整结果、原件与开发包核验](evidence/ci-recovery-20261119/README.md)。8/8 结论仅绑定上述 head / checkout / tree；集成和后续文档提交另作接续检查点，不称对新 SHA 重新跑完本轮 CI。
