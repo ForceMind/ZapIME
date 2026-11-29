@@ -1,5 +1,11 @@
 # ZapIME 项目执行状态
 
+## 桌面系统输入接续 · 2026-11-29
+
+- **macOS**：草稿 [#12](https://github.com/ForceMind/ZapIME/pull/12) 已证实内置布局可切换、目标 bundle 启动后存活。最新复验在独立进程中看到父输入源保持禁用，拼音模式已启用。五秒后补启用一次仍同样，选择及上屏未运行，原状态恢复成功。当前阻塞为缺少新登录、可通过系统设置操作的独立 Mac 桌面。[操作、归档和日志](APPLE_NATIVE.md#系统输入接续验收)
+- **Windows**：本机只读 TSF 独立进程读到 `0804`，历史 CI 无 `0804`。同次 x64 开发归档已核对。实际 profile、切换及上屏仍需获准的隔离交互桌面。[草稿 #40](https://github.com/ForceMind/ZapIME/pull/40) · [Windows x64 开发归档](https://github.com/ForceMind/ZapIME/actions/runs/46289078454/artifacts/15321516979)
+- 两端的正式签名、系统级上屏验收和安装发布仍待完成。
+
 ## 当前接续 · 2026-11-19（America/Los_Angeles）
 
 固定依赖与工具面板测试观察修复（PR #122 / #123）已整合至 main `c9207de739d6d1872502694826a69b8d29d4540e`。本轮完整 CI 验收固定 head `60beadee4af411541fc716fbb3bc0eb74b769591`、实际 checkout `95d93e4b6fc2dbd51cb4e2446d705c54a9166f33`，两者 tree 均为 `d4b891619c7a162e0d60db230bfadaed2b419c84`；八条工作流均在 attempt 1 最终 SUCCESS。[完整结果、原件与开发包核验](evidence/ci-recovery-20261119/README.md)。8/8 结论仅绑定上述 head / checkout / tree；集成和后续文档提交另作接续检查点，不称对新 SHA 重新跑完本轮 CI。

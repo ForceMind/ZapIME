@@ -1,0 +1,19 @@
+2026-11-29 17:58:00.332 InputProbe[5532:20254] TISFileInterrogator updateSystemInputSources false but old data invalid: currentCacheHeaderPtr nonNULL? 0, ->cacheFormatVersion 0, ->magicCookie 00000000, inputSourceTableCountSys 0
+Keyboard Layouts: duplicate keyboard layout identifier -17410.
+Keyboard Layouts: keyboard layout identifier -17410 has been replaced with -28673.
+Keyboard Layouts: duplicate keyboard layout identifier -30769.
+Keyboard Layouts: keyboard layout identifier -30769 has been replaced with -28674.
+Keyboard Layouts: duplicate keyboard layout identifier -14934.
+Keyboard Layouts: keyboard layout identifier -14934 has been replaced with -28675.
+TIS register pid=5532 status=0 visibleInRegistrar=1
+TIS prepare pid=5532 parentBefore=0 modeBefore=1 parentEnable=0 modeEnable=0
+TIS editor pid=5543 parentEnabled=0 modeEnabled=1 beforeAnyMutation=1
+BLOCKED: independent editor did not read both ZapIME sources enabled
+TIS cleanup selectionRestored=1 inputsRestored=1
+TIS settled enable pid=5564 parentBefore=0 modeBefore=1 parentEnable=0 modeEnable=0
+TIS editor pid=5565 parentEnabled=0 modeEnabled=1 beforeAnyMutation=1
+BLOCKED: independent editor did not read both ZapIME sources enabled
+TIS cleanup selectionRestored=1 inputsRestored=1
+TIS prepare cleanup select=0 mode=0 parent=0
+TIS fresh cleanup pid=5568 selectionRestored=1 parentEnabled=0 modeEnabled=1 inputsRestored=1
+IMK system trace status=0 matchingEvents=0
