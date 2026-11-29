@@ -4,7 +4,7 @@
 
 ## 一次准备
 
-1. 选定一份已经下载核验的 ARM64 产品 APK，记录 source commit、APK SHA256、签名证书 SHA256、模型清单，以及 S25 型号、Android/One UI、存储、网络状态。固定候选身份见[候选试用](CANDIDATE_RANKING_TRYOUT.md)，旧版说明只代表各自固定字节。只装产品包，不装 CI test-only 包。
+1. 从[本轮安卓候选](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md#上线前安卓候选包)取得 ARM64 产品 APK，记录源码提交、APK SHA-256、签名证书 SHA-256、模型清单，以及 S25 型号、Android/One UI、存储、网络状态。登录和自动同步按[实体双机清单](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md#实体双机验收)另用注入目标 OIDC 配置的候选。本机恢复和手动同步按本表第 10 至 12 项执行。
 2. 先在旧 App 分别保存个人资料备份、同步密钥恢复文件及各自恢复码；它们用途不同。独立保留原文件并在安全环境验证可读。签名不一致时保留旧 App 和资料；正式签名、覆盖升级或卸载保留尚不能假定通过。
 3. 使用合成文字和专门测试资料；不在唯一真实资料上验证空库恢复或冲突。用户手机不运行 GitHub 模拟器专用清库、root、临时 CA、UID 防火墙或全局日志脚本。
 4. 候选 8M 随包固定，语音 X-ASR/VoiceKey 各自显式导入可信模型；先记录默认 X-ASR，再测试可选 VoiceKey。准备后开启飞行模式验证离线功能。

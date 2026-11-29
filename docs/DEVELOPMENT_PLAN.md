@@ -10,6 +10,20 @@
 
 本版更新近期交付优先级，不取消原有四端输入、数据归属、同步和恢复目标。原始完整规划按原文件字节保留在 [2026-10-20 基线计划](DEVELOPMENT_PLAN_BASELINE_20261020.md)。工程实施同时遵循 [AGENTS.md](../AGENTS.md)、[架构](ARCHITECTURE.md)、[技术决策](DECISIONS.md)及新增 [ADR-020](ADR_020_VOICEKEY_DELIVERY.md)。事实进度以 [STATUS](STATUS.md) 和对应提交证据为准；本文件中的目标不是已实现功能。
 
+## 上线执行顺序 · 2026-11-29
+
+安装器与后台已通过隔离环境验收。上海服务器由部署者执行，手机试用准备可与服务器部署并行。以下按依赖顺序推进，每项以实际回读为准。
+
+| 顺序 | 工作 | 完成条件 |
+| --- | --- | --- |
+| 1 | Android 候选包和验收准备 | 下载核验 ARM64 开发 APK，保留准确的构建来源、包名、证书指纹和校验值。先做离线试打，按双机清单准备合成账户、资料及稳定签名。见[候选包](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md#上线前安卓候选包)和[双机清单](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md#实体双机验收)。 |
+| 2 | 上海服务器与后台现场 | 部署者运行[同一个安装向导](SERVER_DEPLOY.md#上海服务器安装命令)，核对真实域名、HTTPS、R2、OIDC 和管理员登录。用两种角色核对资料隔离、词库和剪贴板、审计、封禁和解封。实际密码重置需登录服务适配器。 |
+| 3 | 目标环境的同版同签 APK 与实体双机 | 取部署生成的公开 Android 配置，构建并签名。验证实际 APK 证书对应公网 App Link，新账户自动同步、网页改词到两部手机、旧账户恢复原密钥后再迁移。恢复或导入的可信存量首次同步保留独立门禁 [#77](https://github.com/ForceMind/ZapIME/issues/77)。 |
+| 4 | 空实例灾备、合并与签名候选 | 在隔离的空实例恢复生产备份，包含数据库、对象归档和同一托管主密钥，确认资料可读且可继续同步。审查待合并的分支，完成稳定签名包、升级与回滚证据。 [服务器灾备](SERVER_DEPLOY.md#全新服务器--更换-r2-存储桶) · [发布流程](RELEASING.md) |
+| 5 | Android 真机体验与发布 | 在 S25 完成长输入、九键候选、时延和资源验收，同机对比 X-ASR 与 VoiceKey，记录间歇组字或资料页问题现场。发布门禁齐备后按单独批准的范围发布。 [集中验收单](S25_ACCEPTANCE_CHECKLIST.md) · [稳定性 #38](https://github.com/ForceMind/ZapIME/issues/38) |
+| 6 | 其他三端及四端资料 | Windows、macOS、iOS 分别完成系统输入和安装签名。随后验证四端资料互通、设备配对、冲突处理、历史密钥恢复及灾备。 [Windows #41](https://github.com/ForceMind/ZapIME/issues/41) · [Apple 原生](APPLE_NATIVE.md) |
+| 7 | 离线语音精简和英语伴学 | 按已定方案分别验证自然语音精简、关键内容保留、真实本机译文和显式收藏。 [离线语音 #113](https://github.com/ForceMind/ZapIME/issues/113) · [英语伴学](ENGLISH_LEARNING.md) |
+
 ## 当前执行接续（2026-11-19）
 
 PR #122 / #123 的固定依赖恢复与工具面板测试观察修复已整合，功能检查点为 `c9207de739d6d1872502694826a69b8d29d4540e`。本轮八条工作流 attempt 1 全部 SUCCESS，绑定固定 head `60beadee`、实际 checkout `95d93e4` 和共同 tree `d4b8916`；[精确来源与完整验收](evidence/ci-recovery-20261119/README.md)单独记录，不将后续集成或文档 SHA 称为重新跑完本轮 CI。
