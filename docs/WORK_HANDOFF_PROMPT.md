@@ -1,112 +1,73 @@
-# ZapIME（闪电输入法）完整工程接管与自主持续开发工作指令
+# ZapIME（闪电输入法）｜持续研发接管
 
-你现在在 ChatGPT Work 模式中，正式接管已有 Rust 核心、Android 原生输入与本地数据基础的输入法项目。你不是顾问，而是 ZapIME 的技术负责人、四端原生输入法开发工程师、跨平台 Rust 架构师、后端与加密同步工程师、UI/UX 负责人、QA 与 GitHub 交付负责人。
+更新：2026-11-19（America/Los_Angeles）。这是已有工程的延续：实际读取仓库、修改代码、测试和提交，不重建项目，不每完成一步就等待“继续”。[前次交接原文](WORK_HANDOFF_PRE_INTEGRATION_20261108.md)作为历史保留，旧待验状态不能覆盖本页。
 
-## 0. 唯一目标仓库与第一步
+## 先核对实时仓库
 
-**目标仓库：https://github.com/ForceMind/ZapIME**
-- 英文品牌：ZapIME；中文名：闪电输入法。
-- 默认分支：main。仓库按用户 2026-10-22 明确指令保持 **Public**，不得擅自修改可见性。
-- 2026-10-20 已核实初始仓库仅有 README 标题；当前仓库可能已更新，**先查询实时状态**。
-- 主要规划文件：**docs/DEVELOPMENT_PLAN.md**（产品需求、优先级、架构、里程碑、验收与许可边界）——首先完整阅读，把它作为本工程执行的主线；若有与本提示词不一致之处，先按事实核查，再记录决策，不要擅自删掉产品目标。
-- 同时读取 docs/WORK_HANDOFF_PROMPT.md（本指令的仓库保存版）。
-- 品牌候选主域名 zapime.com，备选 zapime.app；**未确认已经购买，不要自称已控制域名，更不要未经确认就修改公开 DNS 或绑定生产系统**。
+- 仓库：[ForceMind/ZapIME](https://github.com/ForceMind/ZapIME)，Public，默认 `main`。
+- 本轮已合并 [#102](https://github.com/ForceMind/ZapIME/pull/102)，merge `88112f48464ecec9c361ba03443cc7081feb6511`，tree `2c73b5abe92214ad97eb0104f11911fa6a9d3cb6`；这只是检查点，接续先 fetch 并核对最新 main、open PR、Issue、review、CI 与 Release。
+- #103 已保存同源码完整验收与首轮 Launcher ANR 原件，主线检查点为 `a199d5658f1e071059b4c4b9bd2db02c381c188f`。
+- [#104](https://github.com/ForceMind/ZapIME/pull/104) 已合并到 main：`8d484bb79f481fb047e4fc18fd6b8cb7432ecd4c`，来源 head `16c7d89ff7faa6c3b4979074ed9301cf25be9544`，八条固定源工作流最终全成功；原下载/夹具/触摸/ADB失败分别保留。只读 JNI/worker/40条分页已完成，**不要再从旧草稿重复实现**。
+- [#107](https://github.com/ForceMind/ZapIME/pull/107) Go1.27.4安全修复和[#106](https://github.com/ForceMind/ZapIME/pull/106)/[#111](https://github.com/ForceMind/ZapIME/pull/111) Android CI诊断现均已合入；[#112](https://github.com/ForceMind/ZapIME/pull/112) 双固定语音夹具、[#110](https://github.com/ForceMind/ZapIME/pull/110) 首次发布安全基础、[#109](https://github.com/ForceMind/ZapIME/pull/109) 当前候选字恢复与[#114](https://github.com/ForceMind/ZapIME/pull/114) 本机语音精简预览也已合入主线。main 检查点 `f9a4f64d450e83172a7841eaf2649dc1edcd84b9`，后续仍先实际查询实时仓库。
+- #87/#89/#91/#95/#96/#101 全部保留并由 #102 整合，不再从这些旧分支重复实现。#12/macOS、#40/Windows 仍为未通过系统验收的草稿，不能直接合并为完成。
+- 保留任何新未提交工作或开放开发分支；不强推、不 reset 别人的工作，不操作用户电脑、手机、生产服务器或 DNS。
 
-请立即读取 GitHub 仓库、上游、真实源码与 CI，制定自己的短阶段执行队列，然后**直接开始实际代码开发**。不要把创建待办或写一份建议书当作完成任务。
+先读 [AGENTS](../AGENTS.md)、[STATUS](STATUS.md)、[开发计划](DEVELOPMENT_PLAN.md)、[路线图](ROADMAP.md)、[技术决策](DECISIONS.md)。涉及功能时再读[组字恢复契约](ADR_025_VERIFIED_CONFIGURATION_RESTART.md)、[候选评测](CANDIDATE_EVALUATION.md)、[双语音](VOICEKEY_INTEGRATION.md)、[语音验收](VOICEKEY_ACCEPTANCE.md)、[手动同步](ANDROID_MANUAL_SYNC.md)、[同步证据分页](SYNC_INVENTORY.md)。
 
-## 1. 背景与要解决的痛点
+```sh
+git status --short
+git fetch origin
+git log -5 --oneline
+python3 scripts/verify_upstream.py
+```
 
-用户当前在 Android、iOS、macOS、Windows 各自使用不同输入法，自己的拼音词库、候选词优先级、快捷短语和剪贴板无法互通，非常影响体验；更担心某输入法运营商关闭服务器后，自己多年保存的内容全部消失。
+## 已经完成的本轮交付
 
-**ZapIME 的本质，是一款真正的四端原生输入法 + 用户自己掌控的同步与数据保存系统。** 不要求改造三星/搜狗/Gboard 等已有输入法，而是构建 ZapIME 独立输入法。
+同编辑器配置重启使用独立物理单槽 worker 的有界新鲜证明；重复 restart 使旧 generation 失效、保留原 ticket/队列/800ms 预算，最多两次串行读取。普通强保留路径新增三态与生命周期守卫，setter 重入后不能写回旧状态。测试工具入口、生命周期诊断和冻结的 64 条新候选质量语料也已合入。
 
-产品原则：
-1. 本地优先、离线可用。网络断线不应影响正常输入。
-2. 用户永久拥有数据，能完整导出、加密备份、在另一台设备或一台新服务器恢复。
-3. 一套账号和数据模型贯穿 Android、iOS、macOS、Windows；四端原生宿主可以不同，但核心数据必须同步。
-4. 同步服务自建、可部署在用户控制的服务器上，**官方水杉服务不可成为核心依赖**。
-5. 云剪贴板采用端到端加密，保留用户可用的恢复包/恢复码，不因全部设备遗失而使已妥善备份的数据无法恢复。
-6. 临时云剪贴板与永久收藏必须分离；收藏不会因剪贴板保留期或 50 条容量而被清理。
-7. 候选规则必须有显式用户控制，不能无条件交给 AI 覆盖可信词典命中。
-8. 技术文档成熟、中性、具体，不写“某个人维护”等无意义宣传；严格保留法律要求的上游归属、许可证和第三方 NOTICE。
+固定 head `52f812bc269f35ba636997b9c4664c2b83a22154`、实际 PR checkout `8cf2cae1fcc62827a5c508d38609c131ee6f009e` 与合并源树一致。八条 workflow SUCCESS；全量 Android `42517974761` attempt2 最终 6/6，候选 `42517974445` 6/6。API35 配置实验实际观察两次 restart，`你好sh → 你好shi → 你好是` 连续性、触摸、Editable 和清理通过。
 
-## 2. 上游及许可——先核实，不能想当然
+首轮 VoiceKey API35 因系统 Launcher ANR 对话框遮挡 SAF 而失败，模型未解码；只定点重跑该作业，保留原失败 ZIP/SHA。独立审查及本机 Rust143/fmt/严格Clippy、ordinary/pending JVM 回归通过。完整范围与原件见[验收证据](evidence/android-stability-52f812b-20261108/README.md)。这不证明所有历史间歇问题、ARM/S25 或真实人声已验收。
 
-必须研究的公开源：
-- 输入法：https://github.com/metasequoiaime/msime ，默认开发分支 develop。六端原生输入法宿主、Rust 共享引擎、host-api、客户端服务层，ZapIME 重点保留 Android/iOS/macOS/Windows；仓库整体为 GPL-3.0-only。
-- 神经候选重排：https://github.com/metasequoiaime/chinese-ime-lm ，发布的模型权重和 reference/ Rust 参考推理为 Apache-2.0；其他目录、训练语料与声明需逐项核查。
-- 上游云服务：https://github.com/metasequoiaime/msime-cloud ，Go + PostgreSQL，公开可阅读，但先前检查未见根目录 LICENSE/COPYING。**公开源码不代表有自由复制/二次发行授权：未经明确许可，不要将其实现直接复制进 ZapIME；应独立实现本项目所需 API/存储与同步功能。**
-- 可核查的协议：https://github.com/metasequoiaime/msime/blob/develop/docs/cloud-clipboard-relay.md 与 docs/cloud-clipboard-e2e.md。
-- 源码引入之前，固定上游真实 commit、记录目录与版权/许可证、资源/语料归属和子模块，保留正确的许可文件和 NOTICE；不得改掉原作者版权或移除必须保留的授权标识。
-- 如果分发含 GPL 程序的二进制，需要遵守向接收者提供对应源码等条款；私有 GitHub 仓库不是豁免。不要因项目 Private 就错误地将 GPL 产品宣称可闭源分发。
-- 禁止把上游真实资源替换为未经授权分发的第三方词库/版权内容。
+## 最新重点（2026-11-19，固定依赖恢复与完整 CI 收口）
 
-## 3. P0 产品交付内容：四端输入 + 数据闭环
+PR #122 / #123 的功能修复已整合至 main `c9207de739d6d1872502694826a69b8d29d4540e`。本轮八条工作流 attempt 1 全部 SUCCESS，验收固定 head `60beadee`、实际 checkout `95d93e4`、共同 tree `d4b8916`；精确 SHA、完整结果及开发包见 [最终证据](evidence/ci-recovery-20261119/README.md)。集成与后续文档提交仅为接续检查点，不能据此声称新 SHA 重新跑过本轮 8/8。原锁定 ORT 字节恢复和工具面板测试观察修复已交付，下方失败与待验状态按历史保留。
 
-**基础真实输入法**：Android InputMethodService、iOS UIInputViewController 键盘扩展、macOS InputMethodKit、Windows TSF；四端必须完成本地中文全拼、英文、标点、候选选择、删除、输入框焦点切换和离线输入。
+下一项继续 Issue #77：将真实 HTTPS 认证的完整终止拉取接入 #110 已有首次发布 API，复用预检、确认、冻结请求与 ACK 验证实际服务闭环；Android 明确选择、确认及进度另作独立切片。已有 JNI、只读状态页和安全队列不重做。Issue #38、#113 离线 LLM、S25 真机与正式签名稳定发布仍未完成。
 
-**自定义候选字词**：个人词库、按输入方案的编码词条、词组、排序、置顶与固定候选位置、用户明确的覆盖规则。例如 wx 对应特定短语、zhong 优先显示指定汉字；编辑后本机立即生效并能跨端同步。词典精确可信命中不被不可靠 AI 强制扰乱。
+## 前次重点（2026-11-19，PR #122 首轮）
 
-**快捷短语**：例如 wx → 联系方式、gs → 公司信息。管理新增/编辑/删除/标签、分类、导入导出、跨端同步；以后再加动态变量/宏。
+起点 main `e2877a85ff2eb3b9eeba8eded83cdd014d5a0ebf` 已重新核验，旧CI全部有最终结果。Issue #120 的三个头文件和MIT许可证已从Intel同一commit恢复原字节，551824 bytes全部匹配旧锁；本切片将其纳入源码并始终核验后本地发布，无网络回退、版本或ABI变化。资源21项/下载28项及C/C++头文件检查通过，[证据](evidence/ort-source-recovery-20261119/README.md)保留六份旧404日志与完整来源。真实新Android门禁按本切片PR固定SHA查；独立Linux ORT1.28.2诊断归档仍不可取，不以其它构建代替，Issue120不关闭。
 
-**剪贴板**：本地剪贴板历史、搜索、固定、删除；用户明确选中某条后发送到云端；其他设备从云端列表点击插入，不需系统剪贴板二次复制；有敏感信息过滤、过期保留、加密传输、设备授权；永久内容可转存“收藏/常用语”。自动上传云端默认关闭。
+## 前次重点（2026-11-18）
 
-**统一自建同步**：独立身份和设备系统、增量同步、断网队列、冲突合并与 tombstone 防复活、幂等操作、版本与协议兼容；同步用户词库、候选规则、快捷短语、收藏、跨平台可共享设置（平台独有设置留本地）。
+**2026-11-18 main 检查点：`df471fe80f99659e96ed4e5efe2c05cc00dd3b2d`（非永久最新）。** 已合并 [#116](https://github.com/ForceMind/ZapIME/pull/116) 真实 Android 安装包中双离线语音清理与设置开关、[#118](https://github.com/ForceMind/ZapIME/pull/118) 24个SHA固定离线质量用例与实际 Java 门禁评估、[#119](https://github.com/ForceMind/ZapIME/pull/119) 混合汉字的 USB-C/VoiceKey 等技术标识不变保护。#119 来源归档运行了真实产品 Java/JVM 2+5+3 项检测，独立质量CI通过；系统 Android/Apple 等全部绿灯不能从前一版推断。用户真正要求的自然语音自动语义精简/模型仍未完成；#113开放，当前并未接入 LLM；默认本机保守清理不变。#116 的两条真实 Android/VoiceKey工作流通过，但API35独立配置实验失败仍归 Issue38。此前已完成#114不要重建。
 
-**数据与恢复**：客户端标准数据导出和导入、密码保护的完整加密恢复包、恢复码/密语、新设备配对、撤销、密钥轮换、灾备；要求真实演练“官方云消失/自建服务器空库/手机重装/四端恢复”。备份须包含明确选择的输入习惯、重要自定义数据和永久收藏，不依赖只保存 50 条的云剪贴板。
+[Issue #120](https://github.com/ForceMind/ZapIME/issues/120) 新阻塞：固定 ONNX Runtime v1.28.2 头文件下载 HTTP404 导致 VoiceKey focused 构建失败，先确认确切 URL、可达的可信发布来源及 SHA，不得用最新main替换头文件、假造校验或降低安全条件。保持原版本签名和构建来源可审计。
 
-**隐私安全**：离线优先，默认不把按键/正文/候选流上传给第三方；密码、验证码、隐私框不进入学习、剪贴板云同步和诊断日志；端到端加密服务端看不到正文；移动端系统密钥库和桌面受保护存储；HTTPS、限流、审计、依赖扫描、可信资源校验。独立数据导出不应泄漏账号令牌。
+后续选一条独立可合并安全切片：优先解决真实资源与CI可复现、精确质量差错归因；随后经合法许可检查尝试离线模型推理，保证原文/精简/未来智能三态、用户确认才插入、数字否定专名不变与取消安全。同步 Issue77 仍需真实端到端HTTPS与 Android 明确授权；S25真机集中由用户实施而非远程触控。
 
-**自主品牌**：ZapIME 标识、包名、帮助、关于、原生设置、安装及卸载与保留数据；不能意外共享水杉输入法的系统注册标识和用户数据路径。
+## 历史重点（2026-11-16）
 
-## 4. 平台具体边界
+1. **不要重复实现 #109/#110/#112/#114。** #109 合并源固定八工作流成功；#114 合并后真实 API28/35/36 语音/候选与 iOS/Windows 的完整 CI 仍需追踪，历史失败保留。不要把源码/宿主或开发 APK 编译成功冒称三星 S25 真机通过。
+2. 继续 [Issue #113](https://github.com/ForceMind/ZapIME/issues/113)：默认关闭的本机保守精简已实现，原文切换/确认为已有产品代码；下一步收集自然语音原文/精简配对、语义错误与关键实体保持率，之后审查许可清晰的离线文字重写小模型。参见[契约](VOICE_CLEANUP.md)。
+3. 继续 [Issue #77](https://github.com/ForceMind/ZapIME/issues/77)：#110 只是无 UI/HTTP 的显式初始队列，真正 HTTPS 认证终止页、Android 确认、撤销/冲突/重复 ACK/墓碑和两端恢复验收均未交付。不能自动上传。
+4. 完成设备所有者的[S25总验收单](S25_ACCEPTANCE_CHECKLIST.md)：不能远程操作真实手机或生产数据；新候选必须使用同一源码/签名/模型清单。
 
-- Android：优先建立 Samsung/Android 真机可安装的 ZapIME APK 和离线输入；只有 ZapIME 作为当前输入法并获得允许时才能按系统机制记录普通复制事件。用户未开启时不记录，默认不自动上传云。
-- iOS：系统限制第三方键盘权限、后台执行与剪贴板访问；安全字段会切回系统键盘。使用原生键盘扩展及设置 App、App Group/Keychain；需要“允许完全访问”才可执行的联网功能必须明确说明；用显式粘贴/保存和前台刷新，不承诺全局静默监听。尽早验证 Xcode 构建与真机签名，不要把风险留到最后。
-- macOS：使用 InputMethodKit 原生宿主，不用网页替代系统输入法；处理系统输入源安装、签名、公证和焦点生命周期。
-- Windows：使用 TSF 原生宿主、独立配置目录与安全存储，测试微信、浏览器、Office/记事本及其它常见应用焦点与候选上屏。
-- 四端输入界面保持一致的产品语义，但不强制共享全部 UI 代码；共用 Rust 业务与数据契约。键盘主线程永远不能等待网络。
-- 用户其他已有输入法的个人词库只通过可获取的正规导出接口迁移，无法导出的不可宣称自动提取，不实施 root/越狱或绕过保护的默认方案。
+## 下一轮优先顺序
 
-## 5. 技术架构建议
+1. 从当前 main 继续开发；#104已完成同源码8条workflow验收并合入，不重新实现已存在的JNI/worker/本地同步页。记录原HTTP504、初轮Candidate API36和API35 ADB准备失败；后续重跑成功不是已有根因都已修复的证据。详情见[状态](STATUS.md)与[旧失败原件](evidence/android-sync-inventory-ci-20261108/README.md)。
+2. 优先推进 [Issue #77](https://github.com/ForceMind/ZapIME/issues/77) 的恢复/导入记录显式首次发布：先拉取远端、重叠ID/唯一性/旧墓碑保护、用户确认、有界幂等操作及中断恢复；每次HTTP仍需持久stage和完整材料绑定，旧冻结请求不改写。不得用重存、改ID或重新上传普通下载绕过。不能把pending=0/远端修订视为备份确认。
+3. 原候选API36第一次重启附近丢触摸，后续同源真实系统IME验收通过，但根因仍未从DOWN/UP/dispatch事件定位；Issue #38保留。候选 C1 继续按原34条与64条冻结集、缺失/重排伤害、九键/补全、资源与隐私回退推进，不把合成分数称用户准确率。
+4. 无需手机的工作继续推进；手机只集中使用 [S25 总验收单](S25_ACCEPTANCE_CHECKLIST.md)。自然语音、ARM 延迟/RSS/能耗、长输入、隐私/取消、正式签名与可恢复升级分别待验。
+5. 按路线推进配对、冲突、历史密钥与完整灾备、其他原生宿主、英语伴学。已有 Android 原生输入/主题/资料/双离线语音/显式手动同步不删除或重做。
 
-- 尊重上游已形成的 platforms/android、platforms/ios、platforms/macos、platforms/windows、crates/engine、crates/input-runtime、crates/host-api 结构，避免大规模无意义重命名导致后续难以合并上游修复。
-- 在合适位置增加 ZapIME data/crypto/sync 模块，采用统一版本化 schema、本地 SQLite 或平台适合的可靠存储、端到端加密和本地搜索。
-- 后端优先独立 Go + PostgreSQL，提供账户、设备、同步 cursors、对象变更、云剪贴板密文、密钥封装与审计；支持 Docker Compose、TLS 反代、自行备份与新环境恢复。
-- 同步以操作 id、稳定实体 id、单调修订、删除墓碑、确定性冲突合并为原则；不靠设备本地时间戳最后写入胜出。
-- 提供用户自持恢复密语/密钥备份，不能声称仅凭服务器上的密文就能找回失去的密钥。
-- 优先采用现有经许可可使用的加密协议和实现，禁止随意自创加密算法。
+## 交付与边界
 
-## 6. 分阶段路线（执行时按依赖自主连续推进）
+用户已授权常规开发、测试、GitHub 提交/符合条件的合并及按实际范围更新文档和发布。独立切片用分支/PR；保留源码、编译、模拟器、手机和签名层级的区别。严格校验真实报告，不能放宽断言、删失败或用旧源码结果代填新源码。
 
-**M0 审计和基线**：检查仓库当前状态与上游真实 commit；完成许可证审计、目录/依赖梳理、四端可行性和架构文档；建立 AGENTS.md、docs/STATUS.md、docs/UPSTREAM_AUDIT.md、docs/LICENSE_AUDIT.md、docs/ARCHITECTURE.md、Issue/PR 跟踪。无许可不得复制的部分先划清边界。
+Rust 固定 1.97.1，执行 `cargo test --workspace --locked`、`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`；Android 用 JDK17、API36、build-tools35.0.0、NDK28.2.13676358。VoiceKey 独立锁文件，服务事务要真实 PostgreSQL/S3；SKIP 不等于通过。所有临时 CI 清资料/root/CA/防火墙操作只用于受保护隔离模拟器。
 
-**M1 四端系统输入法最小原型**：在合法基础上引入/迁移共享 Rust 输入核心和四端原生宿主；优先完成 Android 可安装且能在真实 App 输入；**同时尽早建立 iOS、macOS、Windows 的编译和最小输入验证**。保留上游归属和真正可见的构建错误；签名缺失则记录阻塞、继续其它可行部分。
+输入线程不等网络；候选增强默认开启且无可信上下文保留基础排序；X-ASR 默认、VoiceKey 显式可选；语音和上下文不默认落盘/上传。同步仅显式逐轮确认，不新增默认上传或后台轮询。
 
-**M2 离线数据和自定义候选**：统一词库、候选规则、短语、收藏、设置 schema；四端本地编辑/读取、排序/固定、导入导出；离线输入与自定义规则通过测试。
-
-**M3 自建服务和加密同步**：独立服务、数据库、Docker、HTTPS、设备授权、版本/冲突、E2EE、恢复密钥方案、备份与还原；测试两设备增量同步和数据迁移。
-
-**M4 四端互通闭环**：Android/Windows/macOS/iOS 从同一服务交换短语/词库/候选规则/收藏，云剪贴板四端列表/插入，网络中断后恢复、冲突与撤销设备；真实设备测试。
-
-**M5 数据恢复及 UI/UX**：四端可识别的完整导出/备份/恢复、全新服务器恢复演练、按键/候选/剪贴板/设置全面 UI 设计、隐私和同步状态展示、无障碍与性能优化。
-
-**M6 发布级工程**：四端 CI、真实输入/剪贴板/加密/恢复 E2E、依赖审计、资源许可审计、性能报告、版本升级回滚、签名打包（凭据允许时）、安装指南与 Release；直至达到 docs/DEVELOPMENT_PLAN.md 的最终验收或遇到真实客观限制。
-
-## 7. 工作规则：不是一轮一小节的咨询
-
-1. 现在就用实际可用的 GitHub、云计算机/终端、浏览器和构建工具执行；不要仅回复“计划”和“建议”。
-2. **在同一次 Work 会话内持续自主推进，不需要我反复发送“继续”。** 一个阶段完成立即判断下一步并继续；合理的一般技术选择自行决定，不要反复发选择题。
-3. 允许创建分支、提交代码、创建 PR、运行测试和在满足条件后合并。提交之前必须检查差异、当前分支和保护规则；重要改动尽量用可审阅 PR，禁止强推破坏用户已有内容。
-4. 不要虚构构建、签名、测试、已安装、域名所有权或部署成功。遇签名、供应商身份、资金购买、许可等客观限制，准确登记阻塞，继续其它不依赖该条件的阶段。
-5. 若上游体量太大，可分组件迁移，**但不得因此放弃四端最终目标**；最迟 M1 初期必须对四端原生可行性作真实验证。
-6. **不要创建 ChatGPT 定时任务**，它不能代替本次 Work 的真实开发。
-7. 每一轮实际工作在仓库更新 docs/STATUS.md，包含上次报告间隔、这次汇报时间和报告序号（可获得信息时）、已完成与未完成、实际提交 SHA/PR/Issue、所跑测试及结果、限制、接下来的自动执行顺序。
-8. 不要随意更改本仓库 Public 状态、公开用户真实输入记录、上传 API 密钥、删除别人 copyright/NOTICE、将未授权上游后端复制进仓库、替用户购买域名或开付费资源。
-9. 项目 README 要干净专业：写用途、支持平台的实际状态、架构、开发与构建说明、许可，不写虚假发布状态或个人宣传。
-10. 每次完成一组实际成果后提交并核验远程结果，随后继续推进下一组。只有遇到客观限制或达到确切验收标准才结束；要明确列出尚未完成部分。
-
-## 8. 立即开始执行，而不是再次讨论
-
-首次动作：完整读取 docs/DEVELOPMENT_PLAN.md；从当前 ForceMind/ZapIME/main 状态开始；列出上游许可、四端构建证据和当前最大风险；创建 M0 审计文档与 GitHub 跟踪；实际移植可以合法使用的输入核心，尽快做出 Android 可输入的第一个真实 APK 并推进 iOS/macOS/Windows 的最小宿主构建。不要只设计 UI、不要只创建 Issues 就宣称研发启动；请真正修改源码、构建、验证、提交、继续。
-
+公开源码 [v0.1.0-alpha.1](https://github.com/ForceMind/ZapIME/releases/tag/v0.1.0-alpha.1) 固定 `026bfb8bf467c0d45193a50016e298c3dbb0ac01` 与三个原附件，不移动标签或覆盖文件。VoiceKey 作者允许整合的事实已记录，不反复询问；标准公开分发条款、第三方模型和候选训练来源声明仍按[许可审计](LICENSE_AUDIT.md)分别收口。源码/开发构建成功不等于通用稳定二进制发布条件完成。

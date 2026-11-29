@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! 四端共享的本地个人数据。修订用于并发校验，时间不决定覆盖胜负。
 #![forbid(unsafe_code)]
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::Path};
 use uuid::Uuid;
 
+pub mod backup;
+pub mod first_publish;
+pub mod inventory;
+pub mod panel;
+pub mod pull;
+pub mod quarantine;
+pub mod schedule;
 pub mod sync;
 
 const MAX_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
@@ -40,6 +47,16 @@ pub enum Error {
     SyncOrder,
     #[error("invalid_sync_acknowledgement")]
     SyncAck,
+    #[error("sync_cursor_mismatch")]
+    SyncCursor,
+    #[error("invalid_sync_history")]
+    SyncHistory,
+    #[error("sync_local_conflict")]
+    SyncLocalConflict,
+    #[error("sync_workspace_binding_mismatch")]
+    SyncWorkspace,
+    #[error("retained_pull_capacity_reached")]
+    RetainedFull,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +179,62 @@ struct Archive {
     sha256: String,
 }
 
+fn parse_archive(bytes: &[u8]) -> Result<Archive, Error> {
+    if bytes.len() > MAX_ARCHIVE_BYTES {
+        return Err(Error::Invalid);
+    }
+    let archive: Archive = serde_json::from_slice(bytes)?;
+    if archive.body.schema_version != 1 {
+        return Err(Error::Version);
+    }
+    if hex::encode(Sha256::digest(serde_json::to_vec(&archive.body)?)) != archive.sha256 {
+        return Err(Error::Integrity);
+    }
+    if archive.body.records.len() > MAX_RECORDS {
+        return Err(Error::Invalid);
+    }
+    let mut seen = HashSet::new();
+    let mut dictionary_keys = HashSet::new();
+    let mut candidate_slots = HashSet::new();
+    let mut candidate_keys = HashSet::new();
+    for record in &archive.body.records {
+        if record.id.is_nil()
+            || record.device_id.is_nil()
+            || record.revision == 0
+            || record.revision > i64::MAX as u64
+            || !seen.insert(record.id)
+        {
+            return Err(Error::Invalid);
+        }
+        record.content.validate()?;
+        if !record.deleted {
+            match &record.content {
+                Content::Dictionary {
+                    scheme, code, text, ..
+                } => {
+                    if !dictionary_keys.insert((scheme, code, text)) {
+                        return Err(Error::Duplicate);
+                    }
+                }
+                Content::CandidateRule {
+                    scheme,
+                    code,
+                    text,
+                    position,
+                } => {
+                    let unique_slot = candidate_slots.insert((scheme, code, position));
+                    let unique_text = candidate_keys.insert((scheme, code, text));
+                    if !unique_slot || !unique_text {
+                        return Err(Error::PositionConflict);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(archive)
+}
+
 pub struct Store {
     db: Connection,
 }
@@ -187,12 +260,16 @@ impl Store {
             CREATE TRIGGER IF NOT EXISTS queue_new_operation AFTER INSERT ON operations BEGIN INSERT INTO sync_queue(operation_id) VALUES(NEW.id); END;
             CREATE TABLE IF NOT EXISTS sync_uploads(operation_id TEXT PRIMARY KEY REFERENCES operations(id),wire TEXT NOT NULL,ack_revision INTEGER);
             CREATE TABLE IF NOT EXISTS sync_versions(record_id TEXT PRIMARY KEY,server_revision INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS sync_received(operation_id TEXT PRIMARY KEY,server_revision INTEGER UNIQUE NOT NULL,fingerprint TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS sync_pending_record ON operations(pending,json_extract(result,'$.id'));
             ")?;
         // 只在旧库升级时回填；每次输入框重开都遍历历史会放大 IO，并使自增序列产生空洞。
         if version < 2 {
             tx.execute_batch("INSERT OR IGNORE INTO sync_queue(operation_id) SELECT id FROM operations ORDER BY rowid;")?;
         }
         tx.execute_batch("PRAGMA user_version=2;")?;
+        panel::prepare_index(&tx)?;
+        quarantine::prepare(&tx)?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -255,28 +332,7 @@ impl Store {
             return Ok(serde_json::from_str(&result)?);
         }
         if !deleted {
-            match &content {
-                Content::CandidateRule {
-                    scheme,
-                    code,
-                    text,
-                    position,
-                } => {
-                    let collision: Option<i64> = tx.query_row("SELECT 1 FROM records WHERE id<>?1 AND json_extract(body,'$.deleted')=0 AND json_extract(body,'$.content.type')='candidate_rule' AND json_extract(body,'$.content.scheme')=?2 AND json_extract(body,'$.content.code')=?3 AND (json_extract(body,'$.content.position')=?4 OR json_extract(body,'$.content.text')=?5) LIMIT 1",params![id.to_string(),scheme,code,position,text],|row|row.get(0)).optional()?;
-                    if collision.is_some() {
-                        return Err(Error::PositionConflict);
-                    }
-                }
-                Content::Dictionary {
-                    scheme, code, text, ..
-                } => {
-                    let duplicate: Option<i64> = tx.query_row("SELECT 1 FROM records WHERE id<>?1 AND json_extract(body,'$.deleted')=0 AND json_extract(body,'$.content.type')='dictionary' AND json_extract(body,'$.content.scheme')=?2 AND json_extract(body,'$.content.code')=?3 AND json_extract(body,'$.content.text')=?4 LIMIT 1",params![id.to_string(),scheme,code,text],|row|row.get(0)).optional()?;
-                    if duplicate.is_some() {
-                        return Err(Error::Duplicate);
-                    }
-                }
-                _ => {}
-            }
+            Self::validate_unique(&tx, id, &content)?;
         }
         let current: i64 = tx
             .query_row(
@@ -308,6 +364,31 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(record)
+    }
+    fn validate_unique(tx: &Transaction<'_>, id: Uuid, content: &Content) -> Result<(), Error> {
+        match content {
+            Content::CandidateRule {
+                scheme,
+                code,
+                text,
+                position,
+            } => {
+                let collision: Option<i64> = tx.query_row("SELECT 1 FROM records WHERE id<>?1 AND json_extract(body,'$.deleted')=0 AND json_extract(body,'$.content.type')='candidate_rule' AND json_extract(body,'$.content.scheme')=?2 AND json_extract(body,'$.content.code')=?3 AND (json_extract(body,'$.content.position')=?4 OR json_extract(body,'$.content.text')=?5) LIMIT 1",params![id.to_string(),scheme,code,position,text],|row|row.get(0)).optional()?;
+                if collision.is_some() {
+                    return Err(Error::PositionConflict);
+                }
+            }
+            Content::Dictionary {
+                scheme, code, text, ..
+            } => {
+                let duplicate: Option<i64> = tx.query_row("SELECT 1 FROM records WHERE id<>?1 AND json_extract(body,'$.deleted')=0 AND json_extract(body,'$.content.type')='dictionary' AND json_extract(body,'$.content.scheme')=?2 AND json_extract(body,'$.content.code')=?3 AND json_extract(body,'$.content.text')=?4 LIMIT 1",params![id.to_string(),scheme,code,text],|row|row.get(0)).optional()?;
+                if duplicate.is_some() {
+                    return Err(Error::Duplicate);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
     pub fn records(&self, include_deleted: bool) -> Result<Vec<Record>, Error> {
         let mut stmt = self.db.prepare("SELECT body FROM records ORDER BY id")?;
@@ -344,64 +425,35 @@ impl Store {
     }
     /// 首版只恢复到空资料库；校验全部完成后一次事务导入，失败不覆盖已有数据。
     pub fn restore_plaintext(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() > MAX_ARCHIVE_BYTES {
-            return Err(Error::Invalid);
-        }
-        let archive: Archive = serde_json::from_slice(bytes)?;
-        if archive.body.schema_version != 1 {
-            return Err(Error::Version);
-        }
-        if hex::encode(Sha256::digest(serde_json::to_vec(&archive.body)?)) != archive.sha256 {
-            return Err(Error::Integrity);
-        }
-        if archive.body.records.len() > MAX_RECORDS {
-            return Err(Error::Invalid);
-        }
-        let mut seen = HashSet::new();
-        let mut dictionary_keys = HashSet::new();
-        let mut candidate_slots = HashSet::new();
-        let mut candidate_keys = HashSet::new();
-        for record in &archive.body.records {
-            if record.id.is_nil()
-                || record.device_id.is_nil()
-                || record.revision == 0
-                || record.revision > i64::MAX as u64
-                || !seen.insert(record.id)
-            {
-                return Err(Error::Invalid);
-            }
-            record.content.validate()?;
-            if !record.deleted {
-                match &record.content {
-                    Content::Dictionary {
-                        scheme, code, text, ..
-                    } => {
-                        if !dictionary_keys.insert((scheme, code, text)) {
-                            return Err(Error::Duplicate);
-                        }
-                    }
-                    Content::CandidateRule {
-                        scheme,
-                        code,
-                        text,
-                        position,
-                    } => {
-                        let unique_slot = candidate_slots.insert((scheme, code, position));
-                        let unique_text = candidate_keys.insert((scheme, code, text));
-                        if !unique_slot || !unique_text {
-                            return Err(Error::PositionConflict);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
+        self.restore_plaintext_checked(bytes, false).map(|_| ())
+    }
+    /// Encrypted local snapshots may only enter a completely fresh, unbound profile.
+    pub fn restore_unbound_plaintext(&mut self, bytes: &[u8]) -> Result<usize, Error> {
+        self.restore_plaintext_checked(bytes, true)
+    }
+    fn restore_plaintext_checked(&mut self, bytes: &[u8], fresh: bool) -> Result<usize, Error> {
+        let archive = parse_archive(bytes)?;
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let count: i64 = tx.query_row("SELECT count(*) FROM records", [], |r| r.get(0))?;
         if count != 0 {
             return Err(Error::NotEmpty);
+        }
+        if fresh {
+            if tx.query_row::<u32, _, _>("PRAGMA user_version", [], |r| r.get(0))? != 2 {
+                return Err(Error::Version);
+            }
+            let state: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM metadata WHERE substr(key,1,5)='sync_')
+                 OR EXISTS(SELECT 1 FROM operations) OR EXISTS(SELECT 1 FROM sync_queue)
+                 OR EXISTS(SELECT 1 FROM sync_uploads) OR EXISTS(SELECT 1 FROM sync_versions)
+                 OR EXISTS(SELECT 1 FROM sync_received) OR EXISTS(SELECT 1 FROM sync_retained_pulls)",
+                [], |r| r.get(0),
+            )?;
+            if state {
+                return Err(Error::NotEmpty);
+            }
         }
         for record in &archive.body.records {
             tx.execute(
@@ -414,7 +466,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(archive.body.records.len())
     }
     /// 只清理临时剪贴板；永久收藏没有过期字段，不参与自动清理。
     pub fn expire_clipboard(&mut self, now_ms: u64, device_id: Uuid) -> Result<usize, Error> {

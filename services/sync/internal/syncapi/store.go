@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-type Store struct{ DB *sql.DB }
+type Store struct {
+	DB      *sql.DB
+	Objects ObjectStore
+}
 
 // 迁移只管理自身表；未来版本必须显式迁移，拒绝降级覆盖未知 schema。
 func (s *Store) Migrate(ctx context.Context) error {
@@ -30,7 +33,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err = tx.QueryRowContext(ctx, `SELECT version FROM zapime_schema WHERE id=1`).Scan(&version); err != nil {
 		return err
 	}
-	if version != 1 {
+	if version != 1 && version != 2 && version != 3 {
 		return errors.New("unsupported_database_version")
 	}
 	_, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS zapime_accounts(
@@ -47,8 +50,18 @@ func (s *Store) Migrate(ctx context.Context) error {
     CREATE TABLE IF NOT EXISTS zapime_operations(
         account_id uuid NOT NULL REFERENCES zapime_accounts(id),operation_id uuid NOT NULL,
         device_id uuid NOT NULL REFERENCES zapime_devices(id),revision bigint NOT NULL,digest bytea NOT NULL,change jsonb NOT NULL,
-        PRIMARY KEY(account_id,operation_id),UNIQUE(account_id,revision));`)
+        PRIMARY KEY(account_id,operation_id),UNIQUE(account_id,revision));
+    CREATE TABLE IF NOT EXISTS zapime_account_keys(
+        account_id uuid PRIMARY KEY REFERENCES zapime_accounts(id),
+        version smallint NOT NULL CHECK(version=1),
+        key_id uuid NOT NULL CHECK(key_id<>'00000000-0000-0000-0000-000000000000'::uuid),
+        material_sha256 bytea NOT NULL CHECK(octet_length(material_sha256)=32),
+        registered_by uuid NOT NULL REFERENCES zapime_devices(id),
+        registered_at timestamptz NOT NULL DEFAULT now());`)
 	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE zapime_schema SET version=3 WHERE id=1`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -94,7 +107,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Identity, error
 		return Identity{}, err
 	}
 	var actor Identity
-	err = s.DB.QueryRowContext(ctx, `SELECT account_id::text,id::text,role FROM zapime_devices WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now()`, hash).Scan(&actor.AccountID, &actor.DeviceID, &actor.Role)
+	err = s.DB.QueryRowContext(ctx, `SELECT account_id::text,id::text,role,expires_at FROM zapime_devices WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now()`, hash).Scan(&actor.AccountID, &actor.DeviceID, &actor.Role, &actor.ExpiresAt)
 	actor.tokenHash = hash
 	if errors.Is(err, sql.ErrNoRows) {
 		return Identity{}, ErrUnauthorized
@@ -151,14 +164,24 @@ func (s *Store) Push(ctx context.Context, actor Identity, op Operation) (Change,
 		if !bytes.Equal(storedDigest, digest[:]) || device != actor.DeviceID {
 			return Change{}, ErrOperationReused
 		}
-		var change Change
-		if err = json.Unmarshal(stored, &change); err != nil {
-			return Change{}, err
+		change, decodeErr := s.decodeChange(ctx, actor.AccountID, stored)
+		if decodeErr != nil {
+			return Change{}, decodeErr
 		}
 		return change, tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Change{}, err
+	}
+	// Existing immutable retries were checked first. Once a descriptor has been
+	// registered, an older API client must not bypass it by submitting a new
+	// operation with a different key ID. No object write happens before this.
+	descriptor, err := readKeyDescriptor(ctx, tx, actor.AccountID)
+	if err != nil {
+		return Change{}, err
+	}
+	if descriptor != nil && descriptor.Descriptor.KeyID != op.KeyID {
+		return Change{}, ErrKeyDescriptorMismatch
 	}
 	var revision int64
 	var kind int
@@ -170,9 +193,11 @@ func (s *Store) Push(ctx context.Context, actor Identity, op Operation) (Change,
 	if revision != op.BaseRevision {
 		var change *Change
 		if len(current) > 0 {
-			if err = json.Unmarshal(current, &change); err != nil {
-				return Change{}, err
+			decoded, decodeErr := s.decodeChange(ctx, actor.AccountID, current)
+			if decodeErr != nil {
+				return Change{}, decodeErr
 			}
+			change = &decoded
 		}
 		return Change{}, &Conflict{change}
 	}
@@ -196,12 +221,16 @@ func (s *Store) Push(ctx context.Context, actor Identity, op Operation) (Change,
 	if storedBytes+cost > 256*1024*1024 {
 		return Change{}, ErrLimit
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO zapime_operations(account_id,operation_id,device_id,revision,digest,change) VALUES($1,$2,$3,$4,$5,$6)`, actor.AccountID, op.OperationID, actor.DeviceID, head+1, digest[:], encoded)
+	persisted, err := s.encodeChange(ctx, change, encoded)
+	if err != nil {
+		return Change{}, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO zapime_operations(account_id,operation_id,device_id,revision,digest,change) VALUES($1,$2,$3,$4,$5,$6)`, actor.AccountID, op.OperationID, actor.DeviceID, head+1, digest[:], persisted)
 	if err != nil {
 		return Change{}, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO zapime_records(account_id,record_id,revision,kind,change) VALUES($1,$2,$3,$4,$5)
-      ON CONFLICT(account_id,record_id) DO UPDATE SET revision=excluded.revision,kind=excluded.kind,change=excluded.change`, actor.AccountID, op.RecordID, head+1, op.Kind, encoded)
+      ON CONFLICT(account_id,record_id) DO UPDATE SET revision=excluded.revision,kind=excluded.kind,change=excluded.change`, actor.AccountID, op.RecordID, head+1, op.Kind, persisted)
 	if err != nil {
 		return Change{}, err
 	}
@@ -229,22 +258,25 @@ func (s *Store) Pull(ctx context.Context, actor Identity, after int64, limit int
 		return Page{}, err
 	}
 	defer rows.Close()
+	var bodies [][]byte
 	for rows.Next() {
 		var body []byte
 		if err = rows.Scan(&body); err != nil {
 			return Page{}, err
 		}
-		var change Change
-		if err = json.Unmarshal(body, &change); err != nil {
-			return Page{}, err
-		}
-		page.Changes = append(page.Changes, change)
-		page.NextCursor = change.Revision
+		bodies = append(bodies, body)
 	}
 	if err = rows.Err(); err != nil {
 		return Page{}, err
 	}
 	rows.Close()
+	page.Changes, err = s.decodeChanges(ctx, actor.AccountID, bodies)
+	if err != nil {
+		return Page{}, err
+	}
+	if len(page.Changes) > 0 {
+		page.NextCursor = page.Changes[len(page.Changes)-1].Revision
+	}
 	return page, tx.Commit()
 }
 
