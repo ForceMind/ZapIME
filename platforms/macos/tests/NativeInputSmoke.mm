@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <vector>
 
+static NSString *const ZapIMEBundleID = @"org.zapime.inputmethod.ZapIME";
 static NSString *const ZapIMEInputSourceID = @"org.zapime.inputmethod.ZapIME.Hans";
 
 static void Pump(NSTimeInterval seconds) {
@@ -58,6 +59,20 @@ static TISInputSourceRef CopySource(NSString *identifier, bool includeDisabled) 
         source = (TISInputSourceRef)CFRetain(CFArrayGetValueAtIndex(sources, 0));
     if (sources) CFRelease(sources);
     return source;
+}
+
+static int EnabledState(TISInputSourceRef source) {
+    CFTypeRef value = source ? TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled) : nullptr;
+    if (value == kCFBooleanTrue) return 1;
+    if (value == kCFBooleanFalse) return 0;
+    return -1;
+}
+
+static int ReadEnabled(NSString *identifier) {
+    TISInputSourceRef source = CopySource(identifier, true);
+    int state = EnabledState(source);
+    if (source) CFRelease(source);
+    return state;
 }
 
 static bool IsDisabled(NSString *identifier) {
@@ -177,35 +192,15 @@ static int Run(NSString *appPath, SourceScope &selection) {
     NSURL *url = [NSURL fileURLWithPath:appPath isDirectory:YES];
     NSString *identifier = ZapIMEInputSourceID;
     selection.source = CopySource(identifier, true);
-    fprintf(stderr, "TIS editor pid=%d visibleBeforeAnyRegistration=%d\n", (int)getpid(), selection.source != nullptr);
-    if (!selection.source) {
-        fprintf(stderr, "BLOCKED: source absent in the independent editor process\n");
+    int parentEnabled = ReadEnabled(ZapIMEBundleID);
+    int modeEnabled = EnabledState(selection.source);
+    fprintf(stderr, "TIS editor pid=%d parentEnabled=%d modeEnabled=%d beforeAnyMutation=1\n",
+        (int)getpid(), parentEnabled, modeEnabled);
+    if (parentEnabled != 1 || modeEnabled != 1) {
+        fprintf(stderr, "BLOCKED: independent editor did not read both ZapIME sources enabled\n");
         return 78;
     }
     OSStatus status = noErr;
-    // A keyboard mode also needs its containing input method enabled.
-    NSDictionary *bundleFilter = @{(__bridge NSString *)kTISPropertyBundleID:@"org.zapime.inputmethod.ZapIME"};
-    CFArrayRef related = TISCreateInputSourceList((__bridge CFDictionaryRef)bundleFilter, true);
-    for (CFIndex i=0; related && i<CFArrayGetCount(related); ++i) {
-        auto item = (TISInputSourceRef)CFArrayGetValueAtIndex(related,i);
-        CFTypeRef name = TISGetInputSourceProperty(item,kTISPropertyInputSourceID);
-        BOOL capable = TISGetInputSourceProperty(item,kTISPropertyInputSourceIsEnableCapable) == kCFBooleanTrue;
-        BOOL enabled = TISGetInputSourceProperty(item,kTISPropertyInputSourceIsEnabled) == kCFBooleanTrue;
-        BOOL selectable = TISGetInputSourceProperty(item,kTISPropertyInputSourceIsSelectCapable) == kCFBooleanTrue;
-        fprintf(stderr,"TIS source=%s enableCapable=%d enabled=%d selectable=%d\n",
-            [(__bridge NSString *)name UTF8String],capable,enabled,selectable);
-        if (capable && !enabled) {
-            selection.enabled.push_back((TISInputSourceRef)CFRetain(item));
-            status = TISEnableInputSource(item);
-            fprintf(stderr,"TIS enable status=%d\n",(int)status);
-        }
-    }
-    if (related) CFRelease(related);
-    // Apple's TIS contract requires the parent to be enabled before its mode.
-    // Re-enable the mode even if its old default-state snapshot said enabled.
-    status = TISEnableInputSource(selection.source);
-    fprintf(stderr,"TIS mode enable after parent status=%d\n",(int)status);
-    if (status != noErr) return 1;
     NSWorkspaceOpenConfiguration *launch = [NSWorkspaceOpenConfiguration configuration];
     launch.activates = NO;
     __block BOOL launched = NO;
@@ -256,7 +251,7 @@ static int Run(NSString *appPath, SourceScope &selection) {
     TISInputSourceRef fresh = CopySource(identifier, false);
     bool available = fresh != nullptr;
     bool selectable = fresh && TISGetInputSourceProperty(fresh, kTISPropertyInputSourceIsSelectCapable) == kCFBooleanTrue;
-    bool expectedApp = [inputMethodApp.bundleIdentifier isEqualToString:@"org.zapime.inputmethod.ZapIME"] &&
+    bool expectedApp = [inputMethodApp.bundleIdentifier isEqualToString:ZapIMEBundleID] &&
         [inputMethodApp.bundleURL.path.stringByResolvingSymlinksInPath isEqualToString:url.path.stringByResolvingSymlinksInPath];
     fprintf(stderr, "IMK before selection pid=%d expectedBundle=%d terminated=%d\n",
         (int)inputMethodApp.processIdentifier, expectedApp, [inputMethodApp isTerminated]);
@@ -298,6 +293,47 @@ static int Run(NSString *appPath, SourceScope &selection) {
     return tisSelected ? 0 : 78;
 }
 
+static int LaunchProbe(NSArray<NSString *> *arguments) {
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = NSBundle.mainBundle.executableURL;
+    task.arguments = arguments;
+    NSError *error = nil;
+    if (![task launchAndReturnError:&error]) {
+        fprintf(stderr, "FAIL probe child launch error=%ld\n", (long)error.code);
+        return 1;
+    }
+    [task waitUntilExit];
+    return task.terminationReason == NSTaskTerminationReasonExit ? task.terminationStatus : 1;
+}
+
+static int PrepareAndRun(NSString *appPath, SourceScope &selection) {
+    if (Register(appPath, selection) != 0) return 1;
+    TISInputSourceRef parent = CopySource(ZapIMEBundleID, true);
+    int parentBefore = EnabledState(parent);
+    int modeBefore = EnabledState(selection.source);
+    if (parentBefore < 0 || modeBefore < 0) {
+        if (parent) CFRelease(parent);
+        fprintf(stderr, "BLOCKED: original enabled states unavailable\n");
+        return 78;
+    }
+    OSStatus parentStatus = parentBefore ? noErr : TISEnableInputSource(parent);
+    OSStatus modeStatus = parentStatus == noErr ? TISEnableInputSource(selection.source) : paramErr;
+    fprintf(stderr, "TIS prepare pid=%d parentBefore=%d modeBefore=%d parentEnable=%d modeEnable=%d\n",
+        (int)getpid(), parentBefore, modeBefore, (int)parentStatus, (int)modeStatus);
+    int result = parentStatus == noErr && modeStatus == noErr ? LaunchProbe(@[@"--editor", appPath]) : 78;
+
+    // Issue restoration calls without assuming this process sees its own mutations.
+    OSStatus sourceRestored = TISSelectInputSource(selection.previous);
+    OSStatus modeRestored = modeBefore ? noErr : TISDisableInputSource(selection.source);
+    OSStatus parentRestored = parentBefore ? noErr : TISDisableInputSource(parent);
+    CFRelease(parent);
+    fprintf(stderr, "TIS prepare cleanup select=%d mode=%d parent=%d\n",
+        (int)sourceRestored, (int)modeRestored, (int)parentRestored);
+    int verified = LaunchProbe(@[@"--verify-restoration", SourceID(selection.previous),
+        [NSString stringWithFormat:@"%d", parentBefore], [NSString stringWithFormat:@"%d", modeBefore]]);
+    return verified == 0 ? result : 1;
+}
+
 static bool DedicatedRunner() {
     NSDictionary<NSString *, NSString *> *env = NSProcessInfo.processInfo.environment;
     if (![env[@"GITHUB_ACTIONS"] isEqualToString:@"true"] ||
@@ -312,16 +348,27 @@ static bool DedicatedRunner() {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 3 || !DedicatedRunner()) return 78;
+        if (argc < 3 || !DedicatedRunner()) return 78;
         NSString *phase = [NSString stringWithUTF8String:argv[1]];
+        if ([phase isEqualToString:@"--verify-restoration"] && argc == 5) {
+            bool source = [CurrentSourceID() isEqualToString:[NSString stringWithUTF8String:argv[2]]];
+            int parent = ReadEnabled(ZapIMEBundleID), mode = ReadEnabled(ZapIMEInputSourceID);
+            bool restored = parent == [[NSString stringWithUTF8String:argv[3]] intValue] &&
+                mode == [[NSString stringWithUTF8String:argv[4]] intValue];
+            fprintf(stderr, "TIS fresh cleanup pid=%d selectionRestored=%d parentEnabled=%d modeEnabled=%d inputsRestored=%d\n",
+                (int)getpid(), source, parent, mode, restored);
+            return source && restored ? 0 : 1;
+        }
+        if (argc != 3) return 78;
         NSString *appPath = [NSString stringWithUTF8String:argv[2]];
-        bool registerOnly = [phase isEqualToString:@"--register-only"];
-        if (!appPath.length || (!registerOnly && ![phase isEqualToString:@"--editor"])) return 78;
+        bool prepare = [phase isEqualToString:@"--prepare"];
+        if (!appPath.length || (!prepare && ![phase isEqualToString:@"--editor"])) return 78;
         [NSApplication sharedApplication];
         [NSApp finishLaunching];
         SourceScope selection;
         if (!SourceID(selection.previous)) return 78;
-        int result = registerOnly ? Register(appPath, selection) : Run(appPath, selection);
+        if (prepare) return PrepareAndRun(appPath, selection);
+        int result = Run(appPath, selection);
         return selection.Restore() ? result : 1;
     }
 }

@@ -28,9 +28,9 @@ Bundle ID `org.zapime.inputmethod.ZapIME`，输入源 `org.zapime.inputmethod.Za
 
 当 TIS 返回 `-50`、原输入源未变且目标仍可用时，在同一个聚焦编辑器中用 AppKit 的 `selectedKeyboardInputSource` 做一次独立选择对照。TIS 和编辑器均实际切换后才继续输入断言。该对照保留原 TIS 失败状态。[AppKit 输入源属性](https://developer.apple.com/documentation/appkit/nstextinputcontext/selectedkeyboardinputsource)
 
-跨进程复验先由注册进程登记并退出，再启动编辑器进程。两边分别记录 PID 和目标输入源列表，编辑器进程直接读取系统登记并执行原选择和试打验收。两个进程处于同一系统登录会话，可检查注册调用的进程边界。
+首轮跨进程复验让注册进程登记并退出，编辑器进程随后读取系统登记、启用并选择。后续隔离复验由准备进程登记和启用父项及拼音模式，新的编辑器进程先核对两项启用状态，再执行原选择和试打验收。退出后第三个进程核对原输入源和两项原状态。进程都属于同一系统登录会话。将启用与选择放进不同进程，是根据公开项目报告的 TIS 状态缓存现象设计的诊断。[青简输入源实现说明](https://github.com/qingjian-team/qingjian/blob/main/docs/design/architecture.md)
 
-启动诊断记录系统打开的实际 bundle 和选择前后的进程存活。只有隔离托管 runner 在编辑器失败时才收集短时系统日志，限定到 ZapIME 标识及相关进程。找不到可见日志时仍保留编辑器原结果。[Apple 系统日志接口](https://developer.apple.com/documentation/os/viewing-log-messages)
+启动诊断记录系统打开的实际 bundle 和选择前后的进程存活。只有隔离托管 runner 在编辑器失败时才收集短时系统日志，限定到 ZapIME 标识及相关进程，保留最接近失败的最近记录。找不到可见日志时仍保留编辑器原结果。[Apple 系统日志接口](https://developer.apple.com/documentation/os/viewing-log-messages)
 
 **2026-11-29 · macOS 15 Intel 托管 CI。** 固定 PR head `edb4267a248caacb41e4240057d4d34a72b67d95`，实际检出 `1acfa1c3a5c61ab55746a7172bbcc376833c117d`。原生开发包已构建。独立 Cocoa 编辑器成功从 `ABC` 切换到 `U.S.`，TIS 和编辑器同时确认，再切回 `ABC`，并读回 `U.S.` 已禁用。ZapIME 出现在启用列表中并显示可选，Cocoa 也列出该输入源。一次选择返回 `-50`，TIS 和编辑器继续报告 `ABC`，退出码 `78`。原输入源及本轮启用项恢复通过，组字和选词未执行。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46287044724/job/141421946699) · [日志原件](evidence/macos-input-ci-46287044724.log)
 

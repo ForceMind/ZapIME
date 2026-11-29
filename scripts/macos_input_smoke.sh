@@ -32,8 +32,7 @@ cleanup() {
   rm -rf "$destination"
 }
 trap cleanup EXIT
-"$probe/Contents/MacOS/InputProbe" --register-only "$destination"
-if "$probe/Contents/MacOS/InputProbe" --editor "$destination"; then
+if "$probe/Contents/MacOS/InputProbe" --prepare "$destination"; then
   exit 0
 else
   probe_status=$?
@@ -60,7 +59,7 @@ except subprocess.TimeoutExpired:
 else:
     events = [line for line in result.stdout.splitlines() if "org.zapime.inputmethod.zapime" in line.lower()]
     print(f"IMK system trace status={result.returncode} matchingEvents={len(events)}")
-    for line in events[:40]:
+    for line in events[-40:]:
         print(line[:300])
 PY
 exit "$probe_status"
