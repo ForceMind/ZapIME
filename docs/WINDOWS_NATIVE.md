@@ -1,5 +1,11 @@
 # Windows TSF 开发宿主
 
+## 2026-11-29 · 简体中文会话只读对照
+
+本机用 MSVC 编译并启动独立只读进程。`CoCreateInstance(CLSID_TF_InputProcessorProfiles)` 返回 `S_OK`，`GetCurrentLanguage` 返回 `S_OK` 和 `0804`，`GetLanguageList` 返回 `S_OK`，唯一语言为 `0804`。用户语言设置列出 `zh-Hans-CN`。此轮没有注册 ZapIME、切换输入源或安装组件。`Get-WindowsCapability` 需要提权，尚未确认本机 Basic 组件状态。
+
+原 CI 的独立进程没有读到 `0804`，当时简体中文 Basic 为 `NotPresent`。不同会话的系统 API 结果已有可观察差异。待在隔离、可交互的中文 Windows 会话中重跑本 PR，先确认新进程能读到 `0804`，再确认 ZapIME profile、实际切换、独立编辑器选词上屏及退出后的恢复。简体中文 Basic 是复验基线，原失败原因仍需实测确认。[原始 Windows 试验](https://github.com/ForceMind/ZapIME/actions/runs/40044595394)
+
 当前为 Windows 10+ x64 的最小原生 TSF 开发宿主，使用现有 Rust 输入核心；不是上游完整 Windows 功能的迁移结果。注册、焦点和编辑锁接口参考固定 MSIME，未载入其官方账号、社区、语音或云端进程。只注册独立 ZapIME 标识，不复用上游 CLSID、命名管道和资料目录。
 
 ## 构建与自动验证
