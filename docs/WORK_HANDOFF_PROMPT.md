@@ -25,6 +25,10 @@ git log -5 --oneline
 python3 scripts/verify_upstream.py
 ```
 
+## 上线准备接手 · 2026-11-29
+
+从[上线顺序](DEVELOPMENT_PLAN.md#上线执行顺序--2026-11-29)接续。手机可以先使用已核验的 [ARM64 开发候选](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md#上线前安卓候选包)和 [S25 清单](S25_ACCEPTANCE_CHECKLIST.md)试打。上海服务器由部署者自行安装。就绪后核对公开 OIDC 配置、候选签名与 App Link，按 [双机清单](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md#实体双机验收)分别跑新账号及旧账号恢复和迁移。当前手机、上海环境和正式签名均未验收。正式密钥及恢复材料由部署者保管。
+
 ## 已经完成的本轮交付
 
 同编辑器配置重启使用独立物理单槽 worker 的有界新鲜证明；重复 restart 使旧 generation 失效、保留原 ticket/队列/800ms 预算，最多两次串行读取。普通强保留路径新增三态与生命周期守卫，setter 重入后不能写回旧状态。测试工具入口、生命周期诊断和冻结的 64 条新候选质量语料也已合入。

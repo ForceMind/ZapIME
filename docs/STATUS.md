@@ -14,6 +14,12 @@ ORT 1.28.2 头文件、MIT 与 Linux 诊断归档均按原长度和 SHA 恢复�
 
 Issue #38 的其余历史间歇问题、#113 的离线 LLM 语义改写、三星 S25 真机与正式签名稳定包仍未完成。本轮开发 APK 不等于真机或正式发布验收；以下旧 404、工具面板及 ADB 失败正文原样保留。
 
+## 上线准备检查点 · 2026-11-29（America/Los_Angeles）
+
+- **源码与构建**：[Android 开发候选及签名核对](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md#上线前安卓候选包)绑定实际构建提交 `6143b2a`。[原 CI](https://github.com/ForceMind/ZapIME/actions/runs/46096766184)的 API 28、35、36 系统输入和独立 VoiceKey 验收均成功。
+- **实际真机与服务**：离线 S25、实体双机、上海环境真实回跳与正式签名均未验。服务器由部署者安装，之后使用实际目标的 OIDC 配置和稳定签名生成双机 APK。恢复来源可信存量的首次发布仍有 [#77](https://github.com/ForceMind/ZapIME/issues/77) 单独门禁。
+- **接续入口**：[上线顺序](DEVELOPMENT_PLAN.md#上线执行顺序--2026-11-29)、[双机动作与通过条件](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md#实体双机验收)、[S25 集中验收](S25_ACCEPTANCE_CHECKLIST.md)。
+
 ## 历史开发切片 · 2026-11-19（PR #123 完整 CI 回读前）
 
 接续 main `e2877a85` 和仍开放的 PR #122 / `8865c969`，没有把旧主干失败改写为成功。#122 已实际构建双 ABI APK，候选 JNI 三API与独立API35配置实验通过；其最终八工作流5成功、3失败分别是 API36 工具面板观察、focused VoiceKey API35 的 `adb root/device offline`，以及独立 Linux ORT1.28.2 诊断归档404。[原运行](https://github.com/ForceMind/ZapIME/actions/runs/44503628454)。

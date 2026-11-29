@@ -37,18 +37,56 @@
 
 **2026-11-24 · API35 与 API36 验收通过。** PR #126 的 `b223e5f` 实际检出 `a80d5f801cca1b37fd96d245ed497fec6721e7a8`。两轮均以系统默认信任验证关联、在 Chrome 真实授权后自动回到「账号与同步」前台，实际 Go/PostgreSQL 各确认一次令牌交换关联的账号查询及一次自动设备授权。系统 DocumentsUI 实际打开，取消后返回且导入按钮仍禁用；随后触摸确切文件名获得系统授权，错码拒绝且资料请求仍为零。正确导入后自动进行资料检查，正常本机新建合成短语后自动确认一次加密上传，SQLite 修订 1，独立主机用原密钥解密。每轮清理临时端点、测试包、恢复文件、本机探针及隔离服务；回跳域的短期限流分别在第三次及第二次启动后恢复。API35 测试 APK SHA-256 `197358c5af9a3bce69fb5cd91009275fe05a0d7c91f0cd263394ac819e9c4057`，API36 为 `6b3fbfd463879d0360d0cb987ef6a43459abfe52ae7a9bb669d336e8ab545d22`。[API35 作业](https://github.com/ForceMind/ZapIME/actions/runs/45557240744/job/139012192162) · [API35 原始报告](https://github.com/ForceMind/ZapIME/actions/runs/45557240744/artifacts/14996302953) · [API36 作业](https://github.com/ForceMind/ZapIME/actions/runs/45557240744/job/139012192167) · [API36 原始报告](https://github.com/ForceMind/ZapIME/actions/runs/45557240744/artifacts/14996204108)
 
+### 上线前安卓候选包
+
+2026-11-29 · `0.1.0-dev`。从 [Android development 构建包](https://github.com/ForceMind/ZapIME/actions/runs/46096766184/artifacts/15244260461) 取 `android-arm64-v8a/ZapIME-0.1.0-dev-arm64-v8a.apk` 装在 ARM64 实体机。`android-x86_64/ZapIME-0.1.0-dev-x86_64.apk` 用于 x86_64 模拟器。两者均为同一轮公开 CI 的产品开发包，使用开发证书。构建来源为 PR #131 的 head `cc4f73dc1cef557c0e39b09db8fc679988343bbc`，实际检出 `6143b2af596bcb480232ed178b5d90eb6fb53bca`，两者源码 tree 均为 `2ba55fddaa6b7ca57b37bf90b956a4c619ea305b`。[构建和六项验收](https://github.com/ForceMind/ZapIME/actions/runs/46096766184)
+
+| APK | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| ARM64 实体机 | 58,823,623 | `953b40ccd3f1e6896dc2988060a1abddf6babff535c51dfbde4cc80a2d0f355c` |
+| x86_64 模拟器 | 60,134,618 | `5e998b83031a89ee87fa63eef5076f9a6bbf684db059cfdf450caa3362ad06fc` |
+
+两份 APK 的开发证书 SHA-256 均为 `e2eea166e75d055e804bba13ef45cacd5b465fc447eee6227b75c934e9bab4d2`。包名 `org.zapime.android`，版本号 `0.1.0-dev`（versionCode `1`），最低 API 28，目标 API 35。CI 使用 `apksigner` 验证 v3 签名，并验证 16 KiB ZIP 对齐。本机核对两份 APK 的哈希、签名证书、清单、原生库架构和 CRC。下载后可用 `Get-FileHash <APK路径> -Algorithm SHA256` 或 `sha256sum <APK路径>` 核对。原构建包目前计划保留至 2027-02-26 02:10 UTC。
+
+先在空白测试机核对 ABI 和签名，安装并在 Android 设置中启用闪电输入法。用飞行模式和合成输入分别试全键、九键、点选候选、退格、快捷短语及本机保存剪贴板。退出后重开并核对资料保留。语音模型按项目说明单独导入，可按 [S25 试用清单](S25_ACCEPTANCE_CHECKLIST.md) 集中验收。此包未注入 OIDC 公开配置，正式登录回跳和云同步用下节的专用候选验收。手机试用状态仍为 **NOT RUN**。
+
 ### 实体双机验收
 
-同一轮的 API28 专用回归也通过七项检查。[API28 作业](https://github.com/ForceMind/ZapIME/actions/runs/45557240744/job/139012191773)
+实体双机当前状态为 **NOT RUN**。准备两台 Android 手机，记为 A 和 B，优先覆盖 Android 15 和 16。用空白测试安装或可隔离应用资料的系统用户。如果设备已有同包名且签名不同的安装，保留现有安装，换未安装该包名的测试机。
 
-准备两台 Android 手机，记为 A 和 B，优先覆盖 Android 15 与 16。两台安装同版本、同签名、已配置正式测试环境的候选 APK。需要一个独立合成测试账号、允许该 APK 回跳且可自动授权的 HTTPS OIDC 和同步后端。B 需为全新测试安装或使用空白的独立 Android 用户配置。现有手机的数据保留。
+#### 上海服务器就绪后的候选构建
 
-1. A 打开「账号与同步」并点「登录并开启同步」，在手机浏览器登录合成账号。回到 App 后记录已开启的状态。在「管理资料与备份」新建编码 `duoji`、内容「闪电双机测试001」的快捷短语，回到「账号与同步」观察服务器确认修订号。
-2. A 依次进入「服务器与设备连接」→「准备本机加密同步」→「选择位置并导出密钥恢复文件」，在系统选择器保存文件。按页面抄写并核对 43 字符恢复码。通过你控制的传输方式把文件交给 B，恢复码单独保管。
-3. B 用同一账号点「登录并开启同步」。浏览器应返回 App，账号页应显示「需要恢复同步密钥」。用「恢复同步密钥」打开系统选择器，先取消一次，再选择 A 的文件。先用改动首字符的错误码验证拒绝，再输入正确的恢复码。导入完成应回到账号页并自动检查同步。在资料页核对一条且仅有一条编码和内容都与 A 相符的快捷短语。
-4. B 把该短语改成「闪电双机测试002」，等待服务器确认新修订。A 退到后台再回到「账号与同步」，在资料页核对更新完成。记录两个方向实际看到的修订和短语内容。
+部署者从服务器取得 `/opt/zapime/oidc/android.json` 的公开配置。文件包含 `issuer`、`authorization`、`token`、`callback`、`resource`、`sync_server`、`client_id`。核对真实 HTTPS 域名、OIDC 精确回跳和服务端自动授权。使用已审查的候选源码与项目固定 Linux 工具链，私钥由发布者保管。两台机使用同一个最终 APK。
 
-协作者只需反馈两台机型和 Android 版本、候选 APK 版本、回跳是否回到 App、取消和错码提示、A/B 修订号和合成短语是否一致。截图只取隐去账号信息的状态页；恢复文件、恢复码、浏览器回跳地址和凭据留在手上。测试阶段不要求公开发布或在安装有正式资料的配置中清库。
+```bash
+ZAPIME_ANDROID_OIDC_CONFIG=/absolute/android.json bash scripts/build_android.sh arm64-v8a
+tools="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+apk=/absolute/ZapIME-A3-arm64-v8a.apk
+"$tools/apksigner" sign --ks /secure/zapime-candidate.p12 --ks-key-alias zapime \
+  --out "$apk" target/android-arm64-v8a/aligned.apk
+"$tools/apksigner" verify --verbose --print-certs "$apk"
+"$tools/zipalign" -c -P 16 4 "$apk"
+sha256sum "$apk"
+```
+
+`build_android.sh` 生成的 `ZapIME-0.1.0-dev-*.apk` 使用本地开发签名。上面的第二步从同次构建的 `aligned.apk` 生成稳定签名候选，并在终端提示输入密码。记录源码提交、最终 APK 的 SHA-256 和证书 SHA-256。核对公网 `/.well-known/assetlinks.json` 包含实际包名 `org.zapime.android` 和该证书指纹。使用 Tunnel 时一并核对同一域名下的 App Link 静态文件及同步路由。 [安装与关联说明](SERVER_DEPLOY.md)
+
+#### 双机操作单
+
+准备两个独立的合成账号。N 为已绑定 OIDC 的空账号，服务器已启用托管。L 为持有可信原密钥与已登记密钥描述的旧测试账号，保留一条可读回的旧资料及可用恢复文件。两种场景使用独立的测试安装或 Android 用户配置。普通账号的 OIDC 主体需先授权绑定。缺少旧账号或原密钥时，将旧账号组记为 **BLOCKED**。手机资料页从首页「管理资料与备份」进入。账号页记录本次操作对应的「服务器已确认本次写入，修订号」。
+
+| 步骤 | 操作 | 通过条件 |
+| --- | --- | --- |
+| D1 登录回跳 | A 用 N 点击「登录并开启同步」，确认范围，在手机浏览器登录。A 已就绪后让 B 同样登录。 | 两台均由系统浏览器返回「账号与同步」，无需申请码、审批或恢复文件。B 通过 D2 验证已获同一把托管密钥。 |
+| D2 A → B | A 在资料页新建编码 `duoji`、内容「闪电双机测试001」的快捷短语。A 等服务器确认后，B 从后台回到 ZapIME，查看「账号与同步」，再打开资料页。 | A 有本次写入的修订回执，B 看到一条相同记录。 |
+| D3 B → A | B 在资料页打开同一条短语，保存为「闪电双机测试002」。待 B 收到服务器确认后，让 A 回到 ZapIME 并重新打开资料页。 | A 显示修改后的内容，B 记录本次写入的修订。 |
+| D4 网页 → 双机 | N 在用户中心新增词条「闪电验收熊猫」，拼音 `shandianyanshouxiongmao`。两台手机同步后先在资料页核对该词，再到独立编辑器试打选词。另从 A 显式保存「闪电双机剪贴板001」，同步后在网页云剪贴板读回。 | 两台手机均能读回网页新词并选中上屏。网页云剪贴板显示 A 保存并同步的合成文本。 |
+| D5 缺原密钥与恢复 | 用 L，在 A 导出同步密钥恢复文件。B 用空白测试配置登录 L，分别试取消、改动首字符的错码，再用正确码恢复。 | 恢复前等候原密钥。取消和错码均保留原状态。恢复成功后自动同步，B 能读回旧资料。 |
+| D6 旧账号迁移 | 在 L 已解锁且能读回的设备打开「账号与同步」→「启用网页资料管理」，明确同意。再登录 L 的网页用户中心，刷新资料。 | 旧资料可读，原密钥身份一致。迁移后另一空白测试配置可用托管密钥登录同步。 |
+| D7 管理权限 | 用独立管理员账号对 N 执行查看与封禁，确认普通网页和已授权设备下一次云端访问被拒，再解封并重新登录。 | 查看有审计，封禁生效，解封后云端操作恢复。 |
+| D8 可信存量首次同步 | 使用独立账号与已核实来源的恢复资料执行专项检查。 | 核对终止拉取、显式确认和实际远端修订，以及另一端读取。单列 [Issue #77](https://github.com/ForceMind/ZapIME/issues/77) 验收。 |
+
+逐项保留 **PASS / FAIL / BLOCKED / NOT RUN**、机型、Android 版本、候选文件 SHA-256、测试账号代号、是否回跳、实际回执和合成内容是否相符。截图只取隐去账号且允许截图的状态页。恢复文件、恢复码、令牌和密钥由测试者自己保管。可直接按 `D1 | 结果 | A/B 机型及系统 | APK SHA-256 | 账号代号 | 回跳或修订 | 现场结果` 的格式记录，再复制一行给每个步骤。
 
 **2026-11-24 · 简化登录交互。** 用户确认三屏线稿和实现。默认同步入口依次为登录并开启、登录后自动检查、换机缺原密钥时恢复，移除申请码及管理员审批。线稿、失败恢复和实现依赖已完成 Astra 只读审查。[当前线稿](design/ANDROID_ACCOUNT_SYNC.md) · [原设备授权设计记录](design/ANDROID_DEVICE_APPROVAL.md)
 
