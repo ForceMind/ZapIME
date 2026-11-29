@@ -141,6 +141,26 @@ static bool BuiltinControl(SourceScope &selection, NSTextInputContext *context) 
     return restored && enableRestored;
 }
 
+static bool CheckAppKitSelection(NSTextView *editor, NSWindow *window,
+                                NSTextInputContext *context, NSString *identifier) {
+    [context activate];
+    if (!NSApp.isActive || !window.isKeyWindow || window.firstResponder != editor ||
+        NSTextInputContext.currentInputContext != context ||
+        ![context.keyboardInputSources containsObject:identifier]) {
+        fprintf(stderr, "AppKit ZapIME selection not attempted: editor context not active or source unavailable\n");
+        return false;
+    }
+    context.selectedKeyboardInputSource = identifier;
+    Pump(0.3);
+    NSString *tis = CurrentSourceID();
+    NSString *cocoa = context.selectedKeyboardInputSource;
+    bool focused = NSApp.isActive && window.isKeyWindow && window.firstResponder == editor &&
+        NSTextInputContext.currentInputContext == context;
+    fprintf(stderr, "AppKit ZapIME selection focused=%d tis=%s cocoa=%s\n",
+        focused, tis.UTF8String ?: "none", cocoa.UTF8String ?: "none");
+    return focused && [tis isEqualToString:identifier] && [cocoa isEqualToString:identifier];
+}
+
 static int Run(NSString *appPath, SourceScope &selection) {
     NSURL *url = [NSURL fileURLWithPath:appPath isDirectory:YES];
     OSStatus status = TISRegisterInputSource((__bridge CFURLRef)url);
@@ -235,9 +255,13 @@ static int Run(NSString *appPath, SourceScope &selection) {
     fprintf(stderr, "TIS ZapIME enabledList=%d selectable=%d cocoaAvailable=%d status=%d beforeTIS=%s beforeCocoa=%s afterTIS=%s afterCocoa=%s\n",
         available, selectable, cocoaAvailable, (int)status, beforeTIS.UTF8String ?: "none",
         beforeCocoa.UTF8String ?: "none", afterTIS.UTF8String ?: "none", afterCocoa.UTF8String ?: "none");
-    if (status != noErr || ![afterTIS isEqualToString:identifier] || ![afterCocoa isEqualToString:identifier]) {
+    bool tisSelected = status == noErr && [afterTIS isEqualToString:identifier] &&
+        [afterCocoa isEqualToString:identifier];
+    if (!tisSelected) {
         fprintf(stderr, "BLOCKED: ZapIME selection did not reach both TIS and the focused editor\n");
-        return 78;
+        bool unchanged = [afterTIS isEqualToString:beforeTIS] && [afterCocoa isEqualToString:beforeCocoa];
+        if (status != paramErr || !selectable || !cocoaAvailable || !unchanged ||
+            !CheckAppKitSelection(editor, window, context, identifier)) return 78;
     }
     Key(window,45,@"n"); Key(window,34,@"i"); Key(window,4,@"h");
     Key(window,0,@"a"); Key(window,31,@"o");
@@ -253,9 +277,10 @@ static int Run(NSString *appPath, SourceScope &selection) {
     if (!Expect(editor,@"你好qwe","english-passthrough")) return 1;
     Key(window,51,@"\x7f");
     if (!Expect(editor,@"你好qw","editor-backspace")) return 1;
-    fprintf(stderr, "PASS real TIS/InputMethodKit Cocoa text insertion (synthetic events)\n");
+    fprintf(stderr, "PASS real InputMethodKit Cocoa text insertion (synthetic events), selection=%s\n",
+        tisSelected ? "TIS" : "AppKit");
     [window close];
-    return 0;
+    return tisSelected ? 0 : 78;
 }
 
 static bool DedicatedRunner() {
