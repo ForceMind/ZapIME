@@ -6,6 +6,8 @@
 
 原 CI 的独立进程没有读到 `0804`，当时简体中文 Basic 为 `NotPresent`。不同会话的系统 API 结果已有可观察差异。待在隔离、可交互的中文 Windows 会话中重跑本 PR，先确认新进程能读到 `0804`，再确认 ZapIME profile、实际切换、独立编辑器选词上屏及退出后的恢复。简体中文 Basic 是复验基线，原失败原因仍需实测确认。[原始 Windows 试验](https://github.com/ForceMind/ZapIME/actions/runs/40044595394)
 
+已归档开发宿主 x64 文件和随附资源，使用实际检出 `6e1edcc13cbdfb6909798e74d9657aa6da37906b`。Windows 2025 CI 完成原生 DLL 构建、COM/引擎边界测试及上传。ZIP 的 GitHub SHA-256 为 `31325dca5cae6b11128a126d3dde44464d28ddeca93bcfdc1842fd0d601944f7`，预计保留至 2027-02-27 17:20 UTC。在获准的隔离测试桌面保留完整解压目录，再按下方开发安装和回退步骤验收。PR #40 的专用 profile 探针继续从本 PR 构建。正式安装包和独立编辑器上屏仍待验。[Windows x64 开发归档](https://github.com/ForceMind/ZapIME/actions/runs/46289078454/artifacts/15321516979) · [构建作业](https://github.com/ForceMind/ZapIME/actions/runs/46289078454/job/141428296004)
+
 当前为 Windows 10+ x64 的最小原生 TSF 开发宿主，使用现有 Rust 输入核心；不是上游完整 Windows 功能的迁移结果。注册、焦点和编辑锁接口参考固定 MSIME，未载入其官方账号、社区、语音或云端进程。只注册独立 ZapIME 标识，不复用上游 CLSID、命名管道和资料目录。
 
 ## 构建与自动验证
