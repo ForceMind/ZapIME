@@ -2,7 +2,7 @@
 
 ## 桌面系统输入接续 · 2026-11-29
 
-- **macOS**：草稿 [#12](https://github.com/ForceMind/ZapIME/pull/12) 已证实内置布局可切换，新的编辑器进程能查到另一进程登记的 ZapIME，实际打开的目标 bundle 在切换前后存活。TIS 选择仍返回 `-50`，AppKit 复验仍是 `ABC`。组字和选词未运行。Apple Silicon 试用归档已核对，下一步是新图形登录会话。[操作、归档和日志](APPLE_NATIVE.md#系统输入接续验收)
+- **macOS**：草稿 [#12](https://github.com/ForceMind/ZapIME/pull/12) 已证实内置布局可切换、目标 bundle 启动后存活。最新复验在独立进程中看到父输入源保持禁用，拼音模式已启用。五秒后补启用一次仍同样，选择及上屏未运行，原状态恢复成功。当前阻塞为缺少新登录、可通过系统设置操作的独立 Mac 桌面。[操作、归档和日志](APPLE_NATIVE.md#系统输入接续验收)
 - **Windows**：本机只读 TSF 独立进程读到 `0804`，历史 CI 无 `0804`。同次 x64 开发归档已核对。实际 profile、切换及上屏仍需获准的隔离交互桌面。[草稿 #40](https://github.com/ForceMind/ZapIME/pull/40) · [Windows x64 开发归档](https://github.com/ForceMind/ZapIME/actions/runs/46289078454/artifacts/15321516979)
 - 两端的正式签名、系统级上屏验收和安装发布仍待完成。
 
