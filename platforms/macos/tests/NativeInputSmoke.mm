@@ -210,9 +210,11 @@ static int Run(NSString *appPath, SourceScope &selection) {
     launch.activates = NO;
     __block BOOL launched = NO;
     __block BOOL launchFailed = NO;
+    __block NSRunningApplication *inputMethodApp = nil;
     [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:launch
         completionHandler:^(NSRunningApplication *app, NSError *error) {
             dispatch_async(dispatch_get_main_queue(), ^{
+                inputMethodApp = app;
                 launchFailed = app == nil || error != nil;
                 fprintf(stderr,"IMK launch success=%d error=%ld\n",!launchFailed,(long)error.code);
                 launched = YES;
@@ -254,11 +256,17 @@ static int Run(NSString *appPath, SourceScope &selection) {
     TISInputSourceRef fresh = CopySource(identifier, false);
     bool available = fresh != nullptr;
     bool selectable = fresh && TISGetInputSourceProperty(fresh, kTISPropertyInputSourceIsSelectCapable) == kCFBooleanTrue;
+    bool expectedApp = [inputMethodApp.bundleIdentifier isEqualToString:@"org.zapime.inputmethod.ZapIME"] &&
+        [inputMethodApp.bundleURL.path.stringByResolvingSymlinksInPath isEqualToString:url.path.stringByResolvingSymlinksInPath];
+    fprintf(stderr, "IMK before selection pid=%d expectedBundle=%d terminated=%d\n",
+        (int)inputMethodApp.processIdentifier, expectedApp, [inputMethodApp isTerminated]);
     status = selectable ? TISSelectInputSource(fresh) : paramErr;
     if (fresh) CFRelease(fresh);
     Pump(0.3);
     NSString *afterTIS = CurrentSourceID();
     NSString *afterCocoa = context.selectedKeyboardInputSource;
+    fprintf(stderr, "IMK after selection pid=%d terminated=%d\n",
+        (int)inputMethodApp.processIdentifier, [inputMethodApp isTerminated]);
     fprintf(stderr, "TIS ZapIME enabledList=%d selectable=%d cocoaAvailable=%d status=%d beforeTIS=%s beforeCocoa=%s afterTIS=%s afterCocoa=%s\n",
         available, selectable, cocoaAvailable, (int)status, beforeTIS.UTF8String ?: "none",
         beforeCocoa.UTF8String ?: "none", afterTIS.UTF8String ?: "none", afterCocoa.UTF8String ?: "none");

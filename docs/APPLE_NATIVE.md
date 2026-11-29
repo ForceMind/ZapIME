@@ -30,6 +30,8 @@ Bundle ID `org.zapime.inputmethod.ZapIME`，输入源 `org.zapime.inputmethod.Za
 
 跨进程复验先由注册进程登记并退出，再启动编辑器进程。两边分别记录 PID 和目标输入源列表，编辑器进程直接读取系统登记并执行原选择和试打验收。两个进程处于同一系统登录会话，可检查注册调用的进程边界。
 
+启动诊断记录系统打开的实际 bundle 和选择前后的进程存活。只有隔离托管 runner 在编辑器失败时才收集短时系统日志，限定到 ZapIME 标识及相关进程。找不到可见日志时仍保留编辑器原结果。[Apple 系统日志接口](https://developer.apple.com/documentation/os/viewing-log-messages)
+
 **2026-11-29 · macOS 15 Intel 托管 CI。** 固定 PR head `edb4267a248caacb41e4240057d4d34a72b67d95`，实际检出 `1acfa1c3a5c61ab55746a7172bbcc376833c117d`。原生开发包已构建。独立 Cocoa 编辑器成功从 `ABC` 切换到 `U.S.`，TIS 和编辑器同时确认，再切回 `ABC`，并读回 `U.S.` 已禁用。ZapIME 出现在启用列表中并显示可选，Cocoa 也列出该输入源。一次选择返回 `-50`，TIS 和编辑器继续报告 `ABC`，退出码 `78`。原输入源及本轮启用项恢复通过，组字和选词未执行。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46287044724/job/141421946699) · [日志原件](evidence/macos-input-ci-46287044724.log)
 
 **同日 · AppKit 选择复验。** 固定 PR head `eafd7970dec9288bb055356e918836f5cef8a0e2`，实际检出 `4d8e63004b893d5e2490026407c41ff7e6ecfcec`。原生构建、内置布局实际切换及恢复仍通过。ZapIME 在 TIS 和编辑器里仍可选，TIS 选择仍返回 `-50`。复验激活了实际输入框的 AppKit 上下文，设置目标后窗口保持聚焦，系统和编辑器都继续报告 `ABC`。恢复检查通过，本轮仍止于选择。下一次用独立的新登录会话和系统输入菜单复验。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46288232288/job/141425652775) · [日志原件](evidence/macos-input-ci-46288232288.log)

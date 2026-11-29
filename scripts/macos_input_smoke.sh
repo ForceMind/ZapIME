@@ -33,4 +33,34 @@ cleanup() {
 }
 trap cleanup EXIT
 "$probe/Contents/MacOS/InputProbe" --register-only "$destination"
-"$probe/Contents/MacOS/InputProbe" --editor "$destination"
+if "$probe/Contents/MacOS/InputProbe" --editor "$destination"; then
+  exit 0
+else
+  probe_status=$?
+fi
+
+# Only this product's events in the isolated runner are relevant to the failure.
+# A missing diagnostic must preserve the editor's result.
+python3 - <<'PY' || true
+import subprocess
+
+predicate = (
+    '(process == "imklaunchagent" OR process == "TextInputMenuAgent" OR '
+    'process == "lsd" OR process == "runningboardd" OR process == "ZapIME") AND '
+    'eventMessage CONTAINS[c] "org.zapime.inputmethod.ZapIME"'
+)
+try:
+    result = subprocess.run(
+        ["/usr/bin/log", "show", "--last", "2m", "--style", "compact", "--info",
+         "--predicate", predicate],
+        capture_output=True, text=True, errors="replace", timeout=12,
+    )
+except subprocess.TimeoutExpired:
+    print("IMK system trace unavailable: query timed out")
+else:
+    events = [line for line in result.stdout.splitlines() if "org.zapime.inputmethod.zapime" in line.lower()]
+    print(f"IMK system trace status={result.returncode} matchingEvents={len(events)}")
+    for line in events[:40]:
+        print(line[:300])
+PY
+exit "$probe_status"
