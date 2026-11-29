@@ -40,6 +40,8 @@ Bundle ID `org.zapime.inputmethod.ZapIME`，输入源 `org.zapime.inputmethod.Za
 
 **同日 · 启动状态复验。** 固定 PR head `d0a013b630f55255819b9e50f91c440635019179`，实际检出 `8e452f331d21669ec3d6625d26224f6ac4772e7b`。系统启动的是目标 bundle，进程 `18669` 在选择前后都存活。TIS 仍返回 `-50`，聚焦窗口的 AppKit 复验仍是 `ABC`，设置恢复成功。系统日志查询成功，命中 102 行并保留按上限截取的前 40 行。已保留的片段记录登记、打开和进程跟踪，选择失败原因和 InputMethodKit 客户端连接状态仍未确认。组字、选词及退格未执行。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46290723375/job/141433488994) · [日志原件](evidence/macos-input-ci-46290723375.log)
 
+**同日 · 父输入源状态。** 固定 PR head `4372a1e17667c2f7aa122a30bad00aa5fd977b11`，实际检出 `0a36a2f9fd29b7ad06d1dcfa06d3bfbca383bb50`。父输入源和拼音模式的启用调用均返回 `0`。新编辑器读到父输入源仍禁用、拼音模式已启用，因此本轮在发起选择前停止。第三个进程确认原输入源及两项初始启用状态均恢复。补验仅对这个具体状态等待 5 秒，以新的进程补启用一次，再由新编辑器严格读回两项状态。继续选择时仍要求真实组字及候选上屏。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46291630491/job/141436311470) · [日志原件](evidence/macos-input-ci-46291630491.log)
+
 同一会话能实际切换内置布局，下一次在干净的 macOS 测试账号先放入开发包，再退出账号并重新登录。通过「系统设置 → 键盘 → 文本输入 → 编辑」添加闪电输入法，从系统输入菜单切换后在 TextEdit 的空文档输入 `nihao`，检查标记组字、空格选出「你好」、英文输入和退格。最后切回原布局并只移除本轮测试输入源，记录系统版本、架构、实际结果及恢复。该步骤用于区分首次启动会话与输入源配置问题，根因尚待确认。
 
 Apple Silicon 上优先使用实际检出 `6e1edcc13cbdfb6909798e74d9657aa6da37906b` 的开发归档，与上面的 Intel 跨进程验收使用同一源提交。macOS 26 ARM64 上 InputMethodKit 构建、ad-hoc 签名包打包和上传成功。解压外层归档后使用 `ZapIME-macOS-development.zip`，现场记录源提交和架构。外层 ZIP 的 GitHub SHA-256 为 `4d92e099c8ae32cfc8845c314fe4b6e0dd2965dcf2b3d994547baef3418c8c27`，预计保留至 2027-02-27 17:20 UTC。新登录会话、实际输入及正式签名仍待验。[Apple Silicon 开发归档](https://github.com/ForceMind/ZapIME/actions/runs/46289078461/artifacts/15322185487) · [构建作业](https://github.com/ForceMind/ZapIME/actions/runs/46289078461/job/141428585174)

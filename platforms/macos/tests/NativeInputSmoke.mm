@@ -7,6 +7,7 @@
 
 static NSString *const ZapIMEBundleID = @"org.zapime.inputmethod.ZapIME";
 static NSString *const ZapIMEInputSourceID = @"org.zapime.inputmethod.ZapIME.Hans";
+static constexpr int ParentEnablementMissing = 79;
 
 static void Pump(NSTimeInterval seconds) {
     NSDate *end = [NSDate dateWithTimeIntervalSinceNow:seconds];
@@ -198,7 +199,7 @@ static int Run(NSString *appPath, SourceScope &selection) {
         (int)getpid(), parentEnabled, modeEnabled);
     if (parentEnabled != 1 || modeEnabled != 1) {
         fprintf(stderr, "BLOCKED: independent editor did not read both ZapIME sources enabled\n");
-        return 78;
+        return parentEnabled == 0 && modeEnabled == 1 ? ParentEnablementMissing : 78;
     }
     OSStatus status = noErr;
     NSWorkspaceOpenConfiguration *launch = [NSWorkspaceOpenConfiguration configuration];
@@ -306,6 +307,22 @@ static int LaunchProbe(NSArray<NSString *> *arguments) {
     return task.terminationReason == NSTaskTerminationReasonExit ? task.terminationStatus : 1;
 }
 
+static int EnableRegisteredSources() {
+    TISInputSourceRef parent = CopySource(ZapIMEBundleID, true);
+    TISInputSourceRef mode = CopySource(ZapIMEInputSourceID, true);
+    int parentBefore = EnabledState(parent), modeBefore = EnabledState(mode);
+    OSStatus parentStatus = paramErr, modeStatus = paramErr;
+    if (parentBefore >= 0 && modeBefore >= 0) {
+        parentStatus = parentBefore ? noErr : TISEnableInputSource(parent);
+        if (parentStatus == noErr) modeStatus = TISEnableInputSource(mode);
+    }
+    fprintf(stderr, "TIS settled enable pid=%d parentBefore=%d modeBefore=%d parentEnable=%d modeEnable=%d\n",
+        (int)getpid(), parentBefore, modeBefore, (int)parentStatus, (int)modeStatus);
+    if (mode) CFRelease(mode);
+    if (parent) CFRelease(parent);
+    return parentStatus == noErr && modeStatus == noErr ? 0 : 78;
+}
+
 static int PrepareAndRun(NSString *appPath, SourceScope &selection) {
     if (Register(appPath, selection) != 0) return 1;
     TISInputSourceRef parent = CopySource(ZapIMEBundleID, true);
@@ -321,6 +338,13 @@ static int PrepareAndRun(NSString *appPath, SourceScope &selection) {
     fprintf(stderr, "TIS prepare pid=%d parentBefore=%d modeBefore=%d parentEnable=%d modeEnable=%d\n",
         (int)getpid(), parentBefore, modeBefore, (int)parentStatus, (int)modeStatus);
     int result = parentStatus == noErr && modeStatus == noErr ? LaunchProbe(@[@"--editor", appPath]) : 78;
+    if (result == ParentEnablementMissing) {
+        // A fresh process saw the mode enabled but the parent still disabled.
+        // Allow the install rescan to settle and confirm enablement once more.
+        [NSThread sleepForTimeInterval:5.0];
+        result = LaunchProbe(@[@"--enable-registered"]);
+        if (result == 0) result = LaunchProbe(@[@"--editor", appPath]);
+    }
 
     // Issue restoration calls without assuming this process sees its own mutations.
     OSStatus sourceRestored = TISSelectInputSource(selection.previous);
@@ -348,8 +372,13 @@ static bool DedicatedRunner() {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc < 3 || !DedicatedRunner()) return 78;
+        if (argc < 2 || !DedicatedRunner()) return 78;
         NSString *phase = [NSString stringWithUTF8String:argv[1]];
+        if ([phase isEqualToString:@"--enable-registered"] && argc == 2) {
+            [NSApplication sharedApplication];
+            [NSApp finishLaunching];
+            return EnableRegisteredSources();
+        }
         if ([phase isEqualToString:@"--verify-restoration"] && argc == 5) {
             bool source = [CurrentSourceID() isEqualToString:[NSString stringWithUTF8String:argv[2]]];
             int parent = ReadEnabled(ZapIMEBundleID), mode = ReadEnabled(ZapIMEInputSourceID);
