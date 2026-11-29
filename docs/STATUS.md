@@ -2,7 +2,7 @@
 
 ## 桌面系统输入接续 · 2026-11-29
 
-- **macOS**：草稿 [#12](https://github.com/ForceMind/ZapIME/pull/12) 的新系统对照成功在同一 Cocoa 编辑器切换 Apple 内置布局并清理。ZapIME 依然返回 `-50`，组字和选词未运行。下一步是已放入测试包的新登录会话，[操作与日志](APPLE_NATIVE.md#系统输入接续验收)。
+- **macOS**：草稿 [#12](https://github.com/ForceMind/ZapIME/pull/12) 已在同一 Cocoa 编辑器成功切换 Apple 内置布局并核对恢复。ZapIME 的 TIS 选择返回 `-50`，用聚焦编辑器的 AppKit 入口复验后，系统和编辑器仍是 `ABC`。组字和选词未运行。下一步是已放入测试包的新登录会话，[操作与日志](APPLE_NATIVE.md#系统输入接续验收)。
 - **Windows**：本机只读 TSF 独立进程读到 `0804`，历史 CI 无 `0804`。实际 profile、切换及上屏继续在隔离运行环境核对。[草稿 #40](https://github.com/ForceMind/ZapIME/pull/40) · [只读对照提交](https://github.com/ForceMind/ZapIME/commit/08d30ac67b363e421d3ba0f428c7801873c89fd7)
 - 两端的正式签名、系统级上屏验收和安装发布仍待完成。
 

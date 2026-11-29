@@ -1,0 +1,22 @@
+2026-11-29 17:16:40.350 InputProbe[17172:49149] TISFileInterrogator updateSystemInputSources false but old data invalid: currentCacheHeaderPtr nonNULL? 0, ->cacheFormatVersion 0, ->magicCookie 00000000, inputSourceTableCountSys 0
+Keyboard Layouts: duplicate keyboard layout identifier -17410.
+Keyboard Layouts: keyboard layout identifier -17410 has been replaced with -28673.
+Keyboard Layouts: duplicate keyboard layout identifier -30769.
+Keyboard Layouts: keyboard layout identifier -30769 has been replaced with -28674.
+Keyboard Layouts: duplicate keyboard layout identifier -14934.
+Keyboard Layouts: keyboard layout identifier -14934 has been replaced with -28675.
+TIS register status=0
+TIS source=org.zapime.inputmethod.ZapIME enableCapable=1 enabled=0 selectable=0
+TIS enable status=0
+TIS source=org.zapime.inputmethod.ZapIME.Hans enableCapable=1 enabled=1 selectable=1
+TIS mode enable after parent status=0
+IMK launch success=1 error=0
+2026-11-29 17:16:47.791 InputProbe[17172:49149] TSM AdjustCapsLockLEDForKeyTransitionHandling - _ISSetPhysicalKeyboardCapsLockLED Auto
+TIS cleanup disable status=0 disabledReadBack=1
+TIS builtin control source=com.apple.keylayout.US initiallyEnabled=0 enableStatus=0 selectStatus=0 tis=1 cocoa=1 restored=1 enableRestored=1
+2026-11-29 17:16:48.614 InputProbe[17172:49149] TSM AdjustCapsLockLEDForKeyTransitionHandling - _ISSetPhysicalKeyboardCapsLockLED Auto
+TIS ZapIME enabledList=1 selectable=1 cocoaAvailable=1 status=-50 beforeTIS=com.apple.keylayout.ABC beforeCocoa=com.apple.keylayout.ABC afterTIS=com.apple.keylayout.ABC afterCocoa=com.apple.keylayout.ABC
+BLOCKED: ZapIME selection did not reach both TIS and the focused editor
+AppKit ZapIME selection focused=1 tis=com.apple.keylayout.ABC cocoa=com.apple.keylayout.ABC
+TIS cleanup disable status=0 disabledReadBack=1
+TIS cleanup selectionRestored=1 inputsRestored=1

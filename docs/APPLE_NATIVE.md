@@ -24,11 +24,13 @@ Bundle ID `org.zapime.inputmethod.ZapIME`，输入源 `org.zapime.inputmethod.Za
 
 同一独立 Cocoa 编辑器先实际切换到另一款内置 Apple 布局，读回 TIS 和编辑器各自的状态。优先选已启用的布局。只有在 GitHub 托管的一次性 runner 上才允许临时启用一款固定内置布局，随后核对原输入源和启用状态已恢复。没有可用布局时记录该对照缺失。
 
-使用同一窗口核对 ZapIME 在 TIS 的启用及可选状态、Cocoa 是否列出该输入源。只发一次系统选择，分别读回 TIS 和编辑器。两处都选中后才验收真实组字、空格选词上屏、英文直通和退格。原输入源和本轮启用项的恢复单独记录。[系统探针草稿 PR #12](https://github.com/ForceMind/ZapIME/pull/12)
+使用同一窗口核对 ZapIME 在 TIS 的启用及可选状态、Cocoa 是否列出该输入源。TIS 选择只发一次，分别读回 TIS 和编辑器。两处都选中后才验收真实组字、空格选词上屏、英文直通和退格。原输入源和本轮启用项的恢复单独记录。[系统探针草稿 PR #12](https://github.com/ForceMind/ZapIME/pull/12)
 
 当 TIS 返回 `-50`、原输入源未变且目标仍可用时，在同一个聚焦编辑器中用 AppKit 的 `selectedKeyboardInputSource` 做一次独立选择对照。TIS 和编辑器均实际切换后才继续输入断言。该对照保留原 TIS 失败状态。[AppKit 输入源属性](https://developer.apple.com/documentation/appkit/nstextinputcontext/selectedkeyboardinputsource)
 
 **2026-11-29 · macOS 15 Intel 托管 CI。** 固定 PR head `edb4267a248caacb41e4240057d4d34a72b67d95`，实际检出 `1acfa1c3a5c61ab55746a7172bbcc376833c117d`。原生开发包已构建。独立 Cocoa 编辑器成功从 `ABC` 切换到 `U.S.`，TIS 和编辑器同时确认，再切回 `ABC`，并读回 `U.S.` 已禁用。ZapIME 出现在启用列表中并显示可选，Cocoa 也列出该输入源。一次选择返回 `-50`，TIS 和编辑器继续报告 `ABC`，退出码 `78`。原输入源及本轮启用项恢复通过，组字和选词未执行。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46287044724/job/141421946699) · [日志原件](evidence/macos-input-ci-46287044724.log)
+
+**同日 · AppKit 选择复验。** 固定 PR head `eafd7970dec9288bb055356e918836f5cef8a0e2`，实际检出 `4d8e63004b893d5e2490026407c41ff7e6ecfcec`。原生构建、内置布局实际切换及恢复仍通过。ZapIME 在 TIS 和编辑器里仍可选，TIS 选择仍返回 `-50`。复验激活了实际输入框的 AppKit 上下文，设置目标后窗口保持聚焦，系统和编辑器都继续报告 `ABC`。恢复检查通过，本轮仍止于选择。下一次用独立的新登录会话和系统输入菜单复验。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46288232288/job/141425652775) · [日志原件](evidence/macos-input-ci-46288232288.log)
 
 同一会话能实际切换内置布局，下一次在干净的 macOS 测试账号先放入开发包，再退出账号并重新登录。通过「系统设置 → 键盘 → 文本输入 → 编辑」添加闪电输入法，从系统输入菜单切换后在 TextEdit 的空文档输入 `nihao`，检查标记组字、空格选出「你好」、英文输入和退格。最后切回原布局并只移除本轮测试输入源，记录系统版本、架构、实际结果及恢复。该步骤用于区分首次启动会话与输入源配置问题，根因尚待确认。
 

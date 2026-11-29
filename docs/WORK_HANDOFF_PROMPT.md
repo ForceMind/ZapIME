@@ -23,7 +23,7 @@ python3 scripts/verify_upstream.py
 
 ## 桌面输入验收接手 · 2026-11-29
 
-先读[桌面系统输入接续](STATUS.md#桌面系统输入接续--2026-11-29)。macOS 草稿已用同一聚焦 Cocoa 编辑器证明内置布局可切换，目标输入源选中失败。在新登录的隔离 macOS 桌面按[系统步骤](APPLE_NATIVE.md#系统输入接续验收)复验。Windows [#40](https://github.com/ForceMind/ZapIME/pull/40) 保留原系统 profile 门禁和本机 `0804` 的只读对照。隔离会话先查 `0804`，再验实际组字、选词及恢复。
+先读[桌面系统输入接续](STATUS.md#桌面系统输入接续--2026-11-29)。macOS 草稿已用同一聚焦 Cocoa 编辑器证明内置布局可切换。TIS 和 AppKit 的选择对照均未选中 ZapIME。在新登录的隔离 macOS 桌面按[系统步骤](APPLE_NATIVE.md#系统输入接续验收)复验。Windows [#40](https://github.com/ForceMind/ZapIME/pull/40) 保留原系统 profile 门禁和本机 `0804` 的只读对照。隔离会话先查 `0804`，再验实际组字、选词及恢复。
 
 ## 已经完成的本轮交付
 
