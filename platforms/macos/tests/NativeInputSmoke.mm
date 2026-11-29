@@ -2,7 +2,10 @@
 // Ephemeral CI only: real TIS/InputMethodKit routing into our own Cocoa editor.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
+#include <unistd.h>
 #include <vector>
+
+static NSString *const ZapIMEInputSourceID = @"org.zapime.inputmethod.ZapIME.Hans";
 
 static void Pump(NSTimeInterval seconds) {
     NSDate *end = [NSDate dateWithTimeIntervalSinceNow:seconds];
@@ -161,21 +164,25 @@ static bool CheckAppKitSelection(NSTextView *editor, NSWindow *window,
     return focused && [tis isEqualToString:identifier] && [cocoa isEqualToString:identifier];
 }
 
-static int Run(NSString *appPath, SourceScope &selection) {
+static int Register(NSString *appPath, SourceScope &selection) {
     NSURL *url = [NSURL fileURLWithPath:appPath isDirectory:YES];
     OSStatus status = TISRegisterInputSource((__bridge CFURLRef)url);
-    fprintf(stderr, "TIS register status=%d\n", (int)status);
-    if (status != noErr) return 1;
-    NSString *identifier = @"org.zapime.inputmethod.ZapIME.Hans";
-    NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID:identifier};
-    CFArrayRef sources = TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true);
-    if (sources && CFArrayGetCount(sources) > 0)
-        selection.source = (TISInputSourceRef)CFRetain(CFArrayGetValueAtIndex(sources, 0));
-    if (sources) CFRelease(sources);
+    selection.source = CopySource(ZapIMEInputSourceID, true);
+    fprintf(stderr, "TIS register pid=%d status=%d visibleInRegistrar=%d\n",
+        (int)getpid(), (int)status, selection.source != nullptr);
+    return status == noErr && selection.source ? 0 : 1;
+}
+
+static int Run(NSString *appPath, SourceScope &selection) {
+    NSURL *url = [NSURL fileURLWithPath:appPath isDirectory:YES];
+    NSString *identifier = ZapIMEInputSourceID;
+    selection.source = CopySource(identifier, true);
+    fprintf(stderr, "TIS editor pid=%d visibleBeforeAnyRegistration=%d\n", (int)getpid(), selection.source != nullptr);
     if (!selection.source) {
-        fprintf(stderr, "BLOCKED: registered input source absent from TIS list\n");
+        fprintf(stderr, "BLOCKED: source absent in the independent editor process\n");
         return 78;
     }
+    OSStatus status = noErr;
     // A keyboard mode also needs its containing input method enabled.
     NSDictionary *bundleFilter = @{(__bridge NSString *)kTISPropertyBundleID:@"org.zapime.inputmethod.ZapIME"};
     CFArrayRef related = TISCreateInputSourceList((__bridge CFDictionaryRef)bundleFilter, true);
@@ -297,12 +304,16 @@ static bool DedicatedRunner() {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 2 || !DedicatedRunner()) return 78;
+        if (argc != 3 || !DedicatedRunner()) return 78;
+        NSString *phase = [NSString stringWithUTF8String:argv[1]];
+        NSString *appPath = [NSString stringWithUTF8String:argv[2]];
+        bool registerOnly = [phase isEqualToString:@"--register-only"];
+        if (!appPath.length || (!registerOnly && ![phase isEqualToString:@"--editor"])) return 78;
         [NSApplication sharedApplication];
         [NSApp finishLaunching];
         SourceScope selection;
         if (!SourceID(selection.previous)) return 78;
-        int result = Run([NSString stringWithUTF8String:argv[1]], selection);
+        int result = registerOnly ? Register(appPath, selection) : Run(appPath, selection);
         return selection.Restore() ? result : 1;
     }
 }

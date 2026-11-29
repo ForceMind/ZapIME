@@ -32,4 +32,5 @@ cleanup() {
   rm -rf "$destination"
 }
 trap cleanup EXIT
-"$probe/Contents/MacOS/InputProbe" "$destination"
+"$probe/Contents/MacOS/InputProbe" --register-only "$destination"
+"$probe/Contents/MacOS/InputProbe" --editor "$destination"
