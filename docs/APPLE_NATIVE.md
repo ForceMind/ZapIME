@@ -16,6 +16,12 @@ bash scripts/build_macos.sh
 
 Bundle ID `org.zapime.inputmethod.ZapIME`，输入源 `org.zapime.inputmethod.ZapIME.Hans`。连接名遵守上游记录的 `<BundleID>_Connection` 约束；不会注册水杉的输入源或复用其资料目录。
 
+### 系统输入接续验收
+
+同一独立 Cocoa 编辑器先实际切换到另一款内置 Apple 布局，读回 TIS 和编辑器各自的状态。优先选已启用的布局。只有在 GitHub 托管的一次性 runner 上才允许临时启用一款固定内置布局，随后核对原输入源和启用状态已恢复。没有可用布局时记录该对照缺失。
+
+使用同一窗口核对 ZapIME 在 TIS 的启用及可选状态、Cocoa 是否列出该输入源。只发一次系统选择，分别读回 TIS 和编辑器。两处都选中后才验收真实组字、空格选词上屏、英文直通和退格。原输入源和本轮启用项的恢复单独记录。[系统探针草稿 PR #12](https://github.com/ForceMind/ZapIME/pull/12)
+
 ## iOS
 
 需要 Xcode、XcodeGen、Rust 与 Python。运行：

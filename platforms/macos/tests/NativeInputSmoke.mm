@@ -35,21 +35,113 @@ static BOOL Expect(NSTextView *editor, NSString *expected, const char *phase) {
     return ok;
 }
 
+static NSString *SourceID(TISInputSourceRef source) {
+    return source ? (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID) : nil;
+}
+
+static NSString *CurrentSourceID() {
+    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+    NSString *identifier = SourceID(current);
+    if (current) CFRelease(current);
+    return identifier;
+}
+
+static TISInputSourceRef CopySource(NSString *identifier, bool includeDisabled) {
+    if (!identifier.length) return nullptr;
+    NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID:identifier};
+    CFArrayRef sources = TISCreateInputSourceList((__bridge CFDictionaryRef)filter, includeDisabled);
+    TISInputSourceRef source = nullptr;
+    if (sources && CFArrayGetCount(sources) == 1)
+        source = (TISInputSourceRef)CFRetain(CFArrayGetValueAtIndex(sources, 0));
+    if (sources) CFRelease(sources);
+    return source;
+}
+
+static bool IsDisabled(NSString *identifier) {
+    TISInputSourceRef fresh = CopySource(identifier, true);
+    bool restored = fresh && TISGetInputSourceProperty(fresh, kTISPropertyInputSourceIsEnabled) == kCFBooleanFalse;
+    if (fresh) CFRelease(fresh);
+    return restored;
+}
+
+static bool DisableAndVerify(TISInputSourceRef source) {
+    NSString *identifier = SourceID(source);
+    OSStatus status = IsDisabled(identifier) ? noErr : TISDisableInputSource(source);
+    bool restored = IsDisabled(identifier);
+    fprintf(stderr, "TIS cleanup disable status=%d disabledReadBack=%d\n", (int)status, restored);
+    return status == noErr && restored;
+}
+
 struct SourceScope {
     TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
     TISInputSourceRef source = nullptr;
     std::vector<TISInputSourceRef> enabled;
     ~SourceScope() {
-        if (previous) { TISSelectInputSource(previous); CFRelease(previous); }
-        for (auto it = enabled.rbegin(); it != enabled.rend(); ++it) {
-            TISDisableInputSource(*it); CFRelease(*it);
-        }
+        if (previous) CFRelease(previous);
+        for (auto item : enabled) CFRelease(item);
         if (source) CFRelease(source);
+    }
+    bool RestoreSelection() const {
+        NSString *identifier = SourceID(previous);
+        if (!identifier) return false;
+        if ([CurrentSourceID() isEqualToString:identifier]) return true;
+        OSStatus status = TISSelectInputSource(previous);
+        Pump(0.3);
+        return status == noErr && [CurrentSourceID() isEqualToString:identifier];
+    }
+    bool Restore() const {
+        bool restored = RestoreSelection();
+        bool disabled = true;
+        for (auto it = enabled.rbegin(); it != enabled.rend(); ++it)
+            disabled = DisableAndVerify(*it) && disabled;
+        bool current = [CurrentSourceID() isEqualToString:SourceID(previous)];
+        fprintf(stderr, "TIS cleanup selectionRestored=%d inputsRestored=%d\n", restored && current, disabled);
+        return restored && current && disabled;
     }
 };
 
-static int Run(NSString *appPath) {
-    SourceScope selection;
+static TISInputSourceRef CopyBuiltinControl(NSString *original, bool allowEnable) {
+    for (NSString *identifier in @[@"com.apple.keylayout.ABC", @"com.apple.keylayout.US", @"com.apple.keylayout.British"]) {
+        if ([identifier isEqualToString:original]) continue;
+        TISInputSourceRef source = CopySource(identifier, true);
+        if (!source) continue;
+        bool selectable = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsSelectCapable) == kCFBooleanTrue;
+        bool enabled = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled) == kCFBooleanTrue;
+        bool enableCapable = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnableCapable) == kCFBooleanTrue;
+        if (selectable && (enabled || (allowEnable && enableCapable))) return source;
+        CFRelease(source);
+    }
+    return nullptr;
+}
+
+static bool BuiltinControl(SourceScope &selection, NSTextInputContext *context) {
+    NSString *original = CurrentSourceID();
+    if (![original isEqualToString:SourceID(selection.previous)]) return false;
+    TISInputSourceRef source = CopyBuiltinControl(original, false);
+    if (!source) source = CopyBuiltinControl(original, true);
+    if (!source) {
+        fprintf(stderr, "TIS builtin control unavailable: no distinct eligible Apple layout\n");
+        return true;
+    }
+    NSString *identifier = SourceID(source);
+    bool enabled = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled) == kCFBooleanTrue;
+    OSStatus enableStatus = enabled ? noErr : TISEnableInputSource(source);
+    TISInputSourceRef fresh = CopySource(identifier, false);
+    OSStatus selectStatus = enableStatus == noErr && fresh ? TISSelectInputSource(fresh) : paramErr;
+    if (fresh) CFRelease(fresh);
+    Pump(0.3);
+    bool tis = [CurrentSourceID() isEqualToString:identifier];
+    bool cocoa = [context.selectedKeyboardInputSource isEqualToString:identifier];
+    bool restored = selection.RestoreSelection();
+    bool enableRestored = enabled || DisableAndVerify(source);
+    if (!enableRestored) selection.enabled.push_back((TISInputSourceRef)CFRetain(source));
+    CFRelease(source);
+    fprintf(stderr, "TIS builtin control source=%s initiallyEnabled=%d enableStatus=%d selectStatus=%d tis=%d cocoa=%d restored=%d enableRestored=%d\n",
+        identifier.UTF8String, enabled, (int)enableStatus, (int)selectStatus, tis, cocoa, restored, enableRestored);
+    return restored && enableRestored;
+}
+
+static int Run(NSString *appPath, SourceScope &selection) {
     NSURL *url = [NSURL fileURLWithPath:appPath isDirectory:YES];
     OSStatus status = TISRegisterInputSource((__bridge CFURLRef)url);
     fprintf(stderr, "TIS register status=%d\n", (int)status);
@@ -76,9 +168,9 @@ static int Run(NSString *appPath) {
         fprintf(stderr,"TIS source=%s enableCapable=%d enabled=%d selectable=%d\n",
             [(__bridge NSString *)name UTF8String],capable,enabled,selectable);
         if (capable && !enabled) {
+            selection.enabled.push_back((TISInputSourceRef)CFRetain(item));
             status = TISEnableInputSource(item);
             fprintf(stderr,"TIS enable status=%d\n",(int)status);
-            if (status == noErr) selection.enabled.push_back((TISInputSourceRef)CFRetain(item));
         }
     }
     if (related) CFRelease(related);
@@ -120,35 +212,41 @@ static int Run(NSString *appPath) {
         fprintf(stderr, "BLOCKED: runner has no active GUI editor session\n");
         return 78;
     }
-    for (int attempt=0; attempt<30; ++attempt) {
-        // Query the enabled list afresh after registration/parent activation;
-        // do not select an old object from the all-installed list.
-        CFArrayRef fresh = TISCreateInputSourceList((__bridge CFDictionaryRef)filter, false);
-        BOOL available = fresh && CFArrayGetCount(fresh) > 0;
-        if (available) {
-            CFRelease(selection.source);
-            selection.source = (TISInputSourceRef)CFRetain(CFArrayGetValueAtIndex(fresh,0));
-            status = TISSelectInputSource(selection.source);
-        } else status = paramErr;
-        if (fresh) CFRelease(fresh);
-        fprintf(stderr,"TIS select attempt=%d enabledList=%d status=%d\n",attempt+1,available,(int)status);
-        if (status == noErr) break;
-        Pump(1);
+    NSTextInputContext *context = editor.inputContext;
+    if (!context || !BuiltinControl(selection, context)) {
+        fprintf(stderr, "BLOCKED: built-in control did not return to original input source\n");
+        return 78;
     }
-    if (status != noErr) return 1;
-    [editor.inputContext activate];
-    editor.inputContext.selectedKeyboardInputSource = identifier;
-    Pump(2);
-    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
-    BOOL selected = current && CFEqual(TISGetInputSourceProperty(current, kTISPropertyInputSourceID),
-                                       (__bridge CFStringRef)identifier);
-    if (current) CFRelease(current);
-    if (!selected) {
-        fprintf(stderr, "BLOCKED: TIS did not retain ZapIME selection\n");
+    if (!window.isKeyWindow || window.firstResponder != editor) {
+        fprintf(stderr, "BLOCKED: editor focus lost before ZapIME selection\n");
+        return 78;
+    }
+    NSString *beforeTIS = CurrentSourceID();
+    NSString *beforeCocoa = context.selectedKeyboardInputSource;
+    bool cocoaAvailable = [context.keyboardInputSources containsObject:identifier];
+    TISInputSourceRef fresh = CopySource(identifier, false);
+    bool available = fresh != nullptr;
+    bool selectable = fresh && TISGetInputSourceProperty(fresh, kTISPropertyInputSourceIsSelectCapable) == kCFBooleanTrue;
+    status = selectable ? TISSelectInputSource(fresh) : paramErr;
+    if (fresh) CFRelease(fresh);
+    Pump(0.3);
+    NSString *afterTIS = CurrentSourceID();
+    NSString *afterCocoa = context.selectedKeyboardInputSource;
+    fprintf(stderr, "TIS ZapIME enabledList=%d selectable=%d cocoaAvailable=%d status=%d beforeTIS=%s beforeCocoa=%s afterTIS=%s afterCocoa=%s\n",
+        available, selectable, cocoaAvailable, (int)status, beforeTIS.UTF8String ?: "none",
+        beforeCocoa.UTF8String ?: "none", afterTIS.UTF8String ?: "none", afterCocoa.UTF8String ?: "none");
+    if (status != noErr || ![afterTIS isEqualToString:identifier] || ![afterCocoa isEqualToString:identifier]) {
+        fprintf(stderr, "BLOCKED: ZapIME selection did not reach both TIS and the focused editor\n");
         return 78;
     }
     Key(window,45,@"n"); Key(window,34,@"i"); Key(window,4,@"h");
-    Key(window,0,@"a"); Key(window,31,@"o"); Key(window,49,@" ");
+    Key(window,0,@"a"); Key(window,31,@"o");
+    if (!editor.hasMarkedText) {
+        fprintf(stderr, "FAIL phase=pinyin-marked-text\n");
+        return 1;
+    }
+    fprintf(stderr, "PASS phase=pinyin-marked-text\n");
+    Key(window,49,@" ");
     if (!Expect(editor,@"你好","pinyin-commit")) return 1;
     Key(window,49,@" ",NSEventModifierFlagShift);
     Key(window,12,@"q"); Key(window,13,@"w"); Key(window,14,@"e");
@@ -160,12 +258,26 @@ static int Run(NSString *appPath) {
     return 0;
 }
 
+static bool DedicatedRunner() {
+    NSDictionary<NSString *, NSString *> *env = NSProcessInfo.processInfo.environment;
+    if (![env[@"GITHUB_ACTIONS"] isEqualToString:@"true"] ||
+        ![env[@"RUNNER_ENVIRONMENT"] isEqualToString:@"github-hosted"]) return false;
+    NSCharacterSet *nonDigits = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet];
+    for (NSString *key in @[@"GITHUB_RUN_ID", @"GITHUB_RUN_ATTEMPT"]) {
+        NSString *value = env[key];
+        if (!value.length || [value rangeOfCharacterFromSet:nonDigits].location != NSNotFound) return false;
+    }
+    return true;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 2 || ![NSProcessInfo.processInfo.environment[@"GITHUB_ACTIONS"] isEqualToString:@"true"])
-            return 78;
+        if (argc != 2 || !DedicatedRunner()) return 78;
         [NSApplication sharedApplication];
         [NSApp finishLaunching];
-        return Run([NSString stringWithUTF8String:argv[1]]);
+        SourceScope selection;
+        if (!SourceID(selection.previous)) return 78;
+        int result = Run([NSString stringWithUTF8String:argv[1]], selection);
+        return selection.Restore() ? result : 1;
     }
 }

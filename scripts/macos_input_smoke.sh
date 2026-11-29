@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $(uname -s) == Darwin && ${GITHUB_ACTIONS:-} == true ]] || {
+[[ $(uname -s) == Darwin && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+   ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ]] || {
   echo 'Ephemeral GitHub macOS runner required; refuses local user input-source changes' >&2
   exit 78
 }
