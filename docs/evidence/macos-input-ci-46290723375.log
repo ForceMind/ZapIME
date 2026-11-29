@@ -1,0 +1,67 @@
+2026-11-29 17:41:17.725 InputProbe[18645:53940] TISFileInterrogator updateSystemInputSources false but old data invalid: currentCacheHeaderPtr nonNULL? 0, ->cacheFormatVersion 0, ->magicCookie 00000000, inputSourceTableCountSys 0
+Keyboard Layouts: duplicate keyboard layout identifier -17410.
+Keyboard Layouts: keyboard layout identifier -17410 has been replaced with -28673.
+Keyboard Layouts: duplicate keyboard layout identifier -30769.
+Keyboard Layouts: keyboard layout identifier -30769 has been replaced with -28674.
+Keyboard Layouts: duplicate keyboard layout identifier -14934.
+Keyboard Layouts: keyboard layout identifier -14934 has been replaced with -28675.
+TIS register pid=18645 status=0 visibleInRegistrar=1
+TIS cleanup selectionRestored=1 inputsRestored=1
+TIS editor pid=18662 visibleBeforeAnyRegistration=1
+TIS source=org.zapime.inputmethod.ZapIME enableCapable=1 enabled=0 selectable=0
+TIS enable status=0
+TIS source=org.zapime.inputmethod.ZapIME.Hans enableCapable=1 enabled=1 selectable=1
+TIS mode enable after parent status=0
+IMK launch success=1 error=0
+2026-11-29 17:41:25.785 InputProbe[18662:54164] TSM AdjustCapsLockLEDForKeyTransitionHandling - _ISSetPhysicalKeyboardCapsLockLED Auto
+TIS cleanup disable status=0 disabledReadBack=1
+TIS builtin control source=com.apple.keylayout.US initiallyEnabled=0 enableStatus=0 selectStatus=0 tis=1 cocoa=1 restored=1 enableRestored=1
+IMK before selection pid=18669 expectedBundle=1 terminated=0
+2026-11-29 17:41:26.699 InputProbe[18662:54164] TSM AdjustCapsLockLEDForKeyTransitionHandling - _ISSetPhysicalKeyboardCapsLockLED Auto
+IMK after selection pid=18669 terminated=0
+TIS ZapIME enabledList=1 selectable=1 cocoaAvailable=1 status=-50 beforeTIS=com.apple.keylayout.ABC beforeCocoa=com.apple.keylayout.ABC afterTIS=com.apple.keylayout.ABC afterCocoa=com.apple.keylayout.ABC
+BLOCKED: ZapIME selection did not reach both TIS and the focused editor
+AppKit ZapIME selection focused=1 tis=com.apple.keylayout.ABC cocoa=com.apple.keylayout.ABC
+TIS cleanup disable status=0 disabledReadBack=1
+TIS cleanup selectionRestored=1 inputsRestored=1
+IMK system trace status=0 matchingEvents=102
+2026-11-29 17:41:17.893 Df lsd[383:d2d1] [com.apple.appinstallation:TransactionLog] org.zapime.inputmethod.ZapIME/Unknown Persona:5:5:1:1:Building bundle record for app
+2026-11-29 17:41:17.893 Df lsd[383:d2d1] [com.apple.appinstallation:TransactionLog] org.zapime.inputmethod.ZapIME/Unknown Persona:5:5:2:1:Built bundle record for app
+2026-11-29 17:41:17.896 Df lsd[383:d2d1] [com.apple.appinstallation:TransactionLog] org.zapime.inputmethod.ZapIME/Unknown Persona:5:4:2:1:_LSServerRegisterItemInfo result = 0
+2026-11-29 17:41:17.910 Df lsd[383:c58a] [com.apple.appinstallation:TransactionLog] org.zapime.inputmethod.ZapIME/Unknown Persona:5:5:1:1:Building bundle record for app
+2026-11-29 17:41:17.911 Df lsd[383:c58a] [com.apple.appinstallation:TransactionLog] org.zapime.inputmethod.ZapIME/Unknown Persona:5:5:2:1:Built bundle record for app
+2026-11-29 17:41:17.912 Df lsd[383:c58a] [com.apple.appinstallation:TransactionLog] org.zapime.inputmethod.ZapIME/Unknown Persona:5:4:2:1:_LSServerRegisterItemInfo result = 0
+2026-11-29 17:41:17.967 Df runningboardd[154:d0f1] [com.apple.runningboard:general] Launch request for app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>[0] is using uid 501 (divined from auid 501 euid 501)
+2026-11-29 17:41:17.967 Df runningboardd[154:d0f1] [com.apple.runningboard:ttl] Acquiring assertion targeting app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)> from originator [osservice<com.apple.coreservices.uiagent(501)>:375] with description <RBSAssertionDescriptor| "LS
+2026-11-29 17:41:17.968 Df runningboardd[154:d0f1] [com.apple.runningboard:ttl] Assertion 154-375-544 (target:app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>) will be created as active
+2026-11-29 17:41:17.968 I  runningboardd[154:d2cd] [com.apple.runningboard:assertion] app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)> is now targeted by 1 assertions
+2026-11-29 17:41:17.971 I  runningboardd[154:d2cd] [com.apple.runningboard:assertion] Finished acquiring assertion 154-375-544 (target:app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>)
+2026-11-29 17:41:17.976 Df runningboardd[154:d2cc] [com.apple.runningboard:job] Creating and launching job for: app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>
+2026-11-29 17:41:17.976 Df runningboardd[154:d2cc] [com.apple.runningboard:general] _mutateContextIfNeeded called for org.zapime.inputmethod.ZapIME
+2026-11-29 17:41:17.977 Df runningboardd[154:d2cc] [com.apple.runningboard:job] app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>: -[RBPersonaManager personaForIdentity:context:personaUID:personaUniqueString:] required 0.000954 ms (wallclock); resolved to {4294967295, (null
+2026-11-29 17:41:17.977 Df runningboardd[154:d0f3] [com.apple.runningboard:job_oversize] 'app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>' Constructed job description:
+	"CFBundleIdentifier" => <string: 0x7f801aa8bc10> { length = 29, contents = "org.zapime.inputmethod.ZapIME" }
+	"_ResourceCoalition" => <string: 0x7f801aa8bb80> { length = 75, contents = "app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>" }
+		"__CFBundleIdentifier" => <string: 0x7f801aa1f0d0> { length = 29, contents = "org.zapime.inputmethod.ZapIME" }
+				"AJL" => <string: 0x7f801aa85660> { length = 65, contents = "application.org.zapime.inputmethod.ZapIME.12888370820.12888370825" }
+				"EAI" => <string: 0x7f801aa1dfb0> { length = 29, contents = "org.zapime.inputmethod.ZapIME" }
+	"Label" => <string: 0x7f801aa457f0> { length = 65, contents = "application.org.zapime.inputmethod.ZapIME.12888370820.12888370825" }
+2026-11-29 17:41:18.313 I  runningboardd[154:d2cc] [com.apple.runningboard:general] _doesOverrideManagement = 0, _overrideManageFlags = 0, _underlyingAssertion = (null), _variableEUID = 0, _specifiedIdenity = app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)> _beforeTransloc
+2026-11-29 17:41:18.326 Df runningboardd[154:d2cc] [com.apple.runningboard:process] [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] is not RunningBoard jetsam managed.
+2026-11-29 17:41:18.326 Df runningboardd[154:d2cc] [com.apple.runningboard:process] [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] This process will not be managed.
+2026-11-29 17:41:18.326 Df runningboardd[154:d2cc] [com.apple.runningboard:ttl] Now tracking process: [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669]
+2026-11-29 17:41:18.328 Df runningboardd[154:d0f3] [com.apple.runningboard:monitor] Calculated state for app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>: running-active (role: Background) (endowments: (null))
+2026-11-29 17:41:18.329 Df runningboardd[154:d2cc] [com.apple.runningboard:assertion] Using default underlying assertion for app: [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669]
+2026-11-29 17:41:18.329 Df runningboardd[154:d2cc] [com.apple.runningboard:ttl] Acquiring assertion targeting [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] from originator [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] with d
+2026-11-29 17:41:18.329 Df runningboardd[154:d2cc] [com.apple.runningboard:ttl] Assertion 154-154-548 (target:[app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669]) will be created as active
+2026-11-29 17:41:18.330 I  runningboardd[154:d2cc] [com.apple.runningboard:assertion] app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)> is now targeted by 2 assertions
+2026-11-29 17:41:18.330 Df runningboardd[154:d2cd] [com.apple.runningboard:general] [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] reported to RB as running
+2026-11-29 17:41:18.330 Df runningboardd[154:d2cd] [com.apple.runningboard:process] [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] Ignoring jetsam update because this process is not memory-managed
+2026-11-29 17:41:18.330 Df runningboardd[154:d2cd] [com.apple.runningboard:process] [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] Ignoring suspend because this process is not lifecycle managed
+2026-11-29 17:41:18.330 Df runningboardd[154:d2cd] [com.apple.runningboard:ttl] [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] Set darwin role to: Background
+2026-11-29 17:41:18.330 Df runningboardd[154:d2cd] [com.apple.runningboard:process] [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] Ignoring GPU update because this process is not GPU managed
+2026-11-29 17:41:18.330 I  runningboardd[154:d2cd] [com.apple.runningboard:process] [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] Ignoring CPU limits because this process is not CPU limit managed
+2026-11-29 17:41:18.330 Df runningboardd[154:d2cd] [com.apple.runningboard:process] [app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>:18669] Ignoring memory limit update because this process is not memory-managed
+2026-11-29 17:41:18.346 Df runningboardd[154:d0f3] [com.apple.runningboard:monitor] Calculated state for app<application.org.zapime.inputmethod.ZapIME.12888370820.12888370825(501)>: running-active (role: Background) (endowments: (null))
+2026-11-29 17:41:18.376 Df lsd[160:d2d5] [com.apple.appinstallation:TransactionLog] org.zapime.inputmethod.ZapIME/Unknown Persona:5:5:1:1:Building bundle record for app
+2026-11-29 17:41:18.377 Df lsd[160:d2d5] [com.apple.appinstallation:TransactionLog] org.zapime.inputmethod.ZapIME/Unknown Persona:5:5:2:1:Built bundle record for app

@@ -2,8 +2,8 @@
 
 ## 桌面系统输入接续 · 2026-11-29
 
-- **macOS**：草稿 [#12](https://github.com/ForceMind/ZapIME/pull/12) 已在同一 Cocoa 编辑器成功切换 Apple 内置布局并核对恢复。新的编辑器进程能读到另一进程登记的 ZapIME，TIS 选择仍返回 `-50`，AppKit 复验后系统和编辑器仍是 `ABC`。组字和选词未运行。下一步是已放入测试包的新登录会话，[操作与日志](APPLE_NATIVE.md#系统输入接续验收)。
-- **Windows**：本机只读 TSF 独立进程读到 `0804`，历史 CI 无 `0804`。实际 profile、切换及上屏继续在隔离运行环境核对。[草稿 #40](https://github.com/ForceMind/ZapIME/pull/40) · [只读对照提交](https://github.com/ForceMind/ZapIME/commit/08d30ac67b363e421d3ba0f428c7801873c89fd7)
+- **macOS**：草稿 [#12](https://github.com/ForceMind/ZapIME/pull/12) 已证实内置布局可切换，新的编辑器进程能查到另一进程登记的 ZapIME，实际打开的目标 bundle 在切换前后存活。TIS 选择仍返回 `-50`，AppKit 复验仍是 `ABC`。组字和选词未运行。Apple Silicon 试用归档已核对，下一步是新图形登录会话。[操作、归档和日志](APPLE_NATIVE.md#系统输入接续验收)
+- **Windows**：本机只读 TSF 独立进程读到 `0804`，历史 CI 无 `0804`。同次 x64 开发归档已核对。实际 profile、切换及上屏仍需获准的隔离交互桌面。[草稿 #40](https://github.com/ForceMind/ZapIME/pull/40) · [Windows x64 开发归档](https://github.com/ForceMind/ZapIME/actions/runs/46289078454/artifacts/15321516979)
 - 两端的正式签名、系统级上屏验收和安装发布仍待完成。
 
 ## 当前接续 · 2026-11-19（America/Los_Angeles）

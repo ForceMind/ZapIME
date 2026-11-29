@@ -38,9 +38,11 @@ Bundle ID `org.zapime.inputmethod.ZapIME`，输入源 `org.zapime.inputmethod.Za
 
 **同日 · 跨进程登记复验。** 固定 PR head `d05a5b18ec8b8224d10417df9ef52d6c228968dd`，实际检出 `6e1edcc13cbdfb6909798e74d9657aa6da37906b`。登记进程 `7092` 返回 `0` 并读到 ZapIME。它退出后，独立 Cocoa 编辑器 `7109` 在调用任何登记 API 前就能读到目标源。内置布局切换和恢复通过。ZapIME 仍只到启用及可选状态，TIS 返回 `-50`，AppKit 复验继续报告 `ABC`，两次恢复读回均通过。组字及上屏仍需新的图形登录会话验收。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46289078462/job/141428296036) · [日志原件](evidence/macos-input-ci-46289078462.log)
 
+**同日 · 启动状态复验。** 固定 PR head `d0a013b630f55255819b9e50f91c440635019179`，实际检出 `8e452f331d21669ec3d6625d26224f6ac4772e7b`。系统启动的是目标 bundle，进程 `18669` 在选择前后都存活。TIS 仍返回 `-50`，聚焦窗口的 AppKit 复验仍是 `ABC`，设置恢复成功。系统日志查询成功，命中 102 行并保留按上限截取的前 40 行。已保留的片段记录登记、打开和进程跟踪，选择失败原因和 InputMethodKit 客户端连接状态仍未确认。组字、选词及退格未执行。[CI 作业](https://github.com/ForceMind/ZapIME/actions/runs/46290723375/job/141433488994) · [日志原件](evidence/macos-input-ci-46290723375.log)
+
 同一会话能实际切换内置布局，下一次在干净的 macOS 测试账号先放入开发包，再退出账号并重新登录。通过「系统设置 → 键盘 → 文本输入 → 编辑」添加闪电输入法，从系统输入菜单切换后在 TextEdit 的空文档输入 `nihao`，检查标记组字、空格选出「你好」、英文输入和退格。最后切回原布局并只移除本轮测试输入源，记录系统版本、架构、实际结果及恢复。该步骤用于区分首次启动会话与输入源配置问题，根因尚待确认。
 
-Apple Silicon 上可先用主线 `e2877a85ff2eb3b9eeba8eded83cdd014d5a0ebf` 的历史开发归档做新登录排查。已核对 macOS ARM64 构建、ad-hoc 签名包打包和归档上传的 CI 结果；解压外层归档后使用 `ZapIME-macOS-development.zip`。外层 ZIP 的 GitHub SHA-256 是 `cc787e529bb349968903ff1eaf03eaf4202e3d46d77cfd840afd126c80d203ea`，预计保留至 2027-02-16 13:56 UTC。此包的现场结果单独记源提交和架构，当前修订的现场验收使用按上述脚本构建的对应包。[Apple Silicon 开发归档](https://github.com/ForceMind/ZapIME/actions/runs/44318931165/artifacts/14433278645) · [构建作业](https://github.com/ForceMind/ZapIME/actions/runs/44318931165/job/134852388967)
+Apple Silicon 上优先使用实际检出 `6e1edcc13cbdfb6909798e74d9657aa6da37906b` 的开发归档，与上面的 Intel 跨进程验收使用同一源提交。macOS 26 ARM64 上 InputMethodKit 构建、ad-hoc 签名包打包和上传成功。解压外层归档后使用 `ZapIME-macOS-development.zip`，现场记录源提交和架构。外层 ZIP 的 GitHub SHA-256 为 `4d92e099c8ae32cfc8845c314fe4b6e0dd2965dcf2b3d994547baef3418c8c27`，预计保留至 2027-02-27 17:20 UTC。新登录会话、实际输入及正式签名仍待验。[Apple Silicon 开发归档](https://github.com/ForceMind/ZapIME/actions/runs/46289078461/artifacts/15322185487) · [构建作业](https://github.com/ForceMind/ZapIME/actions/runs/46289078461/job/141428585174)
 
 ## iOS
 

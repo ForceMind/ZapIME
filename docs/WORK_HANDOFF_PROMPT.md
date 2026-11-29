@@ -23,7 +23,7 @@ python3 scripts/verify_upstream.py
 
 ## 桌面输入验收接手 · 2026-11-29
 
-先读[桌面系统输入接续](STATUS.md#桌面系统输入接续--2026-11-29)。macOS 的独立 Cocoa 编辑器能看到另一进程登记的 ZapIME，且能切换内置布局。两种公开接口仍未选中 ZapIME。在新登录的隔离 macOS 桌面按[系统步骤](APPLE_NATIVE.md#系统输入接续验收)复验。Windows [#40](https://github.com/ForceMind/ZapIME/pull/40) 保留原系统 profile 门禁和本机 `0804` 的只读对照。隔离会话先查 `0804`，再验实际组字、选词及恢复。
+先读[桌面系统输入接续](STATUS.md#桌面系统输入接续--2026-11-29)。macOS 的独立 Cocoa 编辑器能看到另一进程登记的 ZapIME，真正打开的目标进程在选择前后存活，两种公开接口仍未选中 ZapIME。Apple Silicon 开发包可用于新登录的隔离桌面，按[系统步骤](APPLE_NATIVE.md#系统输入接续验收)复验。Windows [#40](https://github.com/ForceMind/ZapIME/pull/40) 已记录 x64 开发归档，保留原 profile 门禁和本机 `0804` 的只读对照。隔离会话先查 `0804`，再验实际组字、选词及恢复。
 
 ## 已经完成的本轮交付
 
