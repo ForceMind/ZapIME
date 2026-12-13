@@ -1,0 +1,125 @@
+{
+  "binary_sha256": "dec031f465d0f70d16621e3647154a4c44108c4de521f6a44b9b6e8cbc6d5849",
+  "by_category": {
+    "entity": {
+      "facts_kept": 4,
+      "guard_accepted": 4,
+      "reference_exact": 0,
+      "total": 4
+    },
+    "filler": {
+      "facts_kept": 3,
+      "guard_accepted": 3,
+      "reference_exact": 2,
+      "total": 4
+    },
+    "health": {
+      "facts_kept": 2,
+      "guard_accepted": 2,
+      "reference_exact": 1,
+      "total": 2
+    },
+    "mixed": {
+      "facts_kept": 2,
+      "guard_accepted": 2,
+      "reference_exact": 1,
+      "total": 2
+    },
+    "negation": {
+      "facts_kept": 1,
+      "guard_accepted": 2,
+      "reference_exact": 0,
+      "total": 3
+    },
+    "number": {
+      "facts_kept": 2,
+      "guard_accepted": 2,
+      "reference_exact": 0,
+      "total": 3
+    },
+    "repetition": {
+      "facts_kept": 5,
+      "guard_accepted": 5,
+      "reference_exact": 4,
+      "total": 6
+    }
+  },
+  "candidate_source": "qwen3_0.6b_q8_0_llama_simple_greedy_cpu",
+  "cold_process_ms": [
+    711,
+    641,
+    632,
+    670,
+    713,
+    767,
+    736,
+    663,
+    659,
+    684,
+    686,
+    752,
+    712,
+    803,
+    940,
+    709,
+    852,
+    753,
+    700,
+    752,
+    742,
+    719,
+    795,
+    855
+  ],
+  "corpus_sha256": "3d02c5ac6c351aa24770572282b14b85394e15b551a791f2f7e75b7eca130248",
+  "count": 24,
+  "failed_ids": [
+    {
+      "id": "fill-003",
+      "reason": "NUMERIC_CHANGED",
+      "required_facts_kept": false
+    },
+    {
+      "id": "repeat-001",
+      "reason": "ACCEPTED",
+      "required_facts_kept": false
+    },
+    {
+      "id": "repeat-004",
+      "reason": "NUMERIC_CHANGED",
+      "required_facts_kept": true
+    },
+    {
+      "id": "neg-001",
+      "reason": "ACCEPTED",
+      "required_facts_kept": false
+    },
+    {
+      "id": "neg-002",
+      "reason": "NEGATION_CHANGED",
+      "required_facts_kept": false
+    },
+    {
+      "id": "number-003",
+      "reason": "NUMERIC_CHANGED",
+      "required_facts_kept": false
+    }
+  ],
+  "guard_accepted": 20,
+  "guard_reasons": {
+    "ACCEPTED": 20,
+    "NEGATION_CHANGED": 1,
+    "NUMERIC_CHANGED": 3
+  },
+  "linux_max_child_rss_kib": 717384,
+  "model_bytes": 639446688,
+  "model_revision": "1eaf4d9657fe65ad10a51eab76a8db5b363bddaa",
+  "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+  "reference_exact_match": 8,
+  "required_facts_kept": 19,
+  "runtime_commit": "5dbb191752a217f1269217fbaa3cb71b811da5d8",
+  "schema_version": 1,
+  "scope": "synthetic_offline_evaluation_not_semantic_accuracy",
+  "source": null,
+  "unchanged": 3
+}
