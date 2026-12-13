@@ -9,9 +9,9 @@ CASES = frozenset({
     "bad_second_change_atomic_rollback_retained", "wrong_material_account_no_mutation",
     "negative_cursor_and_wire_budgets", "missing_future_database_not_created_or_migrated",
     "readonly_inventory_pending_known_no_mutation", "readonly_inventory_restored_pagination",
-    "readonly_inventory_input_and_parser_rejection",
+    "readonly_inventory_input_and_parser_rejection", "manual_first_publish_one_shot",
 })
-SCOPE = ("Actual Android stateless JNI and isolated existing-v2 SQLite; native synthetic edits, "
+SCOPE = ("Actual Android JNI including ephemeral manual review and isolated existing-v2 SQLite; native synthetic edits, "
          "persistent frozen ciphertext, strict ACK, authenticated application, retained-page rollback "
          "and read-only inventory with strict host parsing. "
          "Server outer ACK/page metadata only is synthetic; no Android HTTPS, real server exchange, "
