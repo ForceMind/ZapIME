@@ -27,11 +27,25 @@ final class VoicePolishSafety {
     private static final Pattern QUOTED=Pattern.compile("“[^”]{1,128}”|「[^」]{1,128}」|『[^』]{1,128}』|\\\"[^\\\"]{1,128}\\\"|\\x60[^\\x60]{1,128}\\x60");
     private static final String CHINESE_NUMERALS="零〇一二两三四五六七八九十百千万亿点";
     private static final String NEGATION_CHARS="不没无未别勿非";
+    // Equal counts of negations can conceal a change of action. Protect the
+    // following short span too, with an overlapping lookahead for nested cues.
+    private static final Pattern SCOPE=Pattern.compile(
+        "(?=((?:不要|不得|不能|不必|不会|不可|不|没有|没|未|别|勿|禁止|如果|除非|只有|否则|然后|之后|再将|才能|可能|暂时)"
+        +"[\\p{L}\\p{N}]{0,4}))");
+    private static final Pattern EN_SCOPE=Pattern.compile(
+        "\\b(?:not|never|no|without|cannot|can't|don't|won't|shouldn't|mustn't|isn't|unless|if|then)"
+        +"\\b(?:\\s+[A-Za-z0-9_-]+){0,2}",Pattern.CASE_INSENSITIVE);
+    private static List<String> scopes(String text){
+        List<String> values=new ArrayList<>();
+        Matcher matcher=SCOPE.matcher(text);
+        while(matcher.find())values.add(matcher.group(1));
+        return values;
+    }
     private VoicePolishSafety(){}
 
     enum Reason { ACCEPTED, INVALID, TOO_LONG, MODEL_MARKUP, NUMERIC_CHANGED,
         UNITS_CHANGED, NEGATION_CHANGED, CURRENCY_CHANGED, DATE_CHANGED,
-        QUOTES_CHANGED, URL_CHANGED, EMAIL_CHANGED, TECH_TOKEN_CHANGED }
+        QUOTES_CHANGED, URL_CHANGED, EMAIL_CHANGED, TECH_TOKEN_CHANGED, SCOPE_CHANGED }
 
     private static List<String> matches(Pattern pattern,String s) {
         List<String> values=new ArrayList<>();
@@ -78,6 +92,9 @@ final class VoicePolishSafety {
         if(!codepointRuns(original,NEGATION_CHARS).equals(codepointRuns(rewritten,NEGATION_CHARS))
                 ||!matches(EN_NEGATION,original).equals(matches(EN_NEGATION,rewritten)))
             return Reason.NEGATION_CHANGED;
+        if(!scopes(original).equals(scopes(rewritten))
+                ||!matches(EN_SCOPE,original).equals(matches(EN_SCOPE,rewritten)))
+            return Reason.SCOPE_CHANGED;
         if(!matches(QUOTED,original).equals(matches(QUOTED,rewritten)))return Reason.QUOTES_CHANGED;
         if(!matches(URL,original).equals(matches(URL,rewritten)))return Reason.URL_CHANGED;
         if(!matches(EMAIL,original).equals(matches(EMAIL,rewritten)))return Reason.EMAIL_CHANGED;

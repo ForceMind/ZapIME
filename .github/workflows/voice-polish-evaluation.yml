@@ -40,3 +40,41 @@ jobs:
           path: target/voice-polish-eval/metadata-only-report.json
           if-no-files-found: warn
           retention-days: 14
+
+  qwen-cpu:
+    name: Offline Qwen3 CPU inference on 24 frozen synthetic cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: python3 integrations/voice-polish/test_qwen_cpu.py
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 5dbb191752a217f1269217fbaa3cb71b811da5d8
+          path: target/llama
+          persist-credentials: false
+      - name: Build fixed CPU example and fetch verified Q8_0 weights separately
+        run: |
+          set -eu
+          test "$(git -C target/llama rev-parse HEAD)" = 5dbb191752a217f1269217fbaa3cb71b811da5d8
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 240 --max-filesize 639446688 \
+            'https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/1eaf4d9657fe65ad10a51eab76a8db5b363bddaa/Qwen3-0.6B-Q8_0.gguf' -o target/polish.gguf
+          echo '9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031  target/polish.gguf' | sha256sum -c -
+          cmake -S target/llama -B target/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF
+          cmake --build target/build -j 3 --target llama-simple
+      - name: Isolate networking and run decoder as runner user
+        run: |
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            env PATH="$PATH" GITHUB_SHA="$GITHUB_SHA" python3 integrations/voice-polish/qwen_cpu.py target/build/bin/llama-simple target/polish.gguf target/polish-cpu.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZapIME-offline-polish-cpu-metadata
+          path: target/polish-cpu.json
+          if-no-files-found: error
