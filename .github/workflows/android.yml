@@ -59,6 +59,8 @@ jobs:
       - name: Encrypted backup document readback and stream fault boundaries
         run: bash scripts/test_android_backup_files.sh
       - run: bash scripts/build_android.sh arm64-v8a
+      - name: Verify version increments and same signer on two temporary ARM64 packages
+        run: python3 scripts/android_upgrade_smoke.py
       - run: bash scripts/build_android.sh x86_64
       - run: bash scripts/build_android_tests.sh
       - uses: actions/setup-python@v6
