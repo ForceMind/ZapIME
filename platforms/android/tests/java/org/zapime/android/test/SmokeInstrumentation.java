@@ -247,7 +247,10 @@ public final class SmokeInstrumentation extends Instrumentation {
         ImeTarget back=imeTarget("返回键盘"),voiceEntry=imeTarget("离线语音");
         return back!=null&&voiceEntry!=null&&back.windowId==voiceEntry.windowId;
     }
-    private ImeTarget stableImeTarget(String label,String fixedCode,boolean requireTools)throws Exception{
+    private void stableImeTarget(String label,String fixedCode,boolean requireTools)throws Exception{
+        observeImeTarget(label,fixedCode,requireTools,false);
+    }
+    private void observeImeTarget(String label,String fixedCode,boolean requireTools,boolean touch)throws Exception{
         // The voice path calls this only before the paused-editor fixture or
         // after its finally release. Tools acceptance uses the same boundary.
         // Accessibility idle alone is insufficient: IME resize can move a button
@@ -269,7 +272,18 @@ public final class SmokeInstrumentation extends Instrumentation {
                 // Reacquire after the stable interval; never inject stored old bounds.
                 ImeTarget fresh=imeTarget(label);
                 if(fresh!=null&&fresh.sameTarget(target)&&(!requireTools||toolsPanelVisible())){
-                    noteDriver(fixedCode+"_geometry_stable "+fresh.fixedGeometry());return fresh;
+                    noteDriver(fixedCode+"_geometry_stable "+fresh.fixedGeometry());
+                    if(!touch)return;
+                    // Rebuilds may replace a node even at identical bounds.
+                    // Reobserve only BEFORE DOWN, within the original deadline.
+                    if(!requireTools&&toolsPanelVisible()){
+                        noteDriver(fixedCode+"_already_open_no_toggle");return;
+                    }
+                    ImeTarget last=imeTarget(label);
+                    if(fresh.sameTarget(last)&&SystemClock.uptimeMillis()<deadline){
+                        touchImeOnce(last,fixedCode);return;
+                    }
+                    noteDriver(fixedCode+"_changed_before_down");
                 }
                 stableSince=-1;
             }
@@ -278,9 +292,6 @@ public final class SmokeInstrumentation extends Instrumentation {
         throw new Exception("IME geometry did not settle for "+fixedCode);
     }
     private void touchImeOnce(ImeTarget target,String fixedCode)throws Exception{
-        ImeTarget fresh=imeTarget(target.label);
-        if(fresh==null||!fresh.sameTarget(target))throw new Exception("IME target changed before single touch for "+fixedCode);
-        target=fresh;
         noteDriver(fixedCode+"_physical_down "+target.fixedGeometry());
         long downTime=SystemClock.uptimeMillis();boolean downSent,upSent;
         MotionEvent down=MotionEvent.obtain(downTime,downTime,MotionEvent.ACTION_DOWN,target.buttonBounds.centerX(),target.buttonBounds.centerY(),0);
@@ -298,17 +309,12 @@ public final class SmokeInstrumentation extends Instrumentation {
         if(toolsPanelVisible()){
             stableImeTarget("离线语音",fixedCode+"_already_open",true);noteDriver(fixedCode+"_already_open_no_toggle");return;
         }
-        ImeTarget tools=stableImeTarget("工具",fixedCode,false);
-        // An already-open panel must not be toggled shut while layouts settle.
-        if(toolsPanelVisible()){
-            stableImeTarget("离线语音",fixedCode+"_already_open",true);noteDriver(fixedCode+"_already_open_no_toggle");return;
-        }
-        touchImeOnce(tools,fixedCode);
+        observeImeTarget("工具",fixedCode,false,true);
         stableImeTarget("离线语音",fixedCode+"_open_postcondition",true);
         noteDriver(fixedCode+"_open_postcondition_verified");
     }
     private void startDictation()throws Exception{
-        ensureToolsOpen();touchImeOnce(stableImeTarget("离线语音","voice_entry",true),"voice_entry");waitListening();
+        ensureToolsOpen();observeImeTarget("离线语音","voice_entry",true,true);waitListening();
     }
     private AccessibilityNodeInfo waitIme(String text,long timeout)throws Exception{
         long end=SystemClock.uptimeMillis()+timeout;
@@ -388,7 +394,7 @@ public final class SmokeInstrumentation extends Instrumentation {
         runOnMainSync(()->{ProbeActivity a=ProbeActivity.current.get();a.normal.setImeOptions(options[0]);((android.view.inputmethod.InputMethodManager)a.getSystemService(Context.INPUT_METHOD_SERVICE)).restartInput(a.normal);});
         awaitServedConnectionCommand(previous);waitFor("⚡ 闪电 · 离线");
         stage="tools_close";ensureToolsOpen("restart_tools_reopen");waitFor("返回键盘",true);
-        touchImeOnce(stableImeTarget("返回键盘","restart_tools_return",true),"restart_tools_return");waitFor("n",true);
+        observeImeTarget("返回键盘","restart_tools_return",true,true);waitFor("n",true);
         stableImeTarget("n","restart_tools_letters_postcondition",false);
     }
     private void requireToolsPanelStable(ProbeActivity originalHost) throws Exception {
@@ -487,7 +493,7 @@ public final class SmokeInstrumentation extends Instrumentation {
             click("123");click("1");click("2");click("3");requireEditor("你好qw123","number_panel");screenshot("numbers.png");click("⌫");click("⌫");click("⌫");click("返回");requireEditor("你好qw","number_return");
             click("probe-password"); waitFor("隐私输入 · 不学习"); click("a"); click("b");
             click("probe-normal"); waitFor("⚡ 闪电 · 离线");
-            for(char c:"nihao".toCharArray())click(String.valueOf(c));chooseCandidate("你好","你好qw你好","focus_return");ensureToolsOpen("symbols_tools");touchImeOnce(stableImeTarget("符号","symbols_entry",true),"symbols_entry");click("？");requireEditor("你好qw你好？","symbol_panel");click("⌫");click("返回");requireEditor("你好qw你好","symbol_return");
+            for(char c:"nihao".toCharArray())click(String.valueOf(c));chooseCandidate("你好","你好qw你好","focus_return");ensureToolsOpen("symbols_tools");observeImeTarget("符号","symbols_entry",true,true);click("？");requireEditor("你好qw你好？","symbol_panel");click("⌫");click("返回");requireEditor("你好qw你好","symbol_return");
             stage="saved_shortcut_ui";click("probe-open-settings",true);reveal("个人资料 · 离线管理与备份");screenshot("home.png");click("个人资料 · 离线管理与备份");
             setText("personal-code","wx");setText("personal-text","ZapIME test snippet");click("保存到本机");waitFor("wx\nZapIME test snippet");screenshot("personal.png");
             stage="shortcut_focus_return";intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);getContext().startActivity(intent);click("probe-normal");waitFor("⚡ 闪电 · 离线");click("w");click("x");click("空格");requireEditor("ZapIME test snippet","saved_shortcut");
