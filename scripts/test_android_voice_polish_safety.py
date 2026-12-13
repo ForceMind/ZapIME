@@ -58,6 +58,13 @@ public final class VoicePolishSafetyHarness {
         reject("测试结果稳定。","<think>秘密</think>测试结果稳定。");
         reject("只说一句话。","");
         reject("一小段说明。","一小段说明。\uD800");
+        reject("不要停机，请检查。","不要检查，请停机。");
+        reject("暂时不要发布。","暂时不建议发布。");
+        reject("先备份，然后删除。","先备份，删除。");
+        reject("如果通过，再将任务提交。","通过，再将任务提交。");
+        reject("可能需要延期。","需要延期。");
+        reject("Do not delete the file.","Do not send the file.");
+        accept("嗯，先备份，然后更新。","先备份，然后更新。");
         reject("原文","扩充文本".repeat(600));
         if(VoicePolishSafety.inspect(null,"test")!=VoicePolishSafety.Reason.INVALID)
             throw new AssertionError("null original accepted");
@@ -81,7 +88,7 @@ class VoicePolishSafetyTests(unittest.TestCase):
             tested=subprocess.run([java,"-cp",str(root),"org.zapime.android.VoicePolishSafetyHarness"],
                                   capture_output=True,text=True,timeout=25)
             self.assertEqual(tested.returncode,0,tested.stderr)
-            self.assertIn("PASS 28 frozen synthetic safety cases",tested.stdout)
+            self.assertIn("PASS 35 frozen synthetic safety cases",tested.stdout)
 
     def test_output_gate_is_not_a_model_or_network_client(self):
         text=SOURCE.read_text(encoding="utf-8")
