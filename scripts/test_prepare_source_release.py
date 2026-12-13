@@ -188,7 +188,7 @@ class SourceReleaseTest(unittest.TestCase):
 
     def test_submodule_url_is_audited_from_committed_gitmodules(self):
         self.write(".gitmodules", (self.repo / ".gitmodules").read_bytes().replace(
-            b"https://github.com/J3n5en/voicekey.git", b"https://example.invalid/other.git"))
+            b"https://github.com/wangliangdong/voicekey.git", b"https://example.invalid/other.git"))
         self.commit = self.commit_all()
         with self.assertRaisesRegex(release.ReleaseError, "submodule URL"):
             self.prepare()
