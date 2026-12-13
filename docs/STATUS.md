@@ -1,5 +1,13 @@
 # ZapIME 项目执行状态
 
+## 2026-12-14 · Android 存量首次发布（开发分支）
+
+[PR #135](https://github.com/ForceMind/ZapIME/pull/135) 基于 #126。产品提交 `edaa0dfe09d0b2ab72a75221be02b6044f499613` 加入本机勾选、真实 HTTPS 身份和终止页核对、限时确认、手动排队。浏览默认零网络，确认排队不代表服务器已收到。未给未知来源授予自动同步权限。[交互和验收边界](SYNC_INITIAL_PUBLISH.md)
+
+[本地原始报告](evidence/manual-review-20261214/local.log) 包含 JVM 选择和 44 项轮次断言、回环 TLS、52 项同步脚本与 10 项打包检查。脚本测试包含新增第 16 个 JNI 场景的报告契约，实际 JNI 需另验。使用执行环境 JDK 21 编译 Java 8 源码，仓库 CI 继续用 JDK 17。[独立 #125 主机历史报告](evidence/manual-review-20261214/host-first-publish-125.log) 来自 Actions artifact 14921571179，五种情况通过，不能代替 Android 验收。
+
+首次 CI 的 Go 1.27.4 漏洞门禁失败，后续沿用 #134 的 1.27.5。PR #133 仅修正触摸前目标重建的观察，#136 独立验证语音改写 CPU 路线。此处不承诺合并、实际双机、稳定签名或已可用的移动 LLM。
+
 **2026-11-24 A3** `58ccfc7` 的 API28 新版自动流程已通过。 `b223e5f` 已在 API35/36 通过真实 Chrome 回跳、系统文件选择器取消及选文件、错码拒绝、原密钥恢复后自动加密同步和独立客户端解密。Go PostgreSQL 和普通 API28/35/36 系统输入通过。正式 SSO、可信存量首次发布和实体双机仍待验收。[证据与真机步骤](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md)
 
 ## 当前接续 · 2026-11-19（America/Los_Angeles）
