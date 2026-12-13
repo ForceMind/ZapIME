@@ -27,3 +27,17 @@
 首轮真实发布的 None 失败仍保存在[原始公开记录](evidence/source-alpha-publication-20261107/README.md)。[健壮性回归](evidence/release-draft-recovery-20261107/README.md)复现不安全解引用并覆盖缺失响应与恢复状态机；它不证明原 GitHub 可见性的唯一根因，也没有重发或修改 `v0.1.0-alpha.1`。
 
 `v0.1.0-alpha.1` 不附 APK/语音权重。开发包来源和独立验收见[候选试用](CANDIDATE_RANKING_TRYOUT.md)；公开通用二进制先处理[许可待办](LICENSE_AUDIT.md)、稳定签名和集中设备验收。
+
+## Android 持续升级签名（试验）
+
+只在受控 Linux 签名机使用经审核的干净检出。先构建目标 ABI 的开发包，检查来源和许可，保存本次构建目录。签名工具复用该目录的资源、原生库和 DEX。不得混用其他构建目录。开发签名只供自测，旧开发包和新证书不能保证覆盖安装。先独立验证备份、恢复材料和旧版数据迁移，不要为绕过签名冲突直接卸载。
+
+由发布负责人离线保管独立密钥、加密备份与口令，提前另行记录可信证书的 SHA-256。私钥文件必须位于仓库外且仅本人可读。不要把密钥、口令传给助手、PR 或公共 CI。脚本由 apksigner 交互读取口令，拒绝未指定首包或前版、签名不符、版本不递增及已有输出文件。
+
+```bash
+python3 scripts/android_upgrade.py --keystore "$KEYSTORE" --alias "$ALIAS" \
+  --cert "$CERT_SHA256" --previous "$PREVIOUS_APK" --code "$VERSION_CODE" \
+  --name "$VERSION_NAME" --output "$OUTPUT_APK"
+```
+
+仅首次建立独立签名序列时用 `--first` 替代 `--previous "$PREVIOUS_APK"`。默认 ARM64，版本码从 2 起，证书摘要用 64 位小写十六进制。保留每个已发布包作为下次验证输入。签名完成只证明产物检查通过，还需在隔离设备执行升级安装、激活、词库、密钥、用户设置与离线输入验收。CI 只用临时证书，两次打包后销毁，不保存试验签名包。
