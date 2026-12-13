@@ -26,7 +26,7 @@ import org.json.JSONObject;
  */
 final class SyncTransferProbe {
     private static final int MAX_ACK=100_000,MAX_PAGE=10*1024*1024;
-    private static final String SCOPE="Actual Android stateless JNI and isolated existing-v2 SQLite; native synthetic edits, persistent frozen ciphertext, strict ACK, authenticated application, retained-page rollback and read-only inventory with strict host parsing. Server outer ACK/page metadata only is synthetic; no Android HTTPS, real server exchange, pairing, phone or Cloudflare acceptance.";
+    private static final String SCOPE="Actual Android JNI including ephemeral manual review and isolated existing-v2 SQLite; native synthetic edits, persistent frozen ciphertext, strict ACK, authenticated application, retained-page rollback and read-only inventory with strict host parsing. Server outer ACK/page metadata only is synthetic; no Android HTTPS, real server exchange, pairing, phone or Cloudflare acceptance.";
     private static final class Fixture {
         final Class<?> core;
         final File directory,root,database;
@@ -74,6 +74,33 @@ final class SyncTransferProbe {
     }
     private static Object invoke(Class<?> core,String method,Class<?>[] signature,Object...args)throws Exception{return SyncAccountProbe.call(core,null,method,signature,args);}
     private static void check(boolean condition,String reason){SyncAccountProbe.check(condition,reason);}
+    private static void firstPublication(Native bridge,Fixture restored,byte[] material)throws Exception{
+        Class<?>[] inspect={String.class,String.class,byte[].class,long.class,byte[].class,String.class};
+        Class<?>[] confirm={String.class,String.class,byte[].class,String.class,boolean.class};
+        String root=restored.root(),account=restored.account.toString();
+        byte[] terminal=bridge.wire(new JSONObject().put("changes",new JSONArray()).put("next_cursor",0).put("head",0));
+        JSONArray first=new JSONArray().put(new UUID(0,1).toString()).put(1);
+        JSONArray tombstone=new JSONArray().put(new UUID(0,7).toString()).put(1);
+        String chosen=new JSONArray().put(first).toString();
+        for(JSONArray invalid:new JSONArray[]{new JSONArray(),new JSONArray().put(first).put(first),new JSONArray().put(tombstone)}){
+            rejected(bridge.result("reviewPublishPage",inspect,root,account,material,0L,terminal,invalid.toString()));
+        }
+        String ticket=bridge.result("reviewPublishPage",inspect,root,account,material,0L,terminal,chosen).getString("ticket");
+        rejected(bridge.result("confirmPublish",confirm,root,account,material,ticket,false));
+        rejected(bridge.result("confirmPublish",confirm,root,account,material,ticket,true));
+        check(count(restored,"SELECT count(*) FROM operations")==0,"cancelled selection queued records");
+        ticket=bridge.result("reviewPublishPage",inspect,root,account,material,0L,terminal,chosen).getString("ticket");
+        JSONObject confirmed=bridge.result("confirmPublish",confirm,root,account,material,ticket,true);
+        check(confirmed.getInt("queued")==1,"first publication requires explicit confirmation");
+        rejected(bridge.result("confirmPublish",confirm,root,account,material,ticket,true));
+        rejected(bridge.result("reviewPublishPage",inspect,root,account,material,0L,terminal,chosen));
+        check(count(restored,"SELECT count(*) FROM operations")==1&&count(restored,"SELECT count(*) FROM sync_uploads")==0,
+                "approval must queue once without staging");
+        JSONObject auto=bridge.result("stageAutomaticSyncUpload",new Class<?>[]{String.class,String.class,byte[].class},root,account,material);
+        check("sync_operation_origin_unverified".equals(auto.opt("error")),"manual selection granted automatic origin");
+        check(Arrays.equals(bridge.frozen(restored,material),bridge.frozen(restored,material))&&bridge.cursor(restored,material)==0,
+                "manual first publication must freeze identical bytes without advancing cursor");
+    }
     private static void rejected(JSONObject response){check(response.length()>=1&&response.opt("error") instanceof String&&((String)response.opt("error")).matches("[a-z_]{1,64}"),"JNI request must fail with fixed error");}
     private static void acknowledged(JSONObject response){check(response.length()==1&&Boolean.TRUE.equals(response.opt("acknowledged")),"actual JNI acknowledgement");}
     private static JSONObject copy(JSONObject value)throws Exception{return new JSONObject(value.toString());}
@@ -327,12 +354,14 @@ final class SyncTransferProbe {
             rejectsInventory(inventory,copy(valid).put("next_after",UUID.randomUUID().toString()).toString(),null,1);
             rejectsInventory(inventory,validText,UUID.fromString(valid.getJSONArray("items").getJSONObject(0).getString("id")),1);
             rejectsInventory(inventory,validText,null,0);same(nativeCore,restored,restoredBefore,true);SyncAccountProbe.passed(cases,stage);
+            stage="manual_first_publish_one_shot";
+            firstPublication(nativeCore,restored,material);SyncAccountProbe.passed(cases,stage);
         }catch(Throwable error){
             Exception safe=new Exception("synthetic sync transfer case: "+stage+" ("+error.getClass().getSimpleName()+")");safe.setStackTrace(error.getStackTrace());operationFailure=safe;
             cases.put(new JSONObject().put("id",stage).put("passed",false).put("failure_type",error.getClass().getSimpleName()));throw safe;
         }finally{
             nativeCore.clear();Throwable cleanup=null;try{delete(directory.toPath());}catch(Throwable error){cleanup=error;}
-            boolean success=operationFailure==null&&cleanup==null&&cases.length()==15;
+            boolean success=operationFailure==null&&cleanup==null&&cases.length()==16;
             JSONObject report=new JSONObject().put("schema_version",2).put("status",success?"PASS":"FAIL").put("synthetic",true).put("api_level",Build.VERSION.SDK_INT).put("cases",cases)
                     .put("cleanup_completed",cleanup==null).put("android_https","NOT RUN").put("server_exchange","synthetic_outer_only").put("scope",SCOPE)
                     .put("actual_native_edit",success).put("actual_jni_staging",success).put("actual_jni_acknowledgement",success).put("actual_jni_authenticated_apply",success)
