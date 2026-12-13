@@ -18,6 +18,8 @@ final class NativeCore {
     static native String ackAutomaticSyncUpload(String root, String account, String device, byte[] material, byte[] expectedWire, byte[] response);
     static native String syncPullCursor(String root, String account, byte[] material);
     static native String syncInventoryPage(String root, String account, byte[] material, String after, int limit);
+    static native String reviewPublishPage(String root,String account,byte[] material,long after,byte[] response,String choices);
+    static native String confirmPublish(String root,String account,byte[] material,String ticket,boolean confirmed);
     static native String applySyncPage(String root, String account, byte[] material, long after, byte[] response);
     static native String applyAutomaticSyncPage(String root, String account, byte[] material, long after, byte[] response);
     static native byte[] createSyncRecovery(String account, byte[] material, byte[] codeOut);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Stateless, bounded sync-worker bridge. No input engine, HTTP or logging.
+//! Bounded sync-worker bridge. No input engine, HTTP or logging.
 use jni::{
     objects::{JByteArray, JClass, JString},
     sys::{jbyteArray, jint, jlong, jstring},
@@ -177,6 +177,115 @@ pub extern "system" fn Java_org_zapime_android_NativeCore_syncInventoryPage(
         let page = client::inventory_page(&mut store, profile, &material, after, limit as usize)
             .map_err(|error| error.to_string())?;
         serde_json::to_value(page).map_err(|_| "sync_workspace_failed".into())
+    }))
+    .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
+// Keep at most one short-lived review on the serial sync worker. No key,
+// connection, body, database transaction or transferable pull proof escapes.
+struct Review {
+    ticket: Uuid,
+    created: std::time::Instant,
+    proof: client::TerminalPullProof,
+    items: Vec<zapime_data::first_publish::FirstPublishSelection>,
+}
+
+thread_local! {
+    static REVIEW: std::cell::RefCell<Option<Review>> = const { std::cell::RefCell::new(None) };
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_reviewPublishPage(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    profile: JString,
+    wire: JByteArray,
+    after: jlong,
+    response: JByteArray,
+    choices: JString,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        REVIEW.set(None);
+        let profile = account(&mut env, &profile)?;
+        let material = material(&mut env, profile, &wire)?;
+        let after = u64::try_from(after).map_err(|_| "sync_workspace_invalid")?;
+        let response = bytes(&mut env, &response, zapime_data::quarantine::MAX_PAGE_BYTES)?;
+        let raw = java_string(&mut env, &choices, 1536, "sync_selection")?;
+        let ids: Vec<(Uuid, u64)> = serde_json::from_str(&raw).map_err(|_| "sync_selection")?;
+        let mut unique = std::collections::HashSet::new();
+        if ids.is_empty()
+            || ids.len() > zapime_data::first_publish::MAX_FIRST_PUBLISH_SELECTION
+            || ids
+                .iter()
+                .any(|(id, rev)| id.is_nil() || *rev == 0 || !unique.insert(*id))
+        {
+            return Err("sync_selection".into());
+        }
+        let mut store = sync_store(&mut env, &root)?;
+        let page =
+            client::apply_page_for_first_publish(&mut store, profile, &material, after, &response);
+        let (report, proof) = match page {
+            Ok(value) => value,
+            Err(error) => return Ok(client_error(error)),
+        };
+        let Some(proof) = proof else {
+            return Ok(json!({"cursor":report.cursor,"ticket":null}));
+        };
+        let mut items = Vec::with_capacity(ids.len());
+        for (id, revision) in ids {
+            let item = client::inspect_first_publish(&mut store, profile, &material, &proof, id)
+                .map_err(|_| "sync_selection")?;
+            if item.local_revision != revision {
+                return Err("sync_selection".into());
+            }
+            items.push(item);
+        }
+        let ticket = Uuid::new_v4();
+        REVIEW.set(Some(Review {
+            ticket,
+            created: std::time::Instant::now(),
+            proof,
+            items,
+        }));
+        Ok(json!({"cursor":report.cursor,"ticket":ticket}))
+    }))
+    .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_confirmPublish(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    profile: JString,
+    wire: JByteArray,
+    ticket: JString,
+    confirmed: jni::sys::jboolean,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let review = REVIEW.take().ok_or("sync_selection")?;
+        if confirmed != jni::sys::JNI_TRUE
+            || review.ticket != account(&mut env, &ticket)?
+            || review.created.elapsed().as_secs() >= 120
+        {
+            return Err("sync_selection".into());
+        }
+        let profile = account(&mut env, &profile)?;
+        let material = material(&mut env, profile, &wire)?;
+        let mut store = sync_store(&mut env, &root)?;
+        let count = client::confirm_first_publish(
+            &mut store,
+            profile,
+            &material,
+            &review.proof,
+            &review.items,
+            true,
+        )
+        .map_err(|_| "sync_selection")?;
+        Ok(json!({"queued":count}))
     }))
     .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
     reply(&mut env, result)

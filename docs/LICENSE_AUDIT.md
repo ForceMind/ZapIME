@@ -90,3 +90,9 @@ APK 保留固定上游的 Sherpa Apache-2.0、ONNX Runtime MIT 与完整 ThirdPa
 ### OPUS 2021独立CPU研究（2026-10-24）
 
 官方原始zho-eng/opus-2021-02-18.zip完整下载核验288,551,434字节，观察SHA256 cdef260995db149d7d519d930bd30c9515e56848ec6ea58388c5f5d647239e69；包内LICENSE为CC-BY-4.0且与既有完整许可原文945fbcb…f49b9逐字节相同，来源/模型README和转换/量化改动见ENGLISH_TRANSLATION_OPUS_2021_PROBE.md。十固定成员及安全NPZ/词表/SPM核验不执行包内shell；权重/词表/原始包/运行库仍仅开发target，不进入Git或APK。CT2 MIT与权重CC-BY-4.0分开，不因新版就改称Apache，也不宣称分发客户端模型许可或质量已完成。
+
+## VoiceKey 下载地址变更（2026-12-14）
+
+[CI 检出失败](https://github.com/ForceMind/ZapIME/actions/runs/49147302318) 后，原作者 J3n5en 的仓库公开访问返回 404。仅将 Git 传输地址改为公开分叉 [wangliangdong/voicekey](https://github.com/wangliangdong/voicekey/tree/3ba017826eef7fac405198510b03859eb5b6c8c4)。实际检出固定提交 `3ba017826eef7fac405198510b03859eb5b6c8c4`，根树 `1f916fd8553b78e31d4f36925cdfc3ce95689a4c`。不跟随分叉分支。已有工作区先运行 `git submodule sync -- vendor/voicekey` 再执行 `git submodule update --init`。
+
+原始作者、APK 署名、模型哈希、授权范围与历史发布不变。可取得源码不表示可再分发权重或专有组件。新源码归档仍排除两个子模块，严格核对锁定提交和新地址。

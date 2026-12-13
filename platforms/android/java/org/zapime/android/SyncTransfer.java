@@ -22,11 +22,11 @@ final class SyncTransfer {
         final String retention;
         RejectedPage(String retention){super("sync_page_rejected");this.retention=retention;}
     }
-    private static void fields(JSONObject object,String... expected)throws IOException {
+    static void fields(JSONObject object,String... expected)throws IOException {
         Set<String> actual=new HashSet<>();java.util.Iterator<String> keys=object.keys();while(keys.hasNext())actual.add(keys.next());
         if(!actual.equals(new HashSet<>(Arrays.asList(expected))))throw new IOException("sync_native_response");
     }
-    private static JSONObject reply(String raw,int limit)throws IOException {
+    static JSONObject reply(String raw,int limit)throws IOException {
         if(raw==null||raw.length()==0||raw.length()>limit)throw new IOException("sync_native_response");
         try{
             JSONObject object=new JSONObject(raw);
@@ -53,7 +53,7 @@ final class SyncTransfer {
         }catch(IOException fixed){throw fixed;}
         catch(Exception malformed){throw new IOException("sync_native_response");}
     }
-    private static long number(JSONObject object,String name)throws IOException {
+    static long number(JSONObject object,String name)throws IOException {
         Object value=object.opt(name);
         if(!(value instanceof Integer)&&!(value instanceof Long))throw new IOException("sync_native_response");
         long number=((Number)value).longValue();if(number<0)throw new IOException("sync_native_response");return number;

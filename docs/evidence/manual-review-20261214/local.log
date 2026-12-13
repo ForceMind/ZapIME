@@ -1,0 +1,98 @@
+edaa0dfe09d0b2ab72a75221be02b6044f499613
+openjdk version "21.0.13.1" 2026-11-17
+OpenJDK Runtime Environment (build 21.0.13.1+2-1-deb13u1-Debian)
+OpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-deb13u1-Debian, mixed mode, sharing)
+warning: [options] bootstrap class path not set in conjunction with -source 8
+warning: [options] source value 8 is obsolete and will be removed in a future release
+warning: [options] target value 8 is obsolete and will be removed in a future release
+warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
+4 warnings
+PASS manual sync ordering/budgets/cancellation: 44 assertions; synthetic policy only, no transport/crypto/Android claims
+PASS manual review selection, snapshot, expiry, cancellation and one-shot consumption
+test_failed_original_can_be_saved_but_never_passes (test_android_sync_https_report.SyncHttpsReportTests.test_failed_original_can_be_saved_but_never_passes) ... ok
+test_incomplete_duplicate_truthy_cleanup_and_counts_rejected (test_android_sync_https_report.SyncHttpsReportTests.test_incomplete_duplicate_truthy_cleanup_and_counts_rejected) ... ok
+test_network_failure_scope_inflation_and_secret_output_rejected (test_android_sync_https_report.SyncHttpsReportTests.test_network_failure_scope_inflation_and_secret_output_rejected) ... ok
+test_three_fixed_phases_and_api (test_android_sync_https_report.SyncHttpsReportTests.test_three_fixed_phases_and_api) ... ok
+test_changed_ca_is_retained_but_independent_staging_cleanup_runs (test_android_sync_https_smoke.CACleanup.test_changed_ca_is_retained_but_independent_staging_cleanup_runs) ... ok
+test_changed_staging_is_not_deleted_or_claimed_clean (test_android_sync_https_smoke.CACleanup.test_changed_staging_is_not_deleted_or_claimed_clean) ... ok
+test_removes_only_same_fingerprint_ca_and_owned_staging (test_android_sync_https_smoke.CACleanup.test_removes_only_same_fingerprint_ca_and_owned_staging) ... ok
+test_wrong_host_ca_fingerprint_refuses_before_remount (test_android_sync_https_smoke.CACleanup.test_wrong_host_ca_fingerprint_refuses_before_remount) ... ok
+test_actual_server_summary_is_json_serializable_and_independently_gated (test_android_sync_https_smoke.CompiledAPKAndServerEvidence.test_actual_server_summary_is_json_serializable_and_independently_gated) ... ok
+test_compiled_manifest_has_default_trust_and_private_pages (test_android_sync_https_smoke.CompiledAPKAndServerEvidence.test_compiled_manifest_has_default_trust_and_private_pages) ... ok
+test_manifest_rejects_custom_trust_debug_cleartext_and_export (test_android_sync_https_smoke.CompiledAPKAndServerEvidence.test_manifest_rejects_custom_trust_debug_cleartext_and_export) ... ok
+test_summary_refuses_unredacted_paths_unknown_fields_or_forged_counts (test_android_sync_https_smoke.CompiledAPKAndServerEvidence.test_summary_refuses_unredacted_paths_unknown_fields_or_forged_counts) ... ok
+test_allowed_guard_and_restart_only_owned_packages (test_android_sync_https_smoke.HTTPSGuards.test_allowed_guard_and_restart_only_owned_packages) ... ok
+test_baseline_exact_public_members_and_duplicates (test_android_sync_https_smoke.HTTPSGuards.test_baseline_exact_public_members_and_duplicates) ... ok
+test_ca_collision_refuses_before_any_adb (test_android_sync_https_smoke.HTTPSGuards.test_ca_collision_refuses_before_any_adb) ... ok
+test_database_restricted_to_fresh_loopback_ci_database (test_android_sync_https_smoke.HTTPSGuards.test_database_restricted_to_fresh_loopback_ci_database) ... ok
+test_numeric_ci_and_only_emulator_serial (test_android_sync_https_smoke.HTTPSGuards.test_numeric_ci_and_only_emulator_serial) ... ok
+test_origin_exact_host_alias_and_no_caller_route (test_android_sync_https_smoke.HTTPSGuards.test_origin_exact_host_alias_and_no_caller_route) ... ok
+test_read_only_checks_precede_root (test_android_sync_https_smoke.HTTPSGuards.test_read_only_checks_precede_root) ... ok
+test_real_root_is_required_after_transition (test_android_sync_https_smoke.HTTPSGuards.test_real_root_is_required_after_transition) ... ok
+test_selinux_and_avd_ownership_precede_root (test_android_sync_https_smoke.HTTPSGuards.test_selinux_and_avd_ownership_precede_root) ... ok
+test_subprocess_failures_do_not_expose_arguments_or_output (test_android_sync_https_smoke.HTTPSGuards.test_subprocess_failures_do_not_expose_arguments_or_output) ... ok
+test_unsafe_environment_never_runs_adb (test_android_sync_https_smoke.HTTPSGuards.test_unsafe_environment_never_runs_adb) ... ok
+test_accept_inserted_before_owned_output_jump_rejects_recheck (test_android_sync_https_smoke.HTTPSRules.test_accept_inserted_before_owned_output_jump_rejects_recheck) ... ok
+test_bad_rule_arguments_rejected_without_commands (test_android_sync_https_smoke.HTTPSRules.test_bad_rule_arguments_rejected_without_commands) ... ok
+test_both_families_removed_on_body_failure_without_flush (test_android_sync_https_smoke.HTTPSRules.test_both_families_removed_on_body_failure_without_flush) ... ok
+test_mutated_owned_chain_fails_recheck_and_never_flushes_foreign_rule (test_android_sync_https_smoke.HTTPSRules.test_mutated_owned_chain_fails_recheck_and_never_flushes_foreign_rule) ... ok
+test_partial_ipv6_failure_still_removes_all_owned_ipv4 (test_android_sync_https_smoke.HTTPSRules.test_partial_ipv6_failure_still_removes_all_owned_ipv4) ... ok
+test_plan_limits_two_ports_and_exact_product_owner (test_android_sync_https_smoke.HTTPSRules.test_plan_limits_two_ports_and_exact_product_owner) ... ok
+test_bad_provenance_shape_or_unsupported_remote_claim_is_rejected (test_android_sync_key_report.SyncKeyReportTests.test_bad_provenance_shape_or_unsupported_remote_claim_is_rejected) ... ok
+test_exact_cases_and_expected_api (test_android_sync_key_report.SyncKeyReportTests.test_exact_cases_and_expected_api) ... ok
+test_missing_duplicate_failed_unknown_or_non_boolean_case_is_rejected (test_android_sync_key_report.SyncKeyReportTests.test_missing_duplicate_failed_unknown_or_non_boolean_case_is_rejected) ... ok
+test_bounded_failure_substep_is_only_diagnostic_and_never_passes (test_android_sync_pages_report.SyncPagesUiReportTests.test_bounded_failure_substep_is_only_diagnostic_and_never_passes) ... ok
+test_case_duplicates_failures_unknown_and_extra_payload_rejected (test_android_sync_pages_report.SyncPagesUiReportTests.test_case_duplicates_failures_unknown_and_extra_payload_rejected) ... ok
+test_each_proof_and_scope_cannot_be_downgraded_or_inflated (test_android_sync_pages_report.SyncPagesUiReportTests.test_each_proof_and_scope_cannot_be_downgraded_or_inflated) ... ok
+test_exact_report_and_expected_api (test_android_sync_pages_report.SyncPagesUiReportTests.test_exact_report_and_expected_api) ... ok
+test_failure_substep_refuses_arbitrary_payload_and_type_coercion (test_android_sync_pages_report.SyncPagesUiReportTests.test_failure_substep_refuses_arbitrary_payload_and_type_coercion) ... ok
+test_missing_unknown_and_coerced_fields_rejected (test_android_sync_pages_report.SyncPagesUiReportTests.test_missing_unknown_and_coerced_fields_rejected) ... ok
+test_exact_case_set_and_expected_api (test_android_sync_preparation_report.SyncPreparationReportTests.test_exact_case_set_and_expected_api) ... ok
+test_failed_missing_duplicate_unknown_and_non_boolean_pass_are_rejected (test_android_sync_preparation_report.SyncPreparationReportTests.test_failed_missing_duplicate_unknown_and_non_boolean_pass_are_rejected) ... ok
+test_older_reports_do_not_pass_the_consent_gate (test_android_sync_preparation_report.SyncPreparationReportTests.test_older_reports_do_not_pass_the_consent_gate) ... ok
+test_exact_ui_report_passes (test_android_sync_preparation_report.SyncRecoveryUiReportTests.test_exact_ui_report_passes) ... ok
+test_failure_diagnostics_reject_text_payloads_unknown_fields_and_unbounded_counts (test_android_sync_preparation_report.SyncRecoveryUiReportTests.test_failure_diagnostics_reject_text_payloads_unknown_fields_and_unbounded_counts) ... ok
+test_observed_root_navigation_and_noncovering_sidebar (test_android_sync_preparation_report.SyncRecoveryUiReportTests.test_observed_root_navigation_and_noncovering_sidebar) ... ok
+test_original_reports_remain_truthful_under_new_validator (test_android_sync_preparation_report.SyncRecoveryUiReportTests.test_original_reports_remain_truthful_under_new_validator) ... ok
+test_provider_timeout_touch_and_return_diagnostics_do_not_pass (test_android_sync_preparation_report.SyncRecoveryUiReportTests.test_provider_timeout_touch_and_return_diagnostics_do_not_pass) ... ok
+test_root_navigation_cannot_inflate_action_or_ignore_final_cover (test_android_sync_preparation_report.SyncRecoveryUiReportTests.test_root_navigation_cannot_inflate_action_or_ignore_final_cover) ... ok
+test_ui_case_failure_scope_and_cleanup_cannot_be_skipped (test_android_sync_preparation_report.SyncRecoveryUiReportTests.test_ui_case_failure_scope_and_cleanup_cannot_be_skipped) ... ok
+test_case_set_failure_and_nonboolean_rejected (test_android_sync_transfer_report.SyncTransferReportTests.test_case_set_failure_and_nonboolean_rejected) ... ok
+test_complete_fixed_report_and_expected_api (test_android_sync_transfer_report.SyncTransferReportTests.test_complete_fixed_report_and_expected_api) ... ok
+test_each_actual_proof_and_cleanup_are_required (test_android_sync_transfer_report.SyncTransferReportTests.test_each_actual_proof_and_cleanup_are_required) ... ok
+test_scope_inflation_unknown_fields_and_secret_output_rejected (test_android_sync_transfer_report.SyncTransferReportTests.test_scope_inflation_unknown_fields_and_secret_output_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 52 tests in 0.034s
+
+OK
+test_declared_custom_file_is_exact_and_missing_unknown_licenses_are_fatal (test_android_packaging.RustNoticeTests.test_declared_custom_file_is_exact_and_missing_unknown_licenses_are_fatal) ... ok
+test_notice_inventory_requires_every_exact_license_and_root (test_android_packaging.RustNoticeTests.test_notice_inventory_requires_every_exact_license_and_root) ... ok
+test_registry_cannot_use_core_exception_and_explicit_license_is_still_required (test_android_packaging.RustNoticeTests.test_registry_cannot_use_core_exception_and_explicit_license_is_still_required) ... ok
+test_registry_named_like_core_does_not_inherit_repository_license_exception (test_android_packaging.RustNoticeTests.test_registry_named_like_core_does_not_inherit_repository_license_exception) ... ok
+test_selected_independent_root_has_runtime_and_build_not_dev_or_unrelated_graph (test_android_packaging.RustNoticeTests.test_selected_independent_root_has_runtime_and_build_not_dev_or_unrelated_graph) ... ok
+test_candidate_gate_requires_all_exports_and_existing_runtime_only (test_android_packaging.VoiceKeyElfTests.test_candidate_gate_requires_all_exports_and_existing_runtime_only) ... ok
+test_core_gate_requires_every_stateless_sync_export (test_android_packaging.VoiceKeyElfTests.test_core_gate_requires_every_stateless_sync_export) ... ok
+test_dynamic_symbols_and_dependencies_read_without_execution (test_android_packaging.VoiceKeyElfTests.test_dynamic_symbols_and_dependencies_read_without_execution) ... ok
+test_native_gate_rejects_missing_jni_dependencies_wrong_abi_and_small_pages (test_android_packaging.VoiceKeyElfTests.test_native_gate_rejects_missing_jni_dependencies_wrong_abi_and_small_pages) ... ok
+test_truncated_offsets_widths_and_string_links_are_rejected (test_android_packaging.VoiceKeyElfTests.test_truncated_offsets_widths_and_string_links_are_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.012s
+
+OK
+Collected 1 dependency entries; no bundled license file: []
+Collected 1 dependency entries; no bundled license file: ['adapter']
+Collected 1 dependency entries; no bundled license file: ['adapter']
+Collected 1 dependency entries; no bundled license file: []
+Collected 1 dependency entries; no bundled license file: ['zapime-core']
+warning: [options] bootstrap class path not set in conjunction with -source 8
+warning: [options] source value 8 is obsolete and will be removed in a future release
+warning: [options] target value 8 is obsolete and will be removed in a future release
+warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
+4 warnings
+AccountLoginProtocolSmoke passed
+PASS SyncHttp loopback TLS: trusted/untrusted CA, hostname, redirect, bounded body/deadline, cancellation and no application retry; checks=31
+PASS sync worker bounded backlog, explicit rejection and actual recovery
+PASS SyncHttp public descriptor loopback TLS: checks=26
+PASS SyncHttp frozen ciphertext transfer TLS: checks=43
