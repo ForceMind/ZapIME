@@ -22,7 +22,7 @@ CORE_JNI = {"Java_org_zapime_android_NativeCore_" + name for name in
              "syncMaterialInfo", "syncKeyDescriptor", "syncWorkspaceStatus", "prepareSync",
              "createSyncRecovery", "restoreSyncRecovery", "stageSyncUpload", "stageAutomaticSyncUpload",
              "ackSyncUpload", "ackAutomaticSyncUpload", "syncPullCursor", "syncInventoryPage", "applySyncPage",
-             "applyAutomaticSyncPage")}
+             "applyAutomaticSyncPage", "reviewPublishPage", "confirmPublish")}
 CANDIDATE_JNI = {"Java_org_zapime_android_NativeCandidateRanker_" + name for name in
                  ("open", "score", "clear", "cancel", "close")}
 
