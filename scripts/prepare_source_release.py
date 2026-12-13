@@ -40,7 +40,7 @@ SUBMODULES = {
     },
     "vendor/voicekey": {
         "commit": "3ba017826eef7fac405198510b03859eb5b6c8c4",
-        "url": "https://github.com/J3n5en/voicekey.git",
+        "url": "https://github.com/wangliangdong/voicekey.git",
         "included": False,
     },
 }
