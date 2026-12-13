@@ -72,7 +72,7 @@ jobs:
       - name: Isolate networking and run decoder as runner user
         run: |
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
-            env PATH="$PATH" python3 integrations/voice-polish/qwen_cpu.py target/build/bin/llama-simple target/polish.gguf target/polish-cpu.json
+            env PATH="$PATH" GITHUB_SHA="$GITHUB_SHA" python3 integrations/voice-polish/qwen_cpu.py target/build/bin/llama-simple target/polish.gguf target/polish-cpu.json
       - uses: actions/upload-artifact@v4
         with:
           name: ZapIME-offline-polish-cpu-metadata
