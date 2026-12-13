@@ -1,0 +1,6 @@
+PASS v3 RSA SHA256, signed content digest, CRC, 16KiB native alignment
+certificate 265c1a76e40b98cd90f95bcd92f469e2f11a237c38a58dde6ab97ab5c330eb61 APK af19c89495356aeb05b52b06ddaf7a6fc978e40170b815f2cd2bda3826c9867c size 58848199
+PASS packaged APK native hashes, model catalog, notices and explicit model boundary: arm64-v8a
+PASS v3 RSA SHA256, signed content digest, CRC, 16KiB native alignment
+certificate 265c1a76e40b98cd90f95bcd92f469e2f11a237c38a58dde6ab97ab5c330eb61 APK 43e3fb584d9fa8efac14ae11ceb2bca76d2f552f3b5dfa0bb4fcd19fa2ae4562 size 60163290
+PASS packaged APK native hashes, model catalog, notices and explicit model boundary: x86_64
