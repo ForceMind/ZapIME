@@ -86,6 +86,11 @@ fn terminal_pull_user_consent_enqueues_exact_restored_snapshot_and_retries_froze
         1
     );
     assert_eq!(before, store.export_plaintext().unwrap());
+    // Explicit manual consent never creates automatic provenance.
+    assert!(matches!(
+        client::stage_next_automatic(&mut store, profile, &material),
+        Err(client::Error::Storage(zapime_data::Error::SyncOrigin))
+    ));
     let staged = client::stage_next(&mut store, profile, &material)
         .unwrap()
         .unwrap();
