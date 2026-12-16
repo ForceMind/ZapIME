@@ -4,6 +4,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      chinese_basic:
+        description: Install Simplified Chinese Basic for the isolated PR 40 probe
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -24,6 +29,37 @@ jobs:
       - name: Compile TSF DLL and test actual COM/native engine boundary
         shell: pwsh
         run: ./scripts/build_windows.ps1
+      - name: Prepare zh-CN Basic on the disposable Windows runner
+        if: github.event_name == 'workflow_dispatch' && inputs.chinese_basic && github.repository == 'ForceMind/ZapIME' && github.ref == 'refs/heads/test/windows-profile-registration'
+        timeout-minutes: 12
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:OS -cne 'Windows_NT' -or $env:GITHUB_ACTIONS -cne 'true' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:GITHUB_RUN_ID -cnotmatch '\A[0-9]+\z' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
+              throw 'dedicated_first_attempt_required'
+          }
+          $name = 'Language.Basic~~~zh-CN~0.0.1.0'
+          function Read-ChineseBasicState {
+              $items = @(Get-WindowsCapability -Online -Name $name)
+              if ($items.Count -ne 1 -or $items[0].Name -cne $name) { throw 'unexpected_inventory' }
+              return [string]$items[0].State
+          }
+          $before = Read-ChineseBasicState
+          Write-Output "capability=$name before=$before"
+          $restart = $false
+          try {
+              if ($before -eq 'NotPresent') {
+                  $result = Add-WindowsCapability -Online -Name $name -ErrorAction Stop
+                  $restart = $result.RestartNeeded
+                  Write-Output "restart_needed=$restart"
+              } elseif ($before -ne 'Installed') { throw 'unexpected_initial_state' }
+          } finally {
+              $after = Read-ChineseBasicState
+              Write-Output "capability=$name after=$after"
+          }
+          if ($after -ne 'Installed' -or $restart -ne $false) { throw 'chinese_basic_not_ready' }
       - name: Ephemeral current-user TSF profile registration and process activation
         timeout-minutes: 3
         shell: pwsh
