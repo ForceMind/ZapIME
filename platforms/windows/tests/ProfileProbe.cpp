@@ -226,7 +226,7 @@ static int queryOnly(bool prepareRuntime,bool control=false){
                 TF_INPUTPROCESSORPROFILE restored{};
                 if(restore==S_OK&&profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&restored)==S_OK
                    &&restored.langid==original.langid&&restored.dwProfileType==original.dwProfileType
-                   &&restored.clsid==original.clsid&&restored.guidProfile==original.guidProfile&&restored.hkl==original.hkl)code=0;
+                   &&restored.clsid==original.clsid&&restored.guidProfile==original.guidProfile&&restored.hkl==original.hkl&&matched)code=0;
             }
         }else if(!control&&runtimeReady&&profile==S_OK&&value.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&value.langid==ZapLanguage&&value.clsid==ZapClsid&&value.guidProfile==ZapProfile
            &&(value.dwFlags&TF_IPP_FLAG_ENABLED)!=0&&category==S_OK&&member)code=0;
@@ -317,16 +317,16 @@ static int editorTest(){
     profiles.Reset();threads.Reset();if(lib)FreeLibrary(lib);OleUninitialize();
     std::cout<<"profile_probe editor_cleanup="<<(clean?"PASS":"FAIL")<<"\n";return passed&&clean?0:1;
 }
-static bool queryFreshProcess(bool control=false,bool editor=false){
+static bool queryFreshProcess(const wchar_t *mode=L"--query-runtime"){
     wchar_t executable[MAX_PATH]{};DWORD length=GetModuleFileNameW(nullptr,executable,MAX_PATH);require(length>0&&length<MAX_PATH,"child_executable_path");
-    std::wstring command=L"\""+std::wstring(executable)+(editor?L"\" --editor":control?L"\" --control":L"\" --query-runtime");
+    std::wstring command=L"\""+std::wstring(executable)+L"\" "+mode;
     STARTUPINFOW start{};start.cb=sizeof(start);start.dwFlags=STARTF_USESTDHANDLES;
     start.hStdInput=GetStdHandle(STD_INPUT_HANDLE);start.hStdOutput=GetStdHandle(STD_OUTPUT_HANDLE);start.hStdError=GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION child{};std::cout.flush();std::cerr.flush();
     BOOL created=CreateProcessW(executable,command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&start,&child);
     std::cout<<"profile_probe child_started="<<(created?1:0)<<" error="<<(created?0:GetLastError())<<"\n";if(!created)return false;
     CloseHandle(child.hThread);DWORD exitCode=1;bool finished=false,quit=false;
-    ULONGLONG deadline=GetTickCount64()+(editor?45000:15000);
+    ULONGLONG deadline=GetTickCount64()+(!wcscmp(mode,L"--editor")?45000:15000);
     while(GetTickCount64()<deadline){
         ULONGLONG now=GetTickCount64();if(now>=deadline)break;
         DWORD remaining=static_cast<DWORD>(deadline-now);if(remaining>250)remaining=250;
@@ -389,11 +389,7 @@ struct Probe {
         if(pinyinTip)ok=enableFixtureTip(false,false)&&ok;
         if(owned&&unregisterProfile){
             HRESULT hr=unregisterProfile();result("unregister",hr);ok=hr==S_OK&&ok;
-            HRESULT fresh=reopenManagers();result("fresh_managers_after_unregister",fresh);ok=fresh==S_OK&&ok;
-            if(fresh==S_OK){
-                TF_INPUTPROCESSORPROFILE removed{};hr=profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&removed);result("query_after_unregister",hr);ok=hr!=S_OK&&absentKey(key)&&ok;
-                bool categoryPresent=false;HRESULT categoryHr=keyboardCategory(categories.Get(),categoryPresent);result("query_category_after_unregister",categoryHr);ok=categoryHr==S_OK&&!categoryPresent&&ok;
-            }
+            try{pumpFor(500);ok=queryFreshProcess(L"--removed")&&ok;}catch(...){ok=false;}
             owned=false;
         }
         profiles.Reset();categories.Reset();
@@ -411,17 +407,32 @@ int main(int argc,char **argv){
     try{
         // This executable is not part of local ctest/build_windows execution.
         require(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted"&&digits(env(L"GITHUB_RUN_ID"))&&digits(env(L"GITHUB_RUN_ATTEMPT")),"dedicated_github_hosted_runner_required");
-        if(argc==2&&std::string(argv[1])=="--editor")return editorTest();
-        require(argc==1||(argc==2&&(std::string(argv[1])=="--query-only"||std::string(argv[1])=="--query-runtime"||std::string(argv[1])=="--control")),"invalid_probe_arguments");
+        bool verify=argc==2&&std::string(argv[1])=="--verify";
+        bool removed=argc==2&&std::string(argv[1])=="--removed";
+        bool editor=argc==2&&std::string(argv[1])=="--editor";
+        require(argc==1||verify||removed||editor||(argc==2&&(std::string(argv[1])=="--query-only"||std::string(argv[1])=="--query-runtime"||std::string(argv[1])=="--control")),"invalid_probe_arguments");
         environmentSummary();
-        if(argc==2)return queryOnly(std::string(argv[1])!="--query-only",std::string(argv[1])=="--control");
+        if(argc==2&&!verify&&!removed&&!editor)return queryOnly(std::string(argv[1])!="--query-only",std::string(argv[1])=="--control");
         require(env(L"ZAPIME_EMPTY_ZH_FIXTURE")==env(L"GITHUB_RUN_ID"),"dedicated_empty_zh_fixture_required");
+        if(editor)return editorTest();
         HRESULT comHr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);probe.com=SUCCEEDED(comHr);checked("com_init",comHr);
         checked("profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.profiles)));
         ComPtr<ITfInputProcessorProfiles> parentLanguages;
         checked("parent_languages",probe.profiles.As(&parentLanguages));comparison("parent",parentLanguages.Get());parentLanguages.Reset();
         checked("category_manager",CoCreateInstance(CLSID_TF_CategoryMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.categories)));
-        bool categoryPresent=false;checked("category_before",keyboardCategory(probe.categories.Get(),categoryPresent));require(!categoryPresent,"refuse_existing_zapime_category");
+        bool categoryPresent=false;
+        wchar_t module[MAX_PATH]{};DWORD length=GetModuleFileNameW(nullptr,module,MAX_PATH);require(length>0&&length<MAX_PATH,"executable_path");
+        fs::path path=fs::path(module).parent_path()/L"ZapIMETsf.dll";
+        if(removed){
+            TF_INPUTPROCESSORPROFILE gone{};
+            HRESULT hr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&gone);
+            result("query_after_unregister",hr);
+            checked("query_category_after_unregister",keyboardCategory(probe.categories.Get(),categoryPresent));
+            require(hr!=S_OK&&!categoryPresent&&absentKey(probe.key),"verify_removed");
+            return probe.cleanup()?0:1;
+        }
+        if(!verify){
+        checked("category_before",keyboardCategory(probe.categories.Get(),categoryPresent));require(!categoryPresent,"refuse_existing_zapime_category");
         TF_INPUTPROCESSORPROFILE existing{};HRESULT existingHr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&existing);
         require(existingHr!=S_OK&&absentKey(probe.key)&&absentAt(HKEY_LOCAL_MACHINE,probe.key)
                 &&absentAt(HKEY_CURRENT_USER,std::wstring(L"Software\\Microsoft\\CTF\\TIP\\")+ZapClsidText)
@@ -431,8 +442,6 @@ int main(int argc,char **argv){
         probe.ownsData=true; // Reserved only after proving absence on this disposable runner.
         probe.pinyinTip=true;require(enableFixtureTip(false,true),"enable_pinyin_fixture");
         pumpFor(700);
-        wchar_t module[MAX_PATH]{};DWORD length=GetModuleFileNameW(nullptr,module,MAX_PATH);require(length>0&&length<MAX_PATH,"executable_path");
-        fs::path path=fs::path(module).parent_path()/L"ZapIMETsf.dll";
         probe.dll=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);require(probe.dll!=nullptr,"load_exact_sibling_dll");
         auto install=reinterpret_cast<Registration>(GetProcAddress(probe.dll,"DllRegisterServer"));probe.unregisterProfile=reinterpret_cast<Registration>(GetProcAddress(probe.dll,"DllUnregisterServer"));require(install&&probe.unregisterProfile,"registration_exports");
         // Windows 8+ LoadKeyboardLayout requires a window with keyboard focus.
@@ -448,12 +457,23 @@ int main(int argc,char **argv){
         require(ActivateKeyboardLayout(probe.chineseLayout,0)!=nullptr&&LOWORD(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(0)))==ZapLanguage,"thread_language_matches");
         std::cout<<"profile_probe chinese_runtime_layout_ready=PASS newly_loaded="<<(probe.loadedLayout?1:0)<<"\n";
         std::cout<<"profile_probe stage=before_registration\n";
-        bool controlRestored=queryFreshProcess(true);
+        bool controlRestored=queryFreshProcess(L"--control");
         std::cout<<"profile_probe stage=after_control restored="<<controlRestored<<"\n";
         // Own cleanup before calling an installer that can partially fail.
         probe.owned=true;checked("register",install());
         probe.zapTip=true;require(enableFixtureTip(true,true),"enable_zap_fixture");
         pumpFor(700);
+        bool childVisible=queryFreshProcess();
+        require(childVisible,"fresh_process_profile_and_category_visible");
+        require(controlRestored,"control_selected_and_restored");
+        require(queryFreshProcess(L"--verify"),"fresh_process_activation");
+        require(queryFreshProcess(L"--editor"),"independent_editor_typing");
+        }else{
+        probe.beforeLayout=GetKeyboardLayout(0);require(probe.beforeLayout!=nullptr,"verify_layout");
+        probe.focus.createFocusWindow();
+        checked("verify_threads",CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.threads)));
+        TfClientId id=TF_CLIENTID_NULL;checked("verify_thread_activate",probe.threads->Activate(&id));probe.threadActive=true;
+        checked("verify_previous",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&probe.before));probe.haveBefore=true;
         // Diagnose actual system COM resolution before a later profile-query
         // failure can hide it. Still require this result at the original gate.
         ComPtr<ITfTextInputProcessorEx> systemProcessor;
@@ -461,11 +481,9 @@ int main(int argc,char **argv){
         result("registered_com_resolution",systemComHr);systemProcessor.Reset();
         // Registration ran through different COM instances inside the DLL.
         // Query with fresh managers after releasing prior enumerator caches.
-        bool childVisible=queryFreshProcess();
         checked("fresh_managers_after_register",probe.reopenManagers());
         TF_INPUTPROCESSORPROFILE registered{};HRESULT registeredHr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&registered);result("query_registered",registeredHr);
-        require(childVisible,"fresh_process_profile_and_category_visible");require(registeredHr==S_OK,"query_registered");
-        require(controlRestored,"control_restored");
+        require(registeredHr==S_OK,"query_registered");
         std::cout<<"profile_probe queried type="<<registered.dwProfileType<<" lang=0x"<<std::hex<<registered.langid<<" flags=0x"<<registered.dwFlags<<std::dec<<" clsid="<<guidText(registered.clsid)<<" profile="<<guidText(registered.guidProfile)<<" category="<<guidText(registered.catid)<<"\n";
         require(registered.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&registered.langid==ZapLanguage&&registered.clsid==ZapClsid&&registered.guidProfile==ZapProfile,"registered_identity");
         // This runner returns GUID_NULL in GetProfile.catid. Verify actual
@@ -483,7 +501,8 @@ int main(int argc,char **argv){
         TF_INPUTPROCESSORPROFILE active{};checked("query_active",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&active));
         require(active.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&active.clsid==ZapClsid&&active.guidProfile==ZapProfile&&active.langid==ZapLanguage&&(active.dwFlags&TF_IPP_FLAG_ACTIVE)!=0,"active_profile_is_zapime");
         std::cout<<"PASS process-local TSF profile registration and activation; NOT application typing\n";
-        require(queryFreshProcess(false,true),"independent_editor_typing");code=0;
+        }
+        code=0;
     }catch(const std::exception &e){std::cerr<<"FAIL profile_probe "<<e.what()<<"\n";}
     if(!probe.cleanup())code=1;
     return code;
