@@ -1,5 +1,26 @@
 # Windows TSF 开发宿主
 
+## 2026-12-16 · Windows Actions 独立编辑器已上屏
+
+[最终复验](https://github.com/ForceMind/ZapIME/actions/runs/49847223879/job/153596419784) 检出 `33887cbf06689537be94399e9fe816b2bd409d01`，恢复原工作流后完整通过。编辑器切换前读到微软拼音 `FA550B04-5AD7-411F-A5AC-CA038EC515D7`，切换后读回 ZapIME `042DCDBD-B1DC-4A0D-931C-567221A172E8`。预编辑长度 5、首候选、正文、失焦保留、恢复及注销检查通过。[最终日志选段](evidence/windows-tsf-49847223879.log)
+
+[首次通过的作业](https://github.com/ForceMind/ZapIME/actions/runs/49846256603/job/153592973748) 检出 `6067b429dcdcbee2ccc40b6ba25439fab2113048`，Windows Server 2025 x64，中文 Basic 为 NotPresent。[日志选段](evidence/windows-tsf-49846256603.log)
+
+临时用户原本没有中文配置。脚本保存语言列表，显式启用微软拼音，读回活动输入源，再注册并启用 ZapIME。安装进程以外的进程分别核对身份、键盘类别、启用标志、COM 路径及进程级激活。RichEdit 进程使用系统加载的输入法，每次按键前后都核对前台、焦点和活动配置。SendInput 只发送合成键 NIHAO 和数字 1。候选窗首项须为“你好”，编辑器出现非空预编辑，选词后候选消失，正文和失焦后正文均须精确等于“你好”。测试没有直接设置预期正文。
+
+结束时恢复编辑器输入源，移除两项临时启用，注销测试 DLL。新进程检查配置、类别与 COM 撤销，PowerShell 比对原用户语言列表及输入方式。只运行在 GitHub 托管的临时 Windows 作业中。工作流沿用原入口，不下载语言包。产品 DLL、用户安装流程及系统默认输入法均未改动。
+
+### 对照依据
+
+| 实际检出 | 观察 |
+|---|---|
+| [3f3e152](evidence/windows-tsf-49836252308.log) | 已安装 Basic。新进程能查到微软拼音，但无活动配置，语言列表仅有英语。 |
+| [30167e8](evidence/windows-tsf-49839991729.log) | 对齐进程启动和初始化顺序后可读活动英语布局。请求切换拼音返回成功，实际仍是英语。 |
+| [0aeffa4](evidence/windows-tsf-49841330271.log) | 对两个输入源调用 InstallLayoutOrTip 后，独立进程可见 0804 和已启用的 ZapIME。安装进程内的类别与注销读回仍失败。 |
+| [6067b42](evidence/windows-tsf-49846256603.log) | 在独立进程做激活与卸载后核对，完整通过。没有单独证明进程内差异的底层原因。 |
+
+微软参考资料包括[默认输入配置](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/default-input-locales-for-windows-language-packs?view=windows-11)、[启用输入源](https://learn.microsoft.com/en-us/windows/win32/tsf/installlayoutortip)和 [RichEdit TSF 支持](https://learn.microsoft.com/en-us/windows/win32/controls/about-rich-edit-controls)。本轮仅覆盖独立 RichEdit 的系统级合成按键，未验证 Windows 10/11 个人电脑、记事本、浏览器、安装器或签名发布。
+
 ## 2026-12-16 · Actions 已安装中文 Basic，独立进程仍未通过
 
 [Windows Server 2025 作业](https://github.com/ForceMind/ZapIME/actions/runs/49802290003/job/153437351259) 检出 `2e69aadca54021470694e45a37f4e40a01be92a9`。[原始日志选段](evidence/windows-basic-49802290003.log) 保留本轮证据。临时手动安装入口已移除。
@@ -56,7 +77,7 @@ regsvr32.exe "C:\完整路径\ZapIMETsf.dll"
 
 独立 CLSID `{D72EF286-C9D0-4AAE-B13A-18E84F59B765}`，Profile `{042DCDBD-B1DC-4A0D-931C-567221A172E8}`。注册只声明 keyboard category，不提前宣称尚未验证的 secure/comless/immersive/UIElement 能力。
 
-## 临时CI的系统profile探针（候选，结果待验收）
+## 临时 CI 系统配置探针的早期记录
 
 新增独立 `ZapIMEWindowsProfileProbe.exe` 与 `scripts/windows_profile_smoke.py`，常规本机build/ctest不执行它。只有临时GitHub-hosted Windows runner且run/attempt为数字时，Python及EXE才允许执行；CI先用self-hosted环境验证EXE拒绝，再做实际探针。已有ZapIME当前用户COM/profile或LocalAppData目录时拒绝接管，不在个人Windows或自托管runner测试。
 
@@ -76,7 +97,7 @@ regsvr32.exe "C:\完整路径\ZapIMETsf.dll"
 
 后续a78ba70的专用EnumItemsInCategory也未找到本产品，不能据此前一轮catid为零就认定只是未填字段。新增候选在注册/注销后释放并重新创建profile/category COM管理器再执行相同检查，以区分对象寿命或缓存与实际持久化；这仍是待验收假设，不改生产注册或忽略成员断言。
 
-## 已证实阻塞与独立进程诊断（#41）
+## 历史阻塞与独立进程诊断（#41）
 
 ee32f52 的 Windows CI 40038009396 实际编译成功，但重新创建的 COM 管理器在注册后返回 GetProfile E_FAIL；注销清理通过，整个系统探针失败。不能把注册 S_OK 算成持久化或激活成功。
 

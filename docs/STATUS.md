@@ -1,5 +1,7 @@
 # ZapIME 项目执行状态
 
+2026-12-16 · Windows #40 在 GitHub 托管的 Windows Server 2025 x64 上通过系统输入验收。首次通过 `6067b42`，原工作流复验 `33887cb` 读回微软拼音切换至 ZapIME，独立 RichEdit 中 nihao → 1 → 你好，失焦仍保留。临时注册已清理，原用户语言列表已恢复。尚无个人电脑或正式安装包验收。[过程及证据](WINDOWS_NATIVE.md)
+
 2026-12-16 · Windows #40 Actions 复验 `2e69aad` 已安装中文 Basic。父进程注册成功，独立进程语言切换、配置查询失败，清理通过，未测试上屏。[结果及证据](WINDOWS_NATIVE.md)
 
 2026-12-16 · Windows #40 在 `90d28e3` 构建通过，临时简体中文 Basic 安装超时，注册步骤跳过，系统上屏待验。[结果及证据](WINDOWS_NATIVE.md)
