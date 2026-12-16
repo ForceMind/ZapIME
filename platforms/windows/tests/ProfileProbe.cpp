@@ -78,7 +78,7 @@ struct OwnedFocusWindow {
             MsgWaitForMultipleObjectsEx(0,nullptr,20,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
         }
         require(GetForegroundWindow()==focusWindow&&GetFocus()==focusEdit,"owned_window_keyboard_focus_required");
-        std::cout<<"profile_probe owned_window_keyboard_focus=PASS; no injected input\n";
+        std::cout<<"profile_probe owned_window_keyboard_focus=PASS rich_edit="<<rich<<"\n";
     }
     bool closeFocusWindow() noexcept {
         bool ok=true;
@@ -276,6 +276,8 @@ static int editorTest(){
         window.createFocusWindow(true);pumpFor(150);
         checked("editor_profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&profiles)));
         checked("editor_save",profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&previous));restore=true;
+        require(!activeZap(previous),"editor_distinct_starting_profile");
+        std::cout<<"profile_probe editor_start="<<guidText(previous.guidProfile)<<"\n";
         checked("editor_switch",profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,TF_IPPMF_FORPROCESS));
         pumpFor(300);
         auto verifyFocus=[&]{
@@ -295,6 +297,7 @@ static int editorTest(){
             wchar_t text[256]{};GetWindowTextW(window.focusEdit,text,256);return std::wstring(text);
         };
         verifyFocus();require(body().empty(),"editor_initially_empty");
+        std::cout<<"profile_probe editor_active="<<guidText(ZapProfile)<<"\n";
         for(char k:std::string("NIHAO"))key(static_cast<WORD>(k));
         pumpFor(250);
         std::cout<<"profile_probe editor_preedit_length="<<body().size()<<" candidate="<<candidateVisible()<<"\n";
@@ -412,8 +415,9 @@ int main(int argc,char **argv){
         bool editor=argc==2&&std::string(argv[1])=="--editor";
         require(argc==1||verify||removed||editor||(argc==2&&(std::string(argv[1])=="--query-only"||std::string(argv[1])=="--query-runtime"||std::string(argv[1])=="--control")),"invalid_probe_arguments");
         environmentSummary();
-        if(argc==2&&!verify&&!removed&&!editor)return queryOnly(std::string(argv[1])!="--query-only",std::string(argv[1])=="--control");
+        if(argc==2&&!verify&&!removed&&!editor&&std::string(argv[1])!="--control")return queryOnly(std::string(argv[1])!="--query-only");
         require(env(L"ZAPIME_EMPTY_ZH_FIXTURE")==env(L"GITHUB_RUN_ID"),"dedicated_empty_zh_fixture_required");
+        if(argc==2&&std::string(argv[1])=="--control")return queryOnly(true,true);
         if(editor)return editorTest();
         HRESULT comHr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);probe.com=SUCCEEDED(comHr);checked("com_init",comHr);
         checked("profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.profiles)));
@@ -432,75 +436,75 @@ int main(int argc,char **argv){
             return probe.cleanup()?0:1;
         }
         if(!verify){
-        checked("category_before",keyboardCategory(probe.categories.Get(),categoryPresent));require(!categoryPresent,"refuse_existing_zapime_category");
-        TF_INPUTPROCESSORPROFILE existing{};HRESULT existingHr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&existing);
-        require(existingHr!=S_OK&&absentKey(probe.key)&&absentAt(HKEY_LOCAL_MACHINE,probe.key)
-                &&absentAt(HKEY_CURRENT_USER,std::wstring(L"Software\\Microsoft\\CTF\\TIP\\")+ZapClsidText)
-                &&absentAt(HKEY_LOCAL_MACHINE,std::wstring(L"Software\\Microsoft\\CTF\\TIP\\")+ZapClsidText),"refuse_existing_zapime_registration");
-        PWSTR appData=nullptr;checked("local_appdata",SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&appData));probe.data=fs::path(appData)/L"ZapIME";CoTaskMemFree(appData);
-        require(!fs::exists(probe.data),"refuse_existing_zapime_data");
-        probe.ownsData=true; // Reserved only after proving absence on this disposable runner.
-        probe.pinyinTip=true;require(enableFixtureTip(false,true),"enable_pinyin_fixture");
-        pumpFor(700);
-        probe.dll=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);require(probe.dll!=nullptr,"load_exact_sibling_dll");
-        auto install=reinterpret_cast<Registration>(GetProcAddress(probe.dll,"DllRegisterServer"));probe.unregisterProfile=reinterpret_cast<Registration>(GetProcAddress(probe.dll,"DllUnregisterServer"));require(install&&probe.unregisterProfile,"registration_exports");
-        // Windows 8+ LoadKeyboardLayout requires a window with keyboard focus.
-        // Prepare the real runtime locale before querying the new profile.
-        probe.beforeLayout=GetKeyboardLayout(0);require(probe.beforeLayout!=nullptr,"initial_thread_layout");
-        probe.focus.createFocusWindow();
-        checked("thread_manager",CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.threads)));TfClientId client=TF_CLIENTID_NULL;checked("thread_activate",probe.threads->Activate(&client));probe.threadActive=true;
-        HRESULT beforeHr=probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&probe.before);result("query_previous",beforeHr);probe.haveBefore=beforeHr==S_OK;
-        int count=GetKeyboardLayoutList(0,nullptr);require(count>0&&count<=256,"keyboard_layout_count");std::vector<HKL> layouts(static_cast<size_t>(count));require(GetKeyboardLayoutList(count,layouts.data())==count,"keyboard_layout_snapshot");
-        for(HKL layout:layouts)if(LOWORD(reinterpret_cast<ULONG_PTR>(layout))==ZapLanguage){probe.chineseLayout=layout;break;}
-        if(!probe.chineseLayout){probe.chineseLayout=LoadKeyboardLayoutW(L"00000804",KLF_NOTELLSHELL);probe.loadedLayout=probe.chineseLayout!=nullptr&&std::find(layouts.begin(),layouts.end(),probe.chineseLayout)==layouts.end();}
-        require(probe.chineseLayout!=nullptr&&LOWORD(reinterpret_cast<ULONG_PTR>(probe.chineseLayout))==ZapLanguage,"chinese_layout_available");
-        require(ActivateKeyboardLayout(probe.chineseLayout,0)!=nullptr&&LOWORD(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(0)))==ZapLanguage,"thread_language_matches");
-        std::cout<<"profile_probe chinese_runtime_layout_ready=PASS newly_loaded="<<(probe.loadedLayout?1:0)<<"\n";
-        std::cout<<"profile_probe stage=before_registration\n";
-        bool controlRestored=queryFreshProcess(L"--control");
-        std::cout<<"profile_probe stage=after_control restored="<<controlRestored<<"\n";
-        // Own cleanup before calling an installer that can partially fail.
-        probe.owned=true;checked("register",install());
-        probe.zapTip=true;require(enableFixtureTip(true,true),"enable_zap_fixture");
-        pumpFor(700);
-        bool childVisible=queryFreshProcess();
-        require(childVisible,"fresh_process_profile_and_category_visible");
-        require(controlRestored,"control_selected_and_restored");
-        require(queryFreshProcess(L"--verify"),"fresh_process_activation");
-        require(queryFreshProcess(L"--editor"),"independent_editor_typing");
+            checked("category_before",keyboardCategory(probe.categories.Get(),categoryPresent));require(!categoryPresent,"refuse_existing_zapime_category");
+            TF_INPUTPROCESSORPROFILE existing{};HRESULT existingHr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&existing);
+            require(existingHr!=S_OK&&absentKey(probe.key)&&absentAt(HKEY_LOCAL_MACHINE,probe.key)
+                    &&absentAt(HKEY_CURRENT_USER,std::wstring(L"Software\\Microsoft\\CTF\\TIP\\")+ZapClsidText)
+                    &&absentAt(HKEY_LOCAL_MACHINE,std::wstring(L"Software\\Microsoft\\CTF\\TIP\\")+ZapClsidText),"refuse_existing_zapime_registration");
+            PWSTR appData=nullptr;checked("local_appdata",SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&appData));probe.data=fs::path(appData)/L"ZapIME";CoTaskMemFree(appData);
+            require(!fs::exists(probe.data),"refuse_existing_zapime_data");
+            probe.ownsData=true; // Reserved only after proving absence on this disposable runner.
+            probe.pinyinTip=true;require(enableFixtureTip(false,true),"enable_pinyin_fixture");
+            pumpFor(700);
+            probe.dll=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);require(probe.dll!=nullptr,"load_exact_sibling_dll");
+            auto install=reinterpret_cast<Registration>(GetProcAddress(probe.dll,"DllRegisterServer"));probe.unregisterProfile=reinterpret_cast<Registration>(GetProcAddress(probe.dll,"DllUnregisterServer"));require(install&&probe.unregisterProfile,"registration_exports");
+            // Windows 8+ LoadKeyboardLayout requires a window with keyboard focus.
+            // Prepare the real runtime locale before querying the new profile.
+            probe.beforeLayout=GetKeyboardLayout(0);require(probe.beforeLayout!=nullptr,"initial_thread_layout");
+            probe.focus.createFocusWindow();
+            checked("thread_manager",CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.threads)));TfClientId client=TF_CLIENTID_NULL;checked("thread_activate",probe.threads->Activate(&client));probe.threadActive=true;
+            HRESULT beforeHr=probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&probe.before);result("query_previous",beforeHr);probe.haveBefore=beforeHr==S_OK;
+            int count=GetKeyboardLayoutList(0,nullptr);require(count>0&&count<=256,"keyboard_layout_count");std::vector<HKL> layouts(static_cast<size_t>(count));require(GetKeyboardLayoutList(count,layouts.data())==count,"keyboard_layout_snapshot");
+            for(HKL layout:layouts)if(LOWORD(reinterpret_cast<ULONG_PTR>(layout))==ZapLanguage){probe.chineseLayout=layout;break;}
+            if(!probe.chineseLayout){probe.chineseLayout=LoadKeyboardLayoutW(L"00000804",KLF_NOTELLSHELL);probe.loadedLayout=probe.chineseLayout!=nullptr&&std::find(layouts.begin(),layouts.end(),probe.chineseLayout)==layouts.end();}
+            require(probe.chineseLayout!=nullptr&&LOWORD(reinterpret_cast<ULONG_PTR>(probe.chineseLayout))==ZapLanguage,"chinese_layout_available");
+            require(ActivateKeyboardLayout(probe.chineseLayout,0)!=nullptr&&LOWORD(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(0)))==ZapLanguage,"thread_language_matches");
+            std::cout<<"profile_probe chinese_runtime_layout_ready=PASS newly_loaded="<<(probe.loadedLayout?1:0)<<"\n";
+            std::cout<<"profile_probe stage=before_registration\n";
+            bool controlRestored=queryFreshProcess(L"--control");
+            std::cout<<"profile_probe stage=after_control restored="<<controlRestored<<"\n";
+            // Own cleanup before calling an installer that can partially fail.
+            probe.owned=true;checked("register",install());
+            probe.zapTip=true;require(enableFixtureTip(true,true),"enable_zap_fixture");
+            pumpFor(700);
+            bool childVisible=queryFreshProcess();
+            require(childVisible,"fresh_process_profile_and_category_visible");
+            require(controlRestored,"control_selected_and_restored");
+            require(queryFreshProcess(L"--verify"),"fresh_process_activation");
+            require(queryFreshProcess(L"--editor"),"independent_editor_typing");
         }else{
-        probe.beforeLayout=GetKeyboardLayout(0);require(probe.beforeLayout!=nullptr,"verify_layout");
-        probe.focus.createFocusWindow();
-        checked("verify_threads",CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.threads)));
-        TfClientId id=TF_CLIENTID_NULL;checked("verify_thread_activate",probe.threads->Activate(&id));probe.threadActive=true;
-        checked("verify_previous",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&probe.before));probe.haveBefore=true;
-        // Diagnose actual system COM resolution before a later profile-query
-        // failure can hide it. Still require this result at the original gate.
-        ComPtr<ITfTextInputProcessorEx> systemProcessor;
-        HRESULT systemComHr=CoCreateInstance(ZapClsid,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&systemProcessor));
-        result("registered_com_resolution",systemComHr);systemProcessor.Reset();
-        // Registration ran through different COM instances inside the DLL.
-        // Query with fresh managers after releasing prior enumerator caches.
-        checked("fresh_managers_after_register",probe.reopenManagers());
-        TF_INPUTPROCESSORPROFILE registered{};HRESULT registeredHr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&registered);result("query_registered",registeredHr);
-        require(registeredHr==S_OK,"query_registered");
-        std::cout<<"profile_probe queried type="<<registered.dwProfileType<<" lang=0x"<<std::hex<<registered.langid<<" flags=0x"<<registered.dwFlags<<std::dec<<" clsid="<<guidText(registered.clsid)<<" profile="<<guidText(registered.guidProfile)<<" category="<<guidText(registered.catid)<<"\n";
-        require(registered.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&registered.langid==ZapLanguage&&registered.clsid==ZapClsid&&registered.guidProfile==ZapProfile,"registered_identity");
-        // This runner returns GUID_NULL in GetProfile.catid. Verify actual
-        // registration through the category manager rather than assume that
-        // optional-looking returned field describes its current membership.
-        checked("enumerate_keyboard_category",keyboardCategory(probe.categories.Get(),categoryPresent));require(categoryPresent,"registered_keyboard_category_membership");
-        require((registered.dwFlags&TF_IPP_FLAG_ENABLED)!=0,"registered_enabled");
-        wchar_t registeredPath[MAX_PATH]{};DWORD pathBytes=sizeof(registeredPath);
-        require(RegGetValueW(HKEY_CURRENT_USER,(probe.key+L"\\InprocServer32").c_str(),nullptr,RRF_RT_REG_SZ,nullptr,registeredPath,&pathBytes)==ERROR_SUCCESS&&fs::equivalent(fs::path(registeredPath),path),"registered_com_path_is_exact_dll");
-        checked("registered_com_object",systemComHr);
-        std::cout<<"profile_probe registered_identity_category_enabled=PASS\n";
-        // No FORSESSION / default-profile update / deferred activation flag.
-        probe.activationAttempted=true;checked("activate_for_process",probe.profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,TF_IPPMF_FORPROCESS));
-        pumpFor(500);
-        TF_INPUTPROCESSORPROFILE active{};checked("query_active",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&active));
-        require(active.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&active.clsid==ZapClsid&&active.guidProfile==ZapProfile&&active.langid==ZapLanguage&&(active.dwFlags&TF_IPP_FLAG_ACTIVE)!=0,"active_profile_is_zapime");
-        std::cout<<"PASS process-local TSF profile registration and activation; NOT application typing\n";
+            probe.beforeLayout=GetKeyboardLayout(0);require(probe.beforeLayout!=nullptr,"verify_layout");
+            probe.focus.createFocusWindow();
+            checked("verify_threads",CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.threads)));
+            TfClientId id=TF_CLIENTID_NULL;checked("verify_thread_activate",probe.threads->Activate(&id));probe.threadActive=true;
+            checked("verify_previous",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&probe.before));probe.haveBefore=true;
+            // Diagnose actual system COM resolution before a later profile-query
+            // failure can hide it. Still require this result at the original gate.
+            ComPtr<ITfTextInputProcessorEx> systemProcessor;
+            HRESULT systemComHr=CoCreateInstance(ZapClsid,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&systemProcessor));
+            result("registered_com_resolution",systemComHr);systemProcessor.Reset();
+            // Registration ran through different COM instances inside the DLL.
+            // Query with fresh managers after releasing prior enumerator caches.
+            checked("fresh_managers_after_register",probe.reopenManagers());
+            TF_INPUTPROCESSORPROFILE registered{};HRESULT registeredHr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&registered);result("query_registered",registeredHr);
+            require(registeredHr==S_OK,"query_registered");
+            std::cout<<"profile_probe queried type="<<registered.dwProfileType<<" lang=0x"<<std::hex<<registered.langid<<" flags=0x"<<registered.dwFlags<<std::dec<<" clsid="<<guidText(registered.clsid)<<" profile="<<guidText(registered.guidProfile)<<" category="<<guidText(registered.catid)<<"\n";
+            require(registered.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&registered.langid==ZapLanguage&&registered.clsid==ZapClsid&&registered.guidProfile==ZapProfile,"registered_identity");
+            // This runner returns GUID_NULL in GetProfile.catid. Verify actual
+            // registration through the category manager rather than assume that
+            // optional-looking returned field describes its current membership.
+            checked("enumerate_keyboard_category",keyboardCategory(probe.categories.Get(),categoryPresent));require(categoryPresent,"registered_keyboard_category_membership");
+            require((registered.dwFlags&TF_IPP_FLAG_ENABLED)!=0,"registered_enabled");
+            wchar_t registeredPath[MAX_PATH]{};DWORD pathBytes=sizeof(registeredPath);
+            require(RegGetValueW(HKEY_CURRENT_USER,(probe.key+L"\\InprocServer32").c_str(),nullptr,RRF_RT_REG_SZ,nullptr,registeredPath,&pathBytes)==ERROR_SUCCESS&&fs::equivalent(fs::path(registeredPath),path),"registered_com_path_is_exact_dll");
+            checked("registered_com_object",systemComHr);
+            std::cout<<"profile_probe registered_identity_category_enabled=PASS\n";
+            // No FORSESSION / default-profile update / deferred activation flag.
+            probe.activationAttempted=true;checked("activate_for_process",probe.profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,TF_IPPMF_FORPROCESS));
+            pumpFor(500);
+            TF_INPUTPROCESSORPROFILE active{};checked("query_active",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&active));
+            require(active.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&active.clsid==ZapClsid&&active.guidProfile==ZapProfile&&active.langid==ZapLanguage&&(active.dwFlags&TF_IPP_FLAG_ACTIVE)!=0,"active_profile_is_zapime");
+            std::cout<<"PASS process-local TSF profile registration and activation; NOT application typing\n";
         }
         code=0;
     }catch(const std::exception &e){std::cerr<<"FAIL profile_probe "<<e.what()<<"\n";}

@@ -4,11 +4,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      chinese_basic:
-        description: Install Simplified Chinese Basic for the isolated PR 40 probe
-        type: boolean
-        default: false
 permissions:
   contents: read
 concurrency:
@@ -27,71 +22,9 @@ jobs:
           key: windows-tsf
           cache-on-failure: true
       - name: Compile TSF DLL and test actual COM/native engine boundary
-        id: native
         shell: pwsh
         run: ./scripts/build_windows.ps1
-      - name: Prepare zh-CN Basic on the disposable Windows runner
-        if: github.event_name == 'workflow_dispatch' && inputs.chinese_basic && github.repository == 'ForceMind/ZapIME' && github.ref == 'refs/heads/test/windows-profile-registration'
-        timeout-minutes: 18
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:OS -cne 'Windows_NT' -or $env:GITHUB_ACTIONS -cne 'true' -or
-              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-              $env:GITHUB_RUN_ID -cnotmatch '\A[0-9]+\z' -or $env:GITHUB_RUN_ATTEMPT -cne '1') {
-              throw 'dedicated_first_attempt_required'
-          }
-          $name = 'Language.Basic~~~zh-CN~0.0.1.0'
-          $start = Get-Date
-          function Show-ServicingStatus {
-              foreach ($svc in Get-Service -Name wuauserv,bits,TrustedInstaller) {
-                  Write-Output "service=$($svc.Name) state=$($svc.Status) startup=$($svc.StartType)"
-              }
-              foreach ($log in 'CBS\CBS.log','DISM\dism.log') {
-                  $lines = Get-Content -LiteralPath "$env:windir\Logs\$log" -Tail 300 -ErrorAction SilentlyContinue
-                  $codes = @($lines | ForEach-Object {
-                      if ($_ -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)' -and
-                          $Matches[1] -ge $start.ToString('yyyy-MM-dd HH:mm:ss') -and
-                          $_ -match '(?i)\b0x[89A-F][0-9A-F]{7}\b') { $Matches[0] }
-                  } | Sort-Object -Unique)
-                  Write-Output "sample=$log recent_error_codes=$($codes -join ',')"
-              }
-              $events = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-WindowsUpdateClient/Operational'; StartTime=$start} -MaxEvents 10 -ErrorAction SilentlyContinue
-              foreach ($event in $events) {
-                  $codes = [regex]::Matches([string]$event.Message,'(?i)\b0x[89A-F][0-9A-F]{7}\b')
-                  Write-Output "update_event=$($event.Id) codes=$($codes -join ',')"
-              }
-          }
-          function Read-ChineseBasicState {
-              $items = @(Get-WindowsCapability -Online -Name $name)
-              if ($items.Count -ne 1 -or $items[0].Name -cne $name) { throw 'unexpected_inventory' }
-              return [string]$items[0].State
-          }
-          $before = Read-ChineseBasicState
-          Write-Output "capability=$name before=$before"
-          $restart = $false
-          try {
-              if ($before -eq 'NotPresent') {
-                  Show-ServicingStatus
-                  $install = Start-Job -ScriptBlock {
-                      Add-WindowsCapability -Online -Name 'Language.Basic~~~zh-CN~0.0.1.0' -ErrorAction Stop
-                  }
-                  while (-not (Wait-Job $install -Timeout 60)) {
-                      Write-Output "install_pending_seconds=$([int]((Get-Date) - $start).TotalSeconds)"
-                      Show-ServicingStatus
-                  }
-                  $result = Receive-Job $install -ErrorAction Stop
-                  $restart = $result.RestartNeeded
-                  Write-Output "restart_needed=$restart"
-              } elseif ($before -ne 'Installed') { throw 'unexpected_initial_state' }
-          } finally {
-              Show-ServicingStatus
-              $after = Read-ChineseBasicState
-              Write-Output "capability=$name after=$after"
-          }
-          if ($after -ne 'Installed' -or $restart -ne $false) { throw 'chinese_basic_not_ready' }
       - name: Ephemeral current-user TSF profile registration and process activation
-        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         timeout-minutes: 3
         shell: pwsh
         run: python scripts/windows_profile_smoke.py
