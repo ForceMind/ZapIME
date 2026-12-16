@@ -1,10 +1,18 @@
 # Windows TSF 开发宿主
 
+## 2026-12-16 · Actions 已安装中文 Basic，独立进程仍未通过
+
+[Windows Server 2025 作业](https://github.com/ForceMind/ZapIME/actions/runs/49802290003/job/153437351259) 检出 `2e69aadca54021470694e45a37f4e40a01be92a9`。[原始日志选段](evidence/windows-basic-49802290003.log) 保留本轮证据。临时手动安装入口已移除。
+
+- DLL、COM 及引擎桥通过。13:03:16 UTC 读到 Basic 为 NotPresent，13:17:18 读回 Installed，RestartNeeded=False。语言夹具再次确认 Installed，同会话 ctfmon 为 1，用户语言列表包含中文。
+- 父进程注册与查询均为 S_OK。独立进程取得焦点，读取到非空描述、启用标记和键盘类别成员。当前语言 ID 为 0，语言列表只有一项且不含 0804。ChangeCurrentLanguage 和 GetProfile 均返回 0x80004005。未进入 ZapIME 进程激活、组字或选词。
+- 子进程、父进程、临时用户语言恢复通过，作业整体失败。安装 Basic 不足以解决此会话中的问题。下一项 Actions 对照建议在注册前后用新进程分别记录 TSF 语言 ID 列表、当前键盘布局和系统自带输入配置的查询结果，区分会话语言状态与 ZapIME 注册的影响。保留全部原断言。
+
 ## 2026-12-16 · 临时中文组件安装超时
 
 [一次性 Windows Server 2025 作业](https://github.com/ForceMind/ZapIME/actions/runs/49796439175/job/153417032409) 实际检出 `90d28e3c1dffb96336d2c100cdbf921310b2386c`。x64 DLL、COM 生命周期及原生引擎桥通过。系统初始报告 `Language.Basic~~~zh-CN~0.0.1.0` 为 `NotPresent`。调用 Add-WindowsCapability 后，步骤达到 12 分钟上限。没有取得 RestartNeeded、安装后状态或具体安装错误码。[原始日志选段](evidence/windows-basic-49796439175.log)
 
-作业失败，注册和激活步骤跳过。本轮没有新的 0804、GetProfile、语言恢复或编辑器上屏证据，不能由此认定此前 E_FAIL 的原因。临时安装入口已移除。接续优先在已装简体中文 Basic 的隔离交互桌面核对独立进程语言列表，再验收注册、切换、组字、选词和清理。现有 CI 探针不得直接在个人设备运行。
+作业失败，注册和激活步骤跳过。本轮没有新的 0804、GetProfile、语言恢复或编辑器上屏证据，不能由此认定此前 E_FAIL 的原因。临时安装入口已移除。现有 CI 探针不得直接在个人设备运行。
 
 ## 2026-11-29 · 简体中文会话只读对照
 
