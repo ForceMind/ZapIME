@@ -162,6 +162,7 @@ struct QueryRuntime {
     }
     ~QueryRuntime(){finish();}
 };
+static void pumpFor(DWORD duration);
 static int queryOnly(bool prepareRuntime,bool control=false){
 
     // --query-only retains the original read-only baseline. --query-runtime
@@ -214,6 +215,7 @@ static int queryOnly(bool prepareRuntime,bool control=false){
             if(saved==S_OK){
                 HRESULT activate=profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,PinyinClsid,PinyinProfile,nullptr,TF_IPPMF_FORPROCESS);
                 result("control_pinyin_activate",activate);
+                pumpFor(500);
                 comparison("pinyin",runtime.languages.Get());
                 HRESULT read=profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&selected);
                 bool matched=activate==S_OK&&read==S_OK&&selected.clsid==PinyinClsid&&selected.guidProfile==PinyinProfile
@@ -343,7 +345,23 @@ static bool queryFreshProcess(bool control=false,bool editor=false){
     if(!finished){TerminateProcess(child.hProcess,1);WaitForSingleObject(child.hProcess,2000);}
     CloseHandle(child.hProcess);std::cout<<"profile_probe child_finished="<<(finished?1:0)<<" exit="<<exitCode<<"\n";return finished&&exitCode==0;
 }
+// Enable only the two named profiles in the disposable user's empty zh-CN
+// fixture. Never set a default, clear other TIPs, or use FORSESSION.
+static bool enableFixtureTip(bool zap,bool enable) noexcept {
+    HMODULE lib=LoadLibraryExW(L"input.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!lib)return false;
+    using Install=BOOL(WINAPI *)(LPCWSTR,DWORD);
+    auto install=reinterpret_cast<Install>(GetProcAddress(lib,"InstallLayoutOrTip"));
+    const wchar_t *tip=zap?
+        L"0x0804:{D72EF286-C9D0-4AAE-B13A-18E84F59B765}{042DCDBD-B1DC-4A0D-931C-567221A172E8}":
+        L"0x0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}";
+    bool ok=install&&install(tip,enable?0:1);
+    FreeLibrary(lib);
+    std::cout<<"profile_probe fixture_tip="<<(zap?"zap":"pinyin")<<" enable="<<enable<<" ok="<<ok<<"\n";
+    return ok;
+}
 struct Probe {
+    bool pinyinTip=false,zapTip=false;
     bool com=false,owned=false,threadActive=false,activationAttempted=false,loadedLayout=false,haveBefore=false,ownsData=false;
     OwnedFocusWindow focus;
     HMODULE dll=nullptr;
@@ -367,6 +385,8 @@ struct Probe {
         if(haveBefore&&profiles){HRESULT hr=profiles->ActivateProfile(before.dwProfileType,before.langid,before.clsid,before.guidProfile,before.hkl,TF_IPPMF_FORPROCESS);result("restore_previous",hr);ok=hr==S_OK&&ok;haveBefore=false;}
         if(threadActive&&threads){HRESULT hr=threads->Deactivate();result("thread_deactivate",hr);ok=hr==S_OK&&ok;threadActive=false;}
         threads.Reset();
+        if(zapTip)ok=enableFixtureTip(true,false)&&ok;
+        if(pinyinTip)ok=enableFixtureTip(false,false)&&ok;
         if(owned&&unregisterProfile){
             HRESULT hr=unregisterProfile();result("unregister",hr);ok=hr==S_OK&&ok;
             HRESULT fresh=reopenManagers();result("fresh_managers_after_unregister",fresh);ok=fresh==S_OK&&ok;
@@ -395,6 +415,7 @@ int main(int argc,char **argv){
         require(argc==1||(argc==2&&(std::string(argv[1])=="--query-only"||std::string(argv[1])=="--query-runtime"||std::string(argv[1])=="--control")),"invalid_probe_arguments");
         environmentSummary();
         if(argc==2)return queryOnly(std::string(argv[1])!="--query-only",std::string(argv[1])=="--control");
+        require(env(L"ZAPIME_EMPTY_ZH_FIXTURE")==env(L"GITHUB_RUN_ID"),"dedicated_empty_zh_fixture_required");
         HRESULT comHr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);probe.com=SUCCEEDED(comHr);checked("com_init",comHr);
         checked("profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.profiles)));
         ComPtr<ITfInputProcessorProfiles> parentLanguages;
@@ -408,6 +429,8 @@ int main(int argc,char **argv){
         PWSTR appData=nullptr;checked("local_appdata",SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&appData));probe.data=fs::path(appData)/L"ZapIME";CoTaskMemFree(appData);
         require(!fs::exists(probe.data),"refuse_existing_zapime_data");
         probe.ownsData=true; // Reserved only after proving absence on this disposable runner.
+        probe.pinyinTip=true;require(enableFixtureTip(false,true),"enable_pinyin_fixture");
+        pumpFor(700);
         wchar_t module[MAX_PATH]{};DWORD length=GetModuleFileNameW(nullptr,module,MAX_PATH);require(length>0&&length<MAX_PATH,"executable_path");
         fs::path path=fs::path(module).parent_path()/L"ZapIMETsf.dll";
         probe.dll=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);require(probe.dll!=nullptr,"load_exact_sibling_dll");
@@ -429,6 +452,8 @@ int main(int argc,char **argv){
         std::cout<<"profile_probe stage=after_control restored="<<controlRestored<<"\n";
         // Own cleanup before calling an installer that can partially fail.
         probe.owned=true;checked("register",install());
+        probe.zapTip=true;require(enableFixtureTip(true,true),"enable_zap_fixture");
+        pumpFor(700);
         // Diagnose actual system COM resolution before a later profile-query
         // failure can hide it. Still require this result at the original gate.
         ComPtr<ITfTextInputProcessorEx> systemProcessor;
@@ -454,6 +479,7 @@ int main(int argc,char **argv){
         std::cout<<"profile_probe registered_identity_category_enabled=PASS\n";
         // No FORSESSION / default-profile update / deferred activation flag.
         probe.activationAttempted=true;checked("activate_for_process",probe.profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,TF_IPPMF_FORPROCESS));
+        pumpFor(500);
         TF_INPUTPROCESSORPROFILE active{};checked("query_active",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&active));
         require(active.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&active.clsid==ZapClsid&&active.guidProfile==ZapProfile&&active.langid==ZapLanguage&&(active.dwFlags&TF_IPP_FLAG_ACTIVE)!=0,"active_profile_is_zapime");
         std::cout<<"PASS process-local TSF profile registration and activation; NOT application typing\n";

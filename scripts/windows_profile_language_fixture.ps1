@@ -37,6 +37,7 @@ $chinese = New-WinUserLanguageList -Language 'zh-CN'
 # Accept the requested tag and the canonical tag returned by Windows.
 $targetTags = @('zh-CN', 'zh-Hans-CN', $chinese[0].LanguageTag)
 $hadChinese = @($original | Where-Object { $targetTags -contains $_.LanguageTag }).Count -gt 0
+if ($hadChinese) { throw 'refuse_preexisting_chinese_fixture' }
 $executable = Join-Path (Split-Path $PSScriptRoot -Parent) 'target/windows-native/Release/ZapIMEWindowsProfileProbe.exe'
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'missing_exact_profile_probe' }
 $modified = $false
@@ -57,10 +58,12 @@ try {
         throw 'chinese_user_language_not_present_after_fixture'
     }
     Write-Output 'language_fixture chinese_user_language_present=1; no language-pack installer invoked'
+    $env:ZAPIME_EMPTY_ZH_FIXTURE = $env:GITHUB_RUN_ID
     & $executable
     $probeCode = $LASTEXITCODE
 }
 finally {
+    Remove-Item Env:ZAPIME_EMPTY_ZH_FIXTURE -ErrorAction SilentlyContinue
     if ($modified) { Set-WinUserLanguageList -LanguageList $original -Force }
     $after = Snapshot-Languages (Get-WinUserLanguageList)
     if ($after -cne $before) { throw 'language_fixture_restore_mismatch; cleanup is NOT verified' }
