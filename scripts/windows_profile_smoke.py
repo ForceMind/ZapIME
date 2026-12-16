@@ -39,10 +39,13 @@ def main():
         raise SystemExit("TSF language/profile fixture timed out; cleanup and language restoration are NOT verified")
     (directory / "profile-probe.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     print(result.stdout + result.stderr, end="", flush=True)
-    if (result.returncode != 0 or "cleanup=PASS" not in result.stdout
+    lines = set(result.stdout.splitlines())
+    if (result.returncode != 0 or "profile_probe cleanup=PASS" not in lines
+            or "profile_probe editor_cleanup=PASS" not in lines
+            or "PASS independent RichEdit TSF composition, candidate 1 and committed text after blur" not in lines
             or "PASS temporary Chinese user-language fixture restored and verified" not in result.stdout):
         raise SystemExit("TSF profile registration/activation/cleanup failed; inspect raw profile-probe.log")
-    print("PASS disposable-runner profile guard, process activation and cleanup; not real application typing")
+    print("PASS disposable-runner profile guard, process activation, RichEdit typing and cleanup")
 
 
 if __name__ == "__main__":

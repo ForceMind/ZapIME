@@ -1,0 +1,132 @@
+2026-12-16T15:42:46.7108289Z Microsoft Windows Server 2025
+2026-12-16T15:43:10.9361680Z 3f3e152d47778246c8f3fb606c7b24e1293d4158
+2026-12-16T15:44:52.4831948Z PASS: TSF COM lifecycle and native engine bridge (not registered-system typing)
+2026-12-16T15:44:58.0775265Z capability=Language.Basic~~~zh-CN~0.0.1.0 before=NotPresent
+2026-12-16T15:54:27.5595412Z restart_needed=False
+2026-12-16T15:54:27.8171407Z capability=Language.Basic~~~zh-CN~0.0.1.0 after=Installed
+2026-12-16T15:54:28.1332651Z PASS actual executable refusal in self-hosted environment before registry access
+2026-12-16T15:54:28.4432021Z PASS actual language-fixture refusal in self-hosted environment before language settings access
+2026-12-16T15:54:30.4682539Z language_fixture chinese_basic_known=1 state=Installed
+2026-12-16T15:54:30.4683024Z language_fixture current_session_ctfmon_count=1
+2026-12-16T15:54:30.4683660Z language_fixture original_count=1 chinese_present=0
+2026-12-16T15:54:30.4685326Z language_fixture chinese_user_language_present=1; no language-pack installer invoked
+2026-12-16T15:54:30.4685897Z profile_probe com_security token_known=1 token_status=0 elevated=1 enable_lua_status=0 enable_lua=1
+2026-12-16T15:54:30.4687392Z profile_probe environment session_known=1 session=2 visible_station=1 remote_session=0
+2026-12-16T15:54:30.4687796Z profile_probe com_init hr=0x0
+2026-12-16T15:54:30.4688094Z profile_probe profiles hr=0x0
+2026-12-16T15:54:30.4688309Z profile_probe category_manager hr=0x0
+2026-12-16T15:54:30.4688519Z profile_probe category_before hr=0x0
+2026-12-16T15:54:30.4688729Z profile_probe local_appdata hr=0x0
+2026-12-16T15:54:30.4688989Z profile_probe owned_window_keyboard_focus=PASS; no injected input
+2026-12-16T15:54:30.4689263Z profile_probe thread_manager hr=0x0
+2026-12-16T15:54:30.4689468Z profile_probe thread_activate hr=0x0
+2026-12-16T15:54:30.4689668Z profile_probe query_previous hr=0x0
+2026-12-16T15:54:30.4689912Z profile_probe chinese_runtime_layout_ready=PASS newly_loaded=0
+2026-12-16T15:54:30.4690190Z profile_probe stage=before_registration
+2026-12-16T15:54:30.4690489Z profile_probe com_security token_known=1 token_status=0 elevated=1 enable_lua_status=0 enable_lua=1
+2026-12-16T15:54:30.4690866Z profile_probe environment session_known=1 session=2 visible_station=1 remote_session=0
+2026-12-16T15:54:30.4691150Z profile_probe child_com_init hr=0x0
+2026-12-16T15:54:30.4691411Z profile_probe owned_window_keyboard_focus=PASS; no injected input
+2026-12-16T15:54:30.4691667Z profile_probe child_runtime_focus=PASS
+2026-12-16T15:54:30.4691886Z profile_probe child_runtime_thread_manager hr=0x0
+2026-12-16T15:54:30.4692132Z profile_probe child_runtime_thread_activate hr=0x0
+2026-12-16T15:54:30.4692393Z profile_probe child_runtime_languages hr=0x0
+2026-12-16T15:54:30.4692632Z profile_probe child_runtime_original_language hr=0x0
+2026-12-16T15:54:30.4692952Z profile_probe comparison=focused shell=1 layout=0x4090409 current_hr=0 current=0 list_hr=0 ids=409,
+2026-12-16T15:54:30.4693465Z profile_probe control=focused active_hr=1 type=0 lang=0 active_id={00000000-0000-0000-0000-000000000000} pinyin_hr=0 flags=0 legacy_hr=0 enabled=1 zap_hr=80004005 flags=0
+2026-12-16T15:54:30.4693989Z profile_probe comparison=layout shell=1 layout=0x8040804 current_hr=0 current=0 list_hr=0 ids=409,
+2026-12-16T15:54:30.4694522Z profile_probe control=layout active_hr=1 type=0 lang=0 active_id={00000000-0000-0000-0000-000000000000} pinyin_hr=0 flags=0 legacy_hr=0 enabled=1 zap_hr=80004005 flags=0
+2026-12-16T15:54:30.4694972Z profile_probe child_runtime_change_language hr=0x80004005
+2026-12-16T15:54:30.4696492Z profile_probe comparison=changed shell=1 layout=0x8040804 current_hr=0 current=0 list_hr=0 ids=409,
+2026-12-16T15:54:30.4697155Z profile_probe control=changed active_hr=1 type=0 lang=0 active_id={00000000-0000-0000-0000-000000000000} pinyin_hr=0 flags=0 legacy_hr=0 enabled=1 zap_hr=80004005 flags=0
+2026-12-16T15:54:30.4697594Z profile_probe child_mode_prepared=1 runtime_ready=0
+2026-12-16T15:54:30.4697826Z profile_probe child_profiles hr=0x0
+2026-12-16T15:54:30.4698032Z profile_probe child_categories hr=0x0
+2026-12-16T15:54:30.4698258Z profile_probe registry child_hkcu_com status=2 present=0
+2026-12-16T15:54:30.4698544Z profile_probe registry child_hklm_com status=2 present=0
+2026-12-16T15:54:30.4698793Z profile_probe registry child_hkcu_tip status=2 present=0
+2026-12-16T15:54:30.4699039Z profile_probe registry child_hklm_tip status=2 present=0
+2026-12-16T15:54:30.4699310Z profile_probe registry child_hkcu_language_profile status=2 present=0
+2026-12-16T15:54:30.4699627Z profile_probe registry child_hklm_language_profile status=2 present=0
+2026-12-16T15:54:30.4699911Z profile_probe registry child_merged_com status=2 present=0
+2026-12-16T15:54:30.4700158Z profile_probe child_legacy_profiles hr=0x0
+2026-12-16T15:54:30.4700420Z profile_probe child_current_language hr=0x0
+2026-12-16T15:54:30.4700637Z profile_probe child_current_language_id=0x0
+2026-12-16T15:54:30.4700872Z profile_probe child_legacy_description hr=0x80004005
+2026-12-16T15:54:30.4701120Z profile_probe child_description_nonempty=0
+2026-12-16T15:54:30.4701332Z profile_probe child_legacy_enabled hr=0x0
+2026-12-16T15:54:30.4701539Z profile_probe child_legacy_enabled_value=1
+2026-12-16T15:54:30.4701860Z profile_probe child_language_list hr=0x0
+2026-12-16T15:54:30.4702141Z profile_probe child_language_count=1 bounded=1 target_language_present=0
+2026-12-16T15:54:30.4702411Z profile_probe child_query_registered hr=0x80004005
+2026-12-16T15:54:30.4702640Z profile_probe child_keyboard_category hr=0x0
+2026-12-16T15:54:30.4702854Z profile_probe child_keyboard_member=0
+2026-12-16T15:54:30.4703078Z profile_probe control_save hr=0x1
+2026-12-16T15:54:30.4703400Z profile_probe child_runtime_language_before_restore hr=0x0
+2026-12-16T15:54:30.4703700Z profile_probe child_runtime_language_already_original=PASS
+2026-12-16T15:54:30.4703952Z profile_probe child_runtime_thread_deactivate hr=0x0
+2026-12-16T15:54:30.4704199Z profile_probe child_runtime_cleanup=PASS
+2026-12-16T15:54:30.4704410Z profile_probe child_query_result=FAIL
+2026-12-16T15:54:30.4704612Z profile_probe child_started=1 error=0
+2026-12-16T15:54:30.4704814Z profile_probe child_finished=1 exit=1
+2026-12-16T15:54:30.4705055Z profile_probe stage=after_control restored=0
+2026-12-16T15:54:30.4705271Z profile_probe register hr=0x0
+2026-12-16T15:54:30.4705481Z profile_probe registered_com_resolution hr=0x0
+2026-12-16T15:54:30.4705792Z profile_probe com_security token_known=1 token_status=0 elevated=1 enable_lua_status=0 enable_lua=1
+2026-12-16T15:54:30.4706185Z profile_probe environment session_known=1 session=2 visible_station=1 remote_session=0
+2026-12-16T15:54:30.4706477Z profile_probe child_com_init hr=0x0
+2026-12-16T15:54:30.4706720Z profile_probe owned_window_keyboard_focus=PASS; no injected input
+2026-12-16T15:54:30.4706972Z profile_probe child_runtime_focus=PASS
+2026-12-16T15:54:30.4707218Z profile_probe child_runtime_thread_manager hr=0x0
+2026-12-16T15:54:30.4707460Z profile_probe child_runtime_thread_activate hr=0x0
+2026-12-16T15:54:30.4707695Z profile_probe child_runtime_languages hr=0x0
+2026-12-16T15:54:30.4707930Z profile_probe child_runtime_original_language hr=0x0
+2026-12-16T15:54:30.4708252Z profile_probe comparison=focused shell=1 layout=0x4090409 current_hr=0 current=0 list_hr=0 ids=409,
+2026-12-16T15:54:30.4708774Z profile_probe control=focused active_hr=1 type=0 lang=0 active_id={00000000-0000-0000-0000-000000000000} pinyin_hr=0 flags=0 legacy_hr=0 enabled=1 zap_hr=80004005 flags=0
+2026-12-16T15:54:30.4709272Z profile_probe comparison=layout shell=1 layout=0x8040804 current_hr=0 current=0 list_hr=0 ids=409,
+2026-12-16T15:54:30.4710235Z profile_probe control=layout active_hr=1 type=0 lang=0 active_id={00000000-0000-0000-0000-000000000000} pinyin_hr=0 flags=0 legacy_hr=0 enabled=1 zap_hr=80004005 flags=0
+2026-12-16T15:54:30.4710693Z profile_probe child_runtime_change_language hr=0x80004005
+2026-12-16T15:54:30.4711013Z profile_probe comparison=changed shell=1 layout=0x8040804 current_hr=0 current=0 list_hr=0 ids=409,
+2026-12-16T15:54:30.4711499Z profile_probe control=changed active_hr=1 type=0 lang=0 active_id={00000000-0000-0000-0000-000000000000} pinyin_hr=0 flags=0 legacy_hr=0 enabled=1 zap_hr=80004005 flags=0
+2026-12-16T15:54:30.4711947Z profile_probe child_mode_prepared=1 runtime_ready=0
+2026-12-16T15:54:30.4712177Z profile_probe child_profiles hr=0x0
+2026-12-16T15:54:30.4712380Z profile_probe child_categories hr=0x0
+2026-12-16T15:54:30.4712606Z profile_probe registry child_hkcu_com status=0 present=1
+2026-12-16T15:54:30.4712875Z profile_probe registry child_hklm_com status=2 present=0
+2026-12-16T15:54:30.4713126Z profile_probe registry child_hkcu_tip status=2 present=0
+2026-12-16T15:54:30.4713376Z profile_probe registry child_hklm_tip status=0 present=1
+2026-12-16T15:54:30.4713647Z profile_probe registry child_hkcu_language_profile status=2 present=0
+2026-12-16T15:54:30.4713961Z profile_probe registry child_hklm_language_profile status=0 present=1
+2026-12-16T15:54:30.4714239Z profile_probe registry child_merged_com status=0 present=1
+2026-12-16T15:54:30.4714476Z profile_probe child_legacy_profiles hr=0x0
+2026-12-16T15:54:30.4714695Z profile_probe child_current_language hr=0x0
+2026-12-16T15:54:30.4715021Z profile_probe child_current_language_id=0x0
+2026-12-16T15:54:30.4715249Z profile_probe child_legacy_description hr=0x0
+2026-12-16T15:54:30.4715476Z profile_probe child_description_nonempty=1
+2026-12-16T15:54:30.4715688Z profile_probe child_legacy_enabled hr=0x0
+2026-12-16T15:54:30.4715922Z profile_probe child_legacy_enabled_value=1
+2026-12-16T15:54:30.4716128Z profile_probe child_language_list hr=0x0
+2026-12-16T15:54:30.4716390Z profile_probe child_language_count=1 bounded=1 target_language_present=0
+2026-12-16T15:54:30.4716669Z profile_probe child_query_registered hr=0x80004005
+2026-12-16T15:54:30.4717057Z profile_probe child_keyboard_category hr=0x0
+2026-12-16T15:54:30.4717267Z profile_probe child_keyboard_member=1
+2026-12-16T15:54:30.4717496Z profile_probe child_runtime_language_before_restore hr=0x0
+2026-12-16T15:54:30.4717757Z profile_probe child_runtime_language_already_original=PASS
+2026-12-16T15:54:30.4718013Z profile_probe child_runtime_thread_deactivate hr=0x0
+2026-12-16T15:54:30.4718270Z profile_probe child_runtime_cleanup=PASS
+2026-12-16T15:54:30.4718478Z profile_probe child_query_result=FAIL
+2026-12-16T15:54:30.4718679Z profile_probe child_started=1 error=0
+2026-12-16T15:54:30.4718882Z profile_probe child_finished=1 exit=1
+2026-12-16T15:54:30.4719120Z profile_probe fresh_managers_after_register hr=0x0
+2026-12-16T15:54:30.4719350Z profile_probe query_registered hr=0x0
+2026-12-16T15:54:30.4719554Z profile_probe restore_previous hr=0x0
+2026-12-16T15:54:30.4719759Z profile_probe thread_deactivate hr=0x0
+2026-12-16T15:54:30.4719983Z profile_probe unregister hr=0x0
+2026-12-16T15:54:30.4720197Z profile_probe fresh_managers_after_unregister hr=0x0
+2026-12-16T15:54:30.4720446Z profile_probe query_after_unregister hr=0x80004005
+2026-12-16T15:54:30.4720684Z profile_probe query_category_after_unregister hr=0x0
+2026-12-16T15:54:30.4720935Z profile_probe owned_window_cleanup=PASS
+2026-12-16T15:54:30.4721216Z profile_probe cleanup=PASS
+2026-12-16T15:54:30.4721839Z PASS temporary Chinese user-language fixture restored and verified
+2026-12-16T15:54:30.4722222Z FAIL profile_probe fresh_process_profile_and_category_visible
+2026-12-16T15:54:30.5535017Z ##[error]Process completed with exit code 1.

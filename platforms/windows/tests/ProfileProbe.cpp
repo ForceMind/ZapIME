@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // System-profile probe ONLY for disposable GitHub-hosted Windows runners.
 #include <windows.h>
+#include <richedit.h>
 #include <msctf.h>
 #include <ctffunc.h>
 #include <shlobj.h>
@@ -58,14 +59,18 @@ struct OwnedFocusWindow {
     HWND focusWindow=nullptr,focusEdit=nullptr,priorForeground=nullptr;
     bool windowClassRegistered=false;
     static constexpr const wchar_t *focusClass=L"ZapIMEIsolatedProfileProbe";
-    void createFocusWindow(){
+    void createFocusWindow(bool rich=false){
         priorForeground=GetForegroundWindow();
         WNDCLASSW windowClass{};windowClass.lpfnWndProc=DefWindowProcW;windowClass.hInstance=GetModuleHandleW(nullptr);windowClass.lpszClassName=focusClass;
         require(RegisterClassW(&windowClass)!=0,"register_owned_focus_class");windowClassRegistered=true;
         focusWindow=CreateWindowExW(0,focusClass,L"ZapIME isolated profile probe",WS_OVERLAPPEDWINDOW|WS_VISIBLE,CW_USEDEFAULT,CW_USEDEFAULT,600,260,nullptr,nullptr,windowClass.hInstance,nullptr);
         require(focusWindow!=nullptr,"create_owned_focus_window");
-        focusEdit=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,20,30,540,100,focusWindow,nullptr,windowClass.hInstance,nullptr);
+        focusEdit=CreateWindowExW(WS_EX_CLIENTEDGE,rich?MSFTEDIT_CLASS:L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,20,30,540,100,focusWindow,nullptr,windowClass.hInstance,nullptr);
         require(focusEdit!=nullptr,"create_owned_focus_editor");
+        if(rich){
+            SendMessageW(focusEdit,EM_SETEDITSTYLE,SES_USECTF,SES_USECTF);
+            require((SendMessageW(focusEdit,EM_GETEDITSTYLE,0,0)&SES_USECTF)!=0,"rich_edit_tsf_style");
+        }
         ShowWindow(focusWindow,SW_SHOWNORMAL);SetForegroundWindow(focusWindow);SetFocus(focusEdit);
         ULONGLONG deadline=GetTickCount64()+2000;
         while(GetTickCount64()<deadline&&(GetForegroundWindow()!=focusWindow||GetFocus()!=focusEdit)){
@@ -121,11 +126,12 @@ struct QueryRuntime {
     bool active=false,languageAttempted=false,finished=false;
     HRESULT begin(){
         beforeLayout=GetKeyboardLayout(0);if(!beforeLayout)return E_FAIL;
+        HRESULT hr=CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&languages));result("child_runtime_languages",hr);if(hr!=S_OK)return hr;
+        comparison("initial",languages.Get());
         try{focus.createFocusWindow();std::cout<<"profile_probe child_runtime_focus=PASS\n";}
         catch(const std::exception &error){std::cerr<<"profile_probe child_runtime_focus_failed="<<error.what()<<"\n";return E_FAIL;}
-        HRESULT hr=CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&threads));result("child_runtime_thread_manager",hr);if(hr!=S_OK)return hr;
+        hr=CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&threads));result("child_runtime_thread_manager",hr);if(hr!=S_OK)return hr;
         TfClientId client=TF_CLIENTID_NULL;hr=threads->Activate(&client);result("child_runtime_thread_activate",hr);active=SUCCEEDED(hr);if(hr!=S_OK)return hr;
-        hr=CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&languages));result("child_runtime_languages",hr);if(hr!=S_OK)return hr;
         hr=languages->GetCurrentLanguage(&beforeLanguage);result("child_runtime_original_language",hr);if(hr!=S_OK)return hr;
         comparison("focused",languages.Get());
         int count=GetKeyboardLayoutList(0,nullptr);if(count<=0||count>256)return E_FAIL;
@@ -227,16 +233,98 @@ static int queryOnly(bool prepareRuntime,bool control=false){
     }
     CoUninitialize();std::cout<<"profile_probe child_query_result="<<(code==0?"PASS":"FAIL")<<"\n";return code;
 }
-static bool queryFreshProcess(bool control=false){
+// Separate application process: Windows loads the registered TIP. Never call
+// its key sink directly or write expected strings to the editor.
+static void pumpFor(DWORD duration){
+    ULONGLONG end=GetTickCount64()+duration;
+    do{
+        MSG msg{};
+        for(int n=0;n<64&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE);++n){
+            require(msg.message!=WM_QUIT,"editor_quit");
+            TranslateMessage(&msg);DispatchMessageW(&msg);
+        }
+        MsgWaitForMultipleObjectsEx(0,nullptr,10,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+    }while(GetTickCount64()<end);
+}
+static bool activeZap(const TF_INPUTPROCESSORPROFILE &p){
+    return p.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&p.clsid==ZapClsid&&p.guidProfile==ZapProfile
+        &&p.langid==ZapLanguage&&(p.dwFlags&TF_IPP_FLAG_ACTIVE);
+}
+static BOOL CALLBACK findCandidate(HWND window,LPARAM param){
+    wchar_t name[32]{},label[256]{};
+    if(IsWindowVisible(window)&&GetClassNameW(window,name,32)&&lstrcmpiW(name,L"Static")==0
+        &&GetWindowTextW(window,label,256)&&wcsncmp(label,L"1 你好  ",6)==0){
+        *reinterpret_cast<bool*>(param)=true;return FALSE;
+    }
+    return TRUE;
+}
+static bool candidateVisible(){
+    bool found=false;EnumThreadWindows(GetCurrentThreadId(),findCandidate,reinterpret_cast<LPARAM>(&found));return found;
+}
+static int editorTest(){
+    HRESULT init=OleInitialize(nullptr);if(FAILED(init))return 1;
+    HMODULE lib=LoadLibraryExW(L"msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    OwnedFocusWindow window;ComPtr<ITfThreadMgr> threads;ComPtr<ITfInputProcessorProfileMgr> profiles;
+    TF_INPUTPROCESSORPROFILE previous{};HKL layout=GetKeyboardLayout(0);
+    bool active=false,restore=false,passed=false,clean=true;
+    try{
+        require(lib&&layout,"editor_dependencies");
+        checked("editor_threads",CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&threads)));
+        TfClientId client=TF_CLIENTID_NULL;checked("editor_thread_activate",threads->Activate(&client));active=true;
+        window.createFocusWindow(true);pumpFor(150);
+        checked("editor_profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&profiles)));
+        checked("editor_save",profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&previous));restore=true;
+        checked("editor_switch",profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,TF_IPPMF_FORPROCESS));
+        pumpFor(300);
+        auto verifyFocus=[&]{
+            TF_INPUTPROCESSORPROFILE current{};
+            require(profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&current)==S_OK&&activeZap(current),"editor_active_zapime");
+            require(GetForegroundWindow()==window.focusWindow&&GetFocus()==window.focusEdit,"editor_lost_focus");
+        };
+        auto key=[&](WORD vk){
+            verifyFocus();
+            INPUT pair[2]{};
+            for(auto &k:pair){k.type=INPUT_KEYBOARD;k.ki.wVk=vk;k.ki.wScan=static_cast<WORD>(MapVirtualKeyW(vk,MAPVK_VK_TO_VSC));}
+            pair[1].ki.dwFlags=KEYEVENTF_KEYUP;
+            require(SendInput(2,pair,sizeof(INPUT))==2,"editor_system_keys");
+            pumpFor(100);verifyFocus();
+        };
+        auto body=[&]{
+            wchar_t text[256]{};GetWindowTextW(window.focusEdit,text,256);return std::wstring(text);
+        };
+        verifyFocus();require(body().empty(),"editor_initially_empty");
+        for(char k:std::string("NIHAO"))key(static_cast<WORD>(k));
+        pumpFor(250);
+        std::cout<<"profile_probe editor_preedit_length="<<body().size()<<" candidate="<<candidateVisible()<<"\n";
+        require(!body().empty()&&body()!=L"你好"&&candidateVisible(),"editor_composition_and_candidate");
+        key('1');pumpFor(150);require(body()==L"你好"&&!candidateVisible(),"editor_selected_text");
+        SetFocus(window.focusWindow);pumpFor(100);
+        require(GetFocus()!=window.focusEdit&&body()==L"你好","editor_committed_after_blur");
+        std::cout<<"PASS independent RichEdit TSF composition, candidate 1 and committed text after blur\n";
+        passed=true;
+    }catch(const std::exception &e){std::cerr<<"FAIL editor "<<e.what()<<"\n";}
+    if(restore){
+        HRESULT hr=profiles->ActivateProfile(previous.dwProfileType,previous.langid,previous.clsid,previous.guidProfile,previous.hkl,TF_IPPMF_FORPROCESS);
+        result("editor_restore",hr);TF_INPUTPROCESSORPROFILE now{};
+        clean=hr==S_OK&&profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&now)==S_OK&&now.dwProfileType==previous.dwProfileType
+            &&now.langid==previous.langid&&now.clsid==previous.clsid&&now.guidProfile==previous.guidProfile&&now.hkl==previous.hkl;
+    }
+    clean=window.closeFocusWindow()&&clean;
+    if(active)clean=threads->Deactivate()==S_OK&&clean;
+    if(layout&&GetKeyboardLayout(0)!=layout)clean=ActivateKeyboardLayout(layout,0)&&GetKeyboardLayout(0)==layout&&clean;
+    profiles.Reset();threads.Reset();if(lib)FreeLibrary(lib);OleUninitialize();
+    std::cout<<"profile_probe editor_cleanup="<<(clean?"PASS":"FAIL")<<"\n";return passed&&clean?0:1;
+}
+static bool queryFreshProcess(bool control=false,bool editor=false){
     wchar_t executable[MAX_PATH]{};DWORD length=GetModuleFileNameW(nullptr,executable,MAX_PATH);require(length>0&&length<MAX_PATH,"child_executable_path");
-    std::wstring command=L"\""+std::wstring(executable)+(control?L"\" --control":L"\" --query-runtime");
+    std::wstring command=L"\""+std::wstring(executable)+(editor?L"\" --editor":control?L"\" --control":L"\" --query-runtime");
     STARTUPINFOW start{};start.cb=sizeof(start);start.dwFlags=STARTF_USESTDHANDLES;
     start.hStdInput=GetStdHandle(STD_INPUT_HANDLE);start.hStdOutput=GetStdHandle(STD_OUTPUT_HANDLE);start.hStdError=GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION child{};std::cout.flush();std::cerr.flush();
-    BOOL created=CreateProcessW(executable,command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&start,&child);
+    BOOL created=CreateProcessW(executable,command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&start,&child);
     std::cout<<"profile_probe child_started="<<(created?1:0)<<" error="<<(created?0:GetLastError())<<"\n";if(!created)return false;
     CloseHandle(child.hThread);DWORD exitCode=1;bool finished=false,quit=false;
-    ULONGLONG deadline=GetTickCount64()+15000;
+    ULONGLONG deadline=GetTickCount64()+(editor?45000:15000);
     while(GetTickCount64()<deadline){
         ULONGLONG now=GetTickCount64();if(now>=deadline)break;
         DWORD remaining=static_cast<DWORD>(deadline-now);if(remaining>250)remaining=250;
@@ -250,8 +338,8 @@ static bool queryFreshProcess(bool control=false){
         }
         if(quit)break;
     }
-    // The child cannot mutate profiles. Terminating this bounded read-only query
-    // does not bypass the parent's mandatory registration rollback.
+    // Only the parent owns registration. A child timeout fails the gate and
+    // never bypasses the parent's mandatory rollback.
     if(!finished){TerminateProcess(child.hProcess,1);WaitForSingleObject(child.hProcess,2000);}
     CloseHandle(child.hProcess);std::cout<<"profile_probe child_finished="<<(finished?1:0)<<" exit="<<exitCode<<"\n";return finished&&exitCode==0;
 }
@@ -303,11 +391,14 @@ int main(int argc,char **argv){
     try{
         // This executable is not part of local ctest/build_windows execution.
         require(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted"&&digits(env(L"GITHUB_RUN_ID"))&&digits(env(L"GITHUB_RUN_ATTEMPT")),"dedicated_github_hosted_runner_required");
+        if(argc==2&&std::string(argv[1])=="--editor")return editorTest();
         require(argc==1||(argc==2&&(std::string(argv[1])=="--query-only"||std::string(argv[1])=="--query-runtime"||std::string(argv[1])=="--control")),"invalid_probe_arguments");
         environmentSummary();
         if(argc==2)return queryOnly(std::string(argv[1])!="--query-only",std::string(argv[1])=="--control");
         HRESULT comHr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);probe.com=SUCCEEDED(comHr);checked("com_init",comHr);
         checked("profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.profiles)));
+        ComPtr<ITfInputProcessorProfiles> parentLanguages;
+        checked("parent_languages",probe.profiles.As(&parentLanguages));comparison("parent",parentLanguages.Get());parentLanguages.Reset();
         checked("category_manager",CoCreateInstance(CLSID_TF_CategoryMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.categories)));
         bool categoryPresent=false;checked("category_before",keyboardCategory(probe.categories.Get(),categoryPresent));require(!categoryPresent,"refuse_existing_zapime_category");
         TF_INPUTPROCESSORPROFILE existing{};HRESULT existingHr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&existing);
@@ -365,7 +456,8 @@ int main(int argc,char **argv){
         probe.activationAttempted=true;checked("activate_for_process",probe.profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,TF_IPPMF_FORPROCESS));
         TF_INPUTPROCESSORPROFILE active{};checked("query_active",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&active));
         require(active.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&active.clsid==ZapClsid&&active.guidProfile==ZapProfile&&active.langid==ZapLanguage&&(active.dwFlags&TF_IPP_FLAG_ACTIVE)!=0,"active_profile_is_zapime");
-        std::cout<<"PASS process-local TSF profile registration and activation; NOT application typing\n";code=0;
+        std::cout<<"PASS process-local TSF profile registration and activation; NOT application typing\n";
+        require(queryFreshProcess(false,true),"independent_editor_typing");code=0;
     }catch(const std::exception &e){std::cerr<<"FAIL profile_probe "<<e.what()<<"\n";}
     if(!probe.cleanup())code=1;
     return code;
