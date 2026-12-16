@@ -89,6 +89,29 @@ struct OwnedFocusWindow {
 };
 // Independent-process runtime setup. It never registers profiles, loads a
 // new HKL, edits the user language list, or explicitly activates ZapIME.
+// Microsoft default input profile for zh-CN.
+static constexpr CLSID PinyinClsid={0x81d4e9c9,0x1d3b,0x41bc,{0x9e,0x6c,0x4b,0x40,0xbf,0x79,0xe3,0x5e}};
+static constexpr GUID PinyinProfile={0xfa550b04,0x5ad7,0x411f,{0xa5,0xac,0xca,0x03,0x8e,0xc5,0x15,0xd7}};
+static void comparison(const char *phase,ITfInputProcessorProfiles *languages) {
+    ComPtr<ITfInputProcessorProfileMgr> mgr;
+    if(languages->QueryInterface(IID_PPV_ARGS(&mgr))!=S_OK){result("comparison_manager",E_NOINTERFACE);return;}
+    LANGID current=0,*list=nullptr;ULONG count=0;
+    HRESULT cur=languages->GetCurrentLanguage(&current),ls=languages->GetLanguageList(&list,&count);
+    std::cout<<"profile_probe comparison="<<phase<<" shell="<<(GetShellWindow()!=nullptr)
+             <<" layout=0x"<<std::hex<<reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(0))
+             <<" current_hr="<<cur<<" current="<<current<<" list_hr="<<ls<<" ids=";
+    if(ls==S_OK&&list&&count<=256)for(ULONG i=0;i<count;i++)std::cout<<list[i]<<",";
+    std::cout<<std::dec<<"\n";CoTaskMemFree(list);
+    TF_INPUTPROCESSORPROFILE active{},pinyin{},zap{};BOOL enabled=FALSE;
+    HRESULT a=mgr->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&active);
+    HRESULT p=mgr->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,PinyinClsid,PinyinProfile,nullptr,&pinyin);
+    HRESULT z=mgr->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&zap);
+    HRESULT e=languages->IsEnabledLanguageProfile(PinyinClsid,ZapLanguage,PinyinProfile,&enabled);
+    std::cout<<"profile_probe control="<<phase<<std::hex<<" active_hr="<<a<<" type="<<active.dwProfileType
+             <<" lang="<<active.langid<<" active_id="<<guidText(active.guidProfile)
+             <<" pinyin_hr="<<p<<" flags="<<pinyin.dwFlags<<" legacy_hr="<<e<<" enabled="<<enabled
+             <<" zap_hr="<<z<<" flags="<<zap.dwFlags<<std::dec<<"\n";
+}
 struct QueryRuntime {
     OwnedFocusWindow focus;
     ComPtr<ITfThreadMgr> threads;
@@ -104,11 +127,14 @@ struct QueryRuntime {
         TfClientId client=TF_CLIENTID_NULL;hr=threads->Activate(&client);result("child_runtime_thread_activate",hr);active=SUCCEEDED(hr);if(hr!=S_OK)return hr;
         hr=CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&languages));result("child_runtime_languages",hr);if(hr!=S_OK)return hr;
         hr=languages->GetCurrentLanguage(&beforeLanguage);result("child_runtime_original_language",hr);if(hr!=S_OK)return hr;
+        comparison("focused",languages.Get());
         int count=GetKeyboardLayoutList(0,nullptr);if(count<=0||count>256)return E_FAIL;
         std::vector<HKL> layouts(static_cast<size_t>(count));if(GetKeyboardLayoutList(count,layouts.data())!=count)return E_FAIL;
         HKL chinese=nullptr;for(HKL layout:layouts)if(LOWORD(reinterpret_cast<ULONG_PTR>(layout))==ZapLanguage){chinese=layout;break;}
         if(!chinese||!ActivateKeyboardLayout(chinese,0)||LOWORD(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(0)))!=ZapLanguage)return E_FAIL;
-        languageAttempted=true;hr=languages->ChangeCurrentLanguage(ZapLanguage);result("child_runtime_change_language",hr);if(hr!=S_OK)return hr;
+        comparison("layout",languages.Get());
+        languageAttempted=true;hr=languages->ChangeCurrentLanguage(ZapLanguage);result("child_runtime_change_language",hr);
+        comparison("changed",languages.Get());if(hr!=S_OK)return hr;
         LANGID current=0;hr=languages->GetCurrentLanguage(&current);result("child_runtime_query_language",hr);
         return hr==S_OK&&current==ZapLanguage?S_OK:E_FAIL;
     }
@@ -130,7 +156,7 @@ struct QueryRuntime {
     }
     ~QueryRuntime(){finish();}
 };
-static int queryOnly(bool prepareRuntime){
+static int queryOnly(bool prepareRuntime,bool control=false){
 
     // --query-only retains the original read-only baseline. --query-runtime
     // initializes transient TSF/language state in this fresh process and restores
@@ -176,16 +202,34 @@ static int queryOnly(bool prepareRuntime){
                                 <<" clsid="<<guidText(value.clsid)<<" profile="<<guidText(value.guidProfile)<<" category="<<guidText(value.catid)<<"\n";
         if(c==S_OK)category=keyboardCategory(categories.Get(),member);
         result("child_keyboard_category",category);std::cout<<"profile_probe child_keyboard_member="<<(member?1:0)<<"\n";
-        if(runtimeReady&&profile==S_OK&&value.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&value.langid==ZapLanguage&&value.clsid==ZapClsid&&value.guidProfile==ZapProfile
+        if(control&&p==S_OK&&runtime.active&&runtime.languages){
+            TF_INPUTPROCESSORPROFILE original{},selected{};
+            HRESULT saved=profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&original);result("control_save",saved);
+            if(saved==S_OK){
+                HRESULT activate=profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,PinyinClsid,PinyinProfile,nullptr,TF_IPPMF_FORPROCESS);
+                result("control_pinyin_activate",activate);
+                comparison("pinyin",runtime.languages.Get());
+                HRESULT read=profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&selected);
+                bool matched=activate==S_OK&&read==S_OK&&selected.clsid==PinyinClsid&&selected.guidProfile==PinyinProfile
+                    &&selected.langid==ZapLanguage&&(selected.dwFlags&TF_IPP_FLAG_ACTIVE);
+                std::cout<<"profile_probe control_pinyin_selected="<<matched<<"\n";
+                HRESULT restore=profiles->ActivateProfile(original.dwProfileType,original.langid,original.clsid,original.guidProfile,original.hkl,TF_IPPMF_FORPROCESS);
+                result("control_restore",restore);
+                TF_INPUTPROCESSORPROFILE restored{};
+                if(restore==S_OK&&profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&restored)==S_OK
+                   &&restored.langid==original.langid&&restored.dwProfileType==original.dwProfileType
+                   &&restored.clsid==original.clsid&&restored.guidProfile==original.guidProfile&&restored.hkl==original.hkl)code=0;
+            }
+        }else if(!control&&runtimeReady&&profile==S_OK&&value.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&value.langid==ZapLanguage&&value.clsid==ZapClsid&&value.guidProfile==ZapProfile
            &&(value.dwFlags&TF_IPP_FLAG_ENABLED)!=0&&category==S_OK&&member)code=0;
         }
         if(!runtime.finish())code=1;
     }
     CoUninitialize();std::cout<<"profile_probe child_query_result="<<(code==0?"PASS":"FAIL")<<"\n";return code;
 }
-static bool queryFreshProcess(){
+static bool queryFreshProcess(bool control=false){
     wchar_t executable[MAX_PATH]{};DWORD length=GetModuleFileNameW(nullptr,executable,MAX_PATH);require(length>0&&length<MAX_PATH,"child_executable_path");
-    std::wstring command=L"\""+std::wstring(executable)+L"\" --query-runtime";
+    std::wstring command=L"\""+std::wstring(executable)+(control?L"\" --control":L"\" --query-runtime");
     STARTUPINFOW start{};start.cb=sizeof(start);start.dwFlags=STARTF_USESTDHANDLES;
     start.hStdInput=GetStdHandle(STD_INPUT_HANDLE);start.hStdOutput=GetStdHandle(STD_OUTPUT_HANDLE);start.hStdError=GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION child{};std::cout.flush();std::cerr.flush();
@@ -259,9 +303,9 @@ int main(int argc,char **argv){
     try{
         // This executable is not part of local ctest/build_windows execution.
         require(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted"&&digits(env(L"GITHUB_RUN_ID"))&&digits(env(L"GITHUB_RUN_ATTEMPT")),"dedicated_github_hosted_runner_required");
-        require(argc==1||(argc==2&&(std::string(argv[1])=="--query-only"||std::string(argv[1])=="--query-runtime")),"invalid_probe_arguments");
+        require(argc==1||(argc==2&&(std::string(argv[1])=="--query-only"||std::string(argv[1])=="--query-runtime"||std::string(argv[1])=="--control")),"invalid_probe_arguments");
         environmentSummary();
-        if(argc==2)return queryOnly(std::string(argv[1])=="--query-runtime");
+        if(argc==2)return queryOnly(std::string(argv[1])!="--query-only",std::string(argv[1])=="--control");
         HRESULT comHr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);probe.com=SUCCEEDED(comHr);checked("com_init",comHr);
         checked("profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.profiles)));
         checked("category_manager",CoCreateInstance(CLSID_TF_CategoryMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.categories)));
@@ -289,6 +333,9 @@ int main(int argc,char **argv){
         require(probe.chineseLayout!=nullptr&&LOWORD(reinterpret_cast<ULONG_PTR>(probe.chineseLayout))==ZapLanguage,"chinese_layout_available");
         require(ActivateKeyboardLayout(probe.chineseLayout,0)!=nullptr&&LOWORD(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(0)))==ZapLanguage,"thread_language_matches");
         std::cout<<"profile_probe chinese_runtime_layout_ready=PASS newly_loaded="<<(probe.loadedLayout?1:0)<<"\n";
+        std::cout<<"profile_probe stage=before_registration\n";
+        bool controlRestored=queryFreshProcess(true);
+        std::cout<<"profile_probe stage=after_control restored="<<controlRestored<<"\n";
         // Own cleanup before calling an installer that can partially fail.
         probe.owned=true;checked("register",install());
         // Diagnose actual system COM resolution before a later profile-query
@@ -302,6 +349,7 @@ int main(int argc,char **argv){
         checked("fresh_managers_after_register",probe.reopenManagers());
         TF_INPUTPROCESSORPROFILE registered{};HRESULT registeredHr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&registered);result("query_registered",registeredHr);
         require(childVisible,"fresh_process_profile_and_category_visible");require(registeredHr==S_OK,"query_registered");
+        require(controlRestored,"control_restored");
         std::cout<<"profile_probe queried type="<<registered.dwProfileType<<" lang=0x"<<std::hex<<registered.langid<<" flags=0x"<<registered.dwFlags<<std::dec<<" clsid="<<guidText(registered.clsid)<<" profile="<<guidText(registered.guidProfile)<<" category="<<guidText(registered.catid)<<"\n";
         require(registered.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&registered.langid==ZapLanguage&&registered.clsid==ZapClsid&&registered.guidProfile==ZapProfile,"registered_identity");
         // This runner returns GUID_NULL in GetProfile.catid. Verify actual
