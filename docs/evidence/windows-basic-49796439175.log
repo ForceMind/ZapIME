@@ -1,0 +1,6 @@
+2026-12-16T12:27:29.6834103Z Microsoft Windows Server 2025
+2026-12-16T12:27:58.0279551Z 90d28e3c1dffb96336d2c100cdbf921310b2386c
+2026-12-16T12:31:25.7207404Z PASS: TSF COM lifecycle and native engine bridge (not registered-system typing)
+2026-12-16T12:31:25.7539028Z Built Windows x64 TSF development DLL; not registered, signed or system-input accepted.
+2026-12-16T12:31:31.4908724Z capability=Language.Basic~~~zh-CN~0.0.1.0 before=NotPresent
+2026-12-16T12:43:35.9871320Z ##[error]The action 'Prepare zh-CN Basic on the disposable Windows runner' has timed out after 12 minutes.

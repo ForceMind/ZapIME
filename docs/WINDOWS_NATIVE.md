@@ -1,5 +1,11 @@
 # Windows TSF 开发宿主
 
+## 2026-12-16 · 临时中文组件安装超时
+
+[一次性 Windows Server 2025 作业](https://github.com/ForceMind/ZapIME/actions/runs/49796439175/job/153417032409) 实际检出 `90d28e3c1dffb96336d2c100cdbf921310b2386c`。x64 DLL、COM 生命周期及原生引擎桥通过。系统初始报告 `Language.Basic~~~zh-CN~0.0.1.0` 为 `NotPresent`。调用 Add-WindowsCapability 后，步骤达到 12 分钟上限。没有取得 RestartNeeded、安装后状态或具体安装错误码。[原始日志选段](evidence/windows-basic-49796439175.log)
+
+作业失败，注册和激活步骤跳过。本轮没有新的 0804、GetProfile、语言恢复或编辑器上屏证据，不能由此认定此前 E_FAIL 的原因。临时安装入口已移除。接续优先在已装简体中文 Basic 的隔离交互桌面核对独立进程语言列表，再验收注册、切换、组字、选词和清理。现有 CI 探针不得直接在个人设备运行。
+
 ## 2026-11-29 · 简体中文会话只读对照
 
 本机用 MSVC 编译并启动独立只读进程。`CoCreateInstance(CLSID_TF_InputProcessorProfiles)` 返回 `S_OK`，`GetCurrentLanguage` 返回 `S_OK` 和 `0804`，`GetLanguageList` 返回 `S_OK`，唯一语言为 `0804`。用户语言设置列出 `zh-Hans-CN`。此轮没有注册 ZapIME、切换输入源或安装组件。`Get-WindowsCapability` 需要提权，尚未确认本机 Basic 组件状态。
