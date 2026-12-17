@@ -363,9 +363,6 @@ static int editorTest(bool personal){
         };
         verifyFocus();require(body().empty(),"editor_initially_empty");
         std::cout<<"profile_probe editor_active="<<guidText(ZapProfile)<<"\n";
-        if(personal){
-            exercise::run(window.focusEdit,key,pumpFor,body,popup,[&]{return seedClipboard(window.focusEdit);});
-        }else{
         auto probeStage=[](const wchar_t *keyName){
             uintptr_t value=0;
             for(HWND sink=nullptr;(sink=FindWindowExW(HWND_MESSAGE,sink,L"STATIC",nullptr))!=nullptr;){
@@ -375,6 +372,16 @@ static int editorTest(bool personal){
             }
             return value;
         };
+        if(personal){
+            // Active profile identity alone does not establish a connected TIP.
+            const auto deadline=GetTickCount64()+1500;
+            while(!probeStage(L"ZapIME.Stage")&&GetTickCount64()<deadline)pumpFor(20);
+            verifyFocus();
+            std::cout<<"library_probe loaded="<<(GetModuleHandleW(L"ZapIMETsf.dll")!=nullptr)
+                     <<" stage="<<probeStage(L"ZapIME.Stage")<<"\n";
+            require(probeStage(L"ZapIME.Stage")!=0,"personal_sink_not_connected");
+            exercise::run(window.focusEdit,key,pumpFor,body,popup,[&]{return seedClipboard(window.focusEdit);});
+        }else{
         for(char k:std::string("NIHAO")){
             auto begin=GetTickCount64();
             key(static_cast<WORD>(k));

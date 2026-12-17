@@ -177,7 +177,10 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     db({{"op","add"},{"kind","word"},{"text","闪电验收"},{"code","csy"}});
     db({{"op","add"},{"kind","clip"},{"text","其他文本"}});
     db({{"op","add"},{"kind","clip"},{"text","你好，会议室见。"}});
-    type("CSY");wait([&]{return first(L"闪电验收");},"manual_first");
+    type("CSY");
+    std::cout<<"library_probe manual preedit="<<(body()==prefix+L"csy")<<" visible="<<(candidate()!=nullptr)
+             <<" stored="<<words("csy").size()<<"\n";
+    wait([&]{return first(L"闪电验收");},"manual_first");
     key(VK_SPACE);prefix+=L"闪电验收";expect(body()==prefix,"manual_commit");
     type("NIHAO");key('1');prefix+=L"你好";expect(body()==prefix,"learn_commit");
     wait([&]{auto r=words("nihao");return !r.empty()&&r[0].at("learned")==true;},"confirmed_learning");
@@ -269,6 +272,7 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     struct Close {HWND m;~Close(){if(manager()==m)PostMessageW(m,WM_CLOSE,0,0);}} close{m};
     auto rows=[&](int n){return prop(m,L"ZapIME.LibraryRows")==static_cast<uintptr_t>(n+1);};
     auto button=[&](HWND panel,int id){
+        std::cout<<"library_probe control="<<id<<"\n";
         auto item=GetDlgItem(panel,id);
         wait([&]{return IsWindowVisible(item)&&IsWindowEnabled(item);},"button_ready");
         send(item,BM_CLICK);pump(100);

@@ -619,6 +619,7 @@ public:
             startShiftObserver();
             if(shiftOwner!=this||!ensureSession()){Deactivate();return E_FAIL;}
             syncRouting(true);
+            traceStage(14); // Active sink, live engine and initial input preferences.
             return S_OK;
         }catch(...){Deactivate();return E_FAIL;}
     }
