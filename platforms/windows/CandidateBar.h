@@ -343,6 +343,18 @@ private:
 public:
     CandidateBar(void *obj,Pick fn):owner(obj),pick(fn){}
     ~CandidateBar(){close();}
+    bool prepare(HINSTANCE instanceHandle){
+        DpiScope scope;
+        if(!ensure(instanceHandle))return false;
+        dpi=GetDpiForWindow(hwnd);
+        word.set(s(18));number.set(s(14));
+        auto dc=GetDC(hwnd);if(!dc)return false;
+        auto prior=SelectObject(dc,word.value);
+        SIZE size{};
+        bool ready=GetTextExtentPoint32W(dc,L"中",1,&size)!=FALSE;
+        SelectObject(dc,prior);ReleaseDC(hwnd,dc);
+        return ready;
+    }
     // Keep the last frame visible during a synchronous TSF edit, never clickable.
     // Early returns and exceptions must retire it just like an empty result.
     struct Update {

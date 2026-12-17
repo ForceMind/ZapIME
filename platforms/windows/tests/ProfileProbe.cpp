@@ -345,8 +345,15 @@ static int editorTest(){
         for(char k:std::string("NIHAO")){
             auto begin=GetTickCount64();
             key(static_cast<WORD>(k));
+            DWORD worker=0;GetWindowThreadProcessId(popup(),&worker);
+            uintptr_t fault=0;
+            for(HWND sink=nullptr;(sink=FindWindowExW(HWND_MESSAGE,sink,L"STATIC",nullptr))!=nullptr;){
+                DWORD pid=0;
+                if(GetWindowThreadProcessId(sink,&pid)==GetCurrentThreadId()&&pid==GetCurrentProcessId())
+                    fault=std::max(fault,reinterpret_cast<uintptr_t>(GetPropW(sink,L"ZapIME.ServiceFailure")));
+            }
             std::cout<<"profile_probe composition_step length="<<body().size()<<" visible="<<(popup()!=nullptr)
-                     <<" elapsed="<<(GetTickCount64()-begin)<<"\n";
+                     <<" elapsed="<<(GetTickCount64()-begin)<<" worker="<<worker<<" fault="<<fault<<"\n";
         }
         pumpFor(250);
         std::cout<<"profile_probe editor_preedit_length="<<body().size()<<" candidate="<<candidateVisible()<<"\n";

@@ -16,6 +16,7 @@ constexpr size_t capacity=256*1024;
 struct Channel {
     uint32_t version,sequence,length;
     LONG ready;
+    volatile LONG phase;
     uint64_t target;
     DWORD owner;
     char payload[capacity];

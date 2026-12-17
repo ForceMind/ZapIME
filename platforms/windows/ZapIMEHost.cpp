@@ -6,6 +6,8 @@
 #include <shlobj.h>
 #include <filesystem>
 #include <memory>
+#include <imm.h>
+#pragma comment(lib,"imm32.lib")
 using namespace zapipc;
 namespace fs=std::filesystem;
 
@@ -53,7 +55,7 @@ public:
         engine=zapime_open(reinterpret_cast<const uint8_t*>(text.data()),text.size());
         if(!engine)return false;
         view=run({{"op","view"}});
-        return view.contains("generation")&&!view.contains("error");
+        return view.contains("generation")&&!view.contains("error")&&bar.prepare(GetModuleHandleW(nullptr));
     }
     Json dispatch(const Json &in){
         auto action=in.at("action").get<std::string>();
@@ -111,6 +113,8 @@ public:
 int wmain(int argc,wchar_t **argv){
     if(argc!=5)return 2;
     try{
+        // The worker owns only a non-activating popup, never an IME client.
+        ImmDisableIME(static_cast<DWORD>(-1));
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         Handle mapping(reinterpret_cast<HANDLE>(std::stoull(argv[1])));
         Handle request(reinterpret_cast<HANDLE>(std::stoull(argv[2])));
@@ -134,6 +138,7 @@ int wmain(int argc,wchar_t **argv){
             if(state==WAIT_OBJECT_0+1){
                 if(frame.sequence!=++serial)return 4;
                 auto input=frame.read();
+                frame.phase=2;
                 // Never wait in the editor for a popup to paint. Its first
                 // CreateWindow can itself require the editor to pump messages.
                 // Take a private copy before releasing the single request slot.
@@ -145,12 +150,15 @@ int wmain(int argc,wchar_t **argv){
                     frame.write(host.dispatch(input));
                     if(!SetEvent(reply.h))return 4;
                 }
+                frame.phase=3;
             }else if(state!=WAIT_OBJECT_0+2)return 4;
             MSG msg;
+            frame.phase=4;
             for(unsigned i=0;i<32&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE);++i){
                 if(msg.message==WM_QUIT)return 0;
                 TranslateMessage(&msg);DispatchMessageW(&msg);
             }
+            frame.phase=1;
         }
     }catch(...){return 5;}
 }

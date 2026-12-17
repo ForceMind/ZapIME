@@ -58,6 +58,7 @@ class Session {
     Mapping map;
     uint32_t serial=0;
     bool busy=false;
+    HWND sink=nullptr;
 public:
     ~Session(){
         if(stop)SetEvent(stop.h);
@@ -67,6 +68,7 @@ public:
     bool alive() const{return process&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT;}
     bool start(const fs::path &root,const std::string &hash,HWND target){
         if(!target||!digestName(hash))return false;
+        sink=target;
         auto path=root/("ZapIMEHost-"+hash+".exe");
         Handle image(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                                 FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
@@ -114,8 +116,13 @@ public:
         struct Guard{bool &v;~Guard(){v=false;}} guard{busy};
         map.p->write(input);map.p->sequence=++serial;
         HANDLE wait[]={process.h,reply.h};
-        if(!SetEvent(send.h)||WaitForMultipleObjects(2,wait,FALSE,180)!=WAIT_OBJECT_0+1||
-           map.p->sequence!=serial||map.p->ready!=1)throw std::runtime_error("service timeout");
+        auto status=SetEvent(send.h)?WaitForMultipleObjects(2,wait,FALSE,180):WAIT_FAILED;
+        if(status!=WAIT_OBJECT_0+1||map.p->sequence!=serial||map.p->ready!=1){
+            DWORD exitCode=0;GetExitCodeProcess(process.h,&exitCode);
+            auto reason=status==WAIT_TIMEOUT?100+map.p->phase:200+exitCode;
+            SetPropW(sink,L"ZapIME.ServiceFailure",reinterpret_cast<HANDLE>(static_cast<uintptr_t>(reason)));
+            throw std::runtime_error("service unavailable");
+        }
         return map.p->read();
     }
 };
