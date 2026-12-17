@@ -568,6 +568,24 @@ static int editorTest(){
         require(candidateVisible(),"drag_cancel");
         click(111);require(body()==keyboard&&!popup(),"mouse_second_same_commit");
         compose();key('6');require(body()==keyboard+L"nihao6"&&!popup(),"unlisted_digit_preserves_raw");
+        auto sentence=[&]{
+            typeCode("NIJINTHENKAIX");
+            auto label=popupText();
+            require(label.find(L"1 你今天很开心  ")==0,"mixed_sentence_first");
+            return label;
+        };
+        prior=body();sentence();key(VK_SPACE);
+        require(body()==prior+L"你今天很开心"&&!popup(),"mixed_sentence_selected");
+        for(auto finish:{VK_SPACE,VK_ESCAPE}){
+            prior=body();auto label=sentence();
+            auto split=label.find(L" 你今天  ");
+            require(split!=std::wstring::npos&&split>0&&label[split-1]>=L'2'&&label[split-1]<=L'5',"partial_choice");
+            key(static_cast<WORD>(label[split-1]));
+            require(body()==prior+L"你今天henkaix"&&popupText().find(L"1 很开心  ")==0,"partial_shows_remainder");
+            key(static_cast<WORD>(finish));
+            require(body()==prior+(finish==VK_SPACE?L"你今天很开心":L"你今天")&&!popup(),"partial_commit_or_cancel");
+        }
+        std::cout<<"PASS W2 W3 sentence selection and continuation or cancellation in RichEdit\n";
         // Upgrade while this application, RichEdit HWND and TSF image stay alive.
         auto editWindow=window.focusEdit;
         HMODULE bridge=nullptr;

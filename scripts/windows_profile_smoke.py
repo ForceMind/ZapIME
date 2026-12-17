@@ -46,6 +46,10 @@ def main():
             or "PASS held Shift UI and unchanged Chinese mode" not in lines
             or "PASS left and right bare Shift switch English and Chinese" not in lines
             or "PASS mixed preedit, Shift+Space and shifted punctuation" not in lines
+            or "PASS W1 Chinese and English marks, decimal, operators and punctuation toggle" not in lines
+            or "PASS W1 symbol paging, keypad and keyboard candidate navigation" not in lines
+            or "PASS W2 move, delete, edit and preserve the trailing syllable" not in lines
+            or "PASS W2 W3 sentence selection and continuation or cancellation in RichEdit" not in lines
             or "PASS Escape, Enter raw, Backspace and Caps Lock passthrough" not in lines
             or "PASS Shift+Left, Ctrl+A and no selection overwrite" not in lines
             or "PASS candidate DPI 144, edge placement, narrow pages and palettes" not in lines

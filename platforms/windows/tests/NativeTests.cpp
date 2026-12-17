@@ -3,6 +3,7 @@
 #include <msctf.h>
 #include <ctffunc.h>
 #include <filesystem>
+#include <algorithm>
 #include <initializer_list>
 #include <iostream>
 #include <stdexcept>
@@ -71,6 +72,40 @@ int main(){
         require(view["candidates"][0]=="你好","native Windows pinyin candidate");
         auto selected=request(handle,{{"op","select"},{"index",0},{"generation",view["generation"]}});
         require(selected["commit"]=="你好"&&selected["preedit"]=="","native Windows UTF-8 commit");
+        // Frozen, synthetic inputs. Report missing and low-ranked rows separately.
+        auto rank=[&](const std::string &code,const std::string &expected){
+            request(handle,{{"op","reset"}});
+            for(char c:code)view=request(handle,{{"op","key"},{"text",std::string(1,c)}});
+            const auto &words=view.at("candidates");
+            auto found=std::find(words.begin(),words.end(),expected);
+            auto position=found==words.end()?0:static_cast<int>(found-words.begin()+1);
+            std::cout<<"W3_rank "<<code<<" position="<<position<<" candidates="<<words.size()<<std::endl;
+            return position;
+        };
+        for(const auto &spell:{"nijinthenkaix","nijinthenkaixin","nijintianhenkaix","nijintianhenkaixin"}){
+            require(rank(spell,"你今天很开心")==1,"full phrase ranked first");
+            const auto serial=view.at("generation");
+            auto stale=request(handle,{{"op","select"},{"index",0},{"generation",serial.get<uint64_t>()-1}});
+            require(stale.value("error","")=="stale_generation","stale sentence rejected");
+            auto answer=request(handle,{{"op","select"},{"index",0},{"generation",serial}});
+            require(answer.at("commit")=="你今天很开心"&&answer.at("preedit")=="","sentence commit");
+        }
+        auto prefixRank=rank("nijinthenkaix","你今天");
+        require(prefixRank>1&&prefixRank<=5,"retain prefix for partial selection");
+        auto rest=request(handle,{{"op","select"},{"index",prefixRank-1},{"generation",view.at("generation")}});
+        require(rest.at("commit")=="你今天"&&rest.at("preedit")=="henkaix"&&
+                rest.at("candidates").at(0)=="很开心","remaining pinyin and candidate");
+        require(rank("nihao","你好")==1&&view.at("candidates").at(1)=="你好吗","known full spelling order");
+        for(const auto &test:std::initializer_list<std::pair<const char*,const char*>>{
+                {"nh","你好"},{"nihso","你好"},{"beijign","北京"},{"zhongguoo","中国"},
+                {"zhongguorenm","中国人民"},{"wjtxy","我今天想要"},{"mingtianqubj","明天去北京"}}){
+            auto position=rank(test.first,test.second);
+            if(std::string(test.first)=="nihso"||std::string(test.first)=="beijign"||std::string(test.first)=="zhongguoo")
+                require(position>0&&position<=5,"corrected candidate on first page");
+        }
+        rank("nihso","你好");
+        require(request(handle,{{"op","command"},{"name","CommitRaw"}}).at("commit")=="nihso","raw spelling preserved");
+        std::cout<<"PASS W3 private mixed pinyin, full phrase, prefix continuation and corrections\n";
         require(request(handle,{{"op","personal_export"}})["error"]=="private_session","private boundary");
         require(zapime_close(handle),"native session release");
         std::filesystem::remove_all(root);

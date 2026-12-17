@@ -145,10 +145,12 @@ int wmain(int argc,wchar_t **argv){
                 // CreateWindow can itself require the editor to pump messages.
                 // Take a private copy before releasing the single request slot.
                 if(input.at("action")=="show"){
+                    frame.phase=5;
                     frame.write(true);
                     if(!SetEvent(reply.h))return 4;
                     host.dispatch(input);
                 }else{
+                    if(input.at("action")=="engine")frame.phase=6;
                     frame.write(host.dispatch(input));
                     if(!SetEvent(reply.h))return 4;
                 }

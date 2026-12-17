@@ -359,7 +359,14 @@ public:
         SIZE size{};
         bool ready=GetTextExtentPoint32W(dc,L"中",1,&size)!=FALSE;
         SelectObject(dc,prior);ReleaseDC(hwnd,dc);
-        return ready;
+        if(!ready)return false;
+        // Exercise font fallback, the layered bitmap and
+        // the compositor before accepting keys. The popup stays hidden.
+        panel={0,0,s(92),s(46)};
+        hint=L"中";
+        ready=present();
+        hint.clear();
+        return ready&&!IsWindowVisible(hwnd);
     }
     // Keep the last frame visible during a synchronous TSF edit, never clickable.
     // Early returns and exceptions must retire it just like an empty result.

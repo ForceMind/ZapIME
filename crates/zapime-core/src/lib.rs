@@ -10,6 +10,8 @@ use zapime_data::{Content, Record, Store};
 mod android;
 pub mod ffi;
 mod personal;
+#[cfg(target_os = "windows")]
+mod windows_candidates;
 
 pub struct InputSession {
     engine: Session,
@@ -18,6 +20,8 @@ pub struct InputSession {
     nine_key: bool,
     store: Option<Store>,
     personal: Vec<Record>,
+    #[cfg(target_os = "windows")]
+    windows_candidates: Option<windows_candidates::WindowsCandidates>,
 }
 
 impl InputSession {
@@ -35,6 +39,10 @@ impl InputSession {
         options.helpcode = false;
         options.learning = !private;
         options.personal_context = !private;
+        #[cfg(target_os = "windows")]
+        let windows_candidates = private
+            .then(|| windows_candidates::WindowsCandidates::new(options.clone()))
+            .transpose()?;
         let mut engine = Session::new(options).map_err(|_| "session_open_failed")?;
         engine.set_cloud_candidates_enabled(false);
         let store = if private {
@@ -59,6 +67,8 @@ impl InputSession {
         Ok(Self {
             store,
             personal,
+            #[cfg(target_os = "windows")]
+            windows_candidates,
             engine,
             generation: 0,
             private,
@@ -274,6 +284,12 @@ impl InputSession {
             "view" => return self.view(KeyResult::handled()),
             _ => return json!({"error":"unknown_operation"}),
         };
+        #[cfg(target_os = "windows")]
+        if let Some(candidates) = &mut self.windows_candidates {
+            if !self.nine_key {
+                candidates.update(&self.engine.snapshot());
+            }
+        }
         self.generation += 1;
         self.view(result)
     }
@@ -335,6 +351,17 @@ impl InputSession {
             rows.retain(|row| row.0 != text);
             let index = usize::from(position - 1).min(rows.len());
             rows.insert(index, existing);
+        }
+        #[cfg(target_os = "windows")]
+        if !self.nine_key {
+            if let Some((text, position)) = self
+                .windows_candidates
+                .as_ref()
+                .and_then(|candidates| candidates.suggestion.as_ref())
+            {
+                rows.retain(|row| &row.0 != text);
+                rows.insert((*position).min(rows.len()), (text.clone(), None));
+            }
         }
         rows.truncate(40);
         rows
