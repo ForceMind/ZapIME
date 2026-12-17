@@ -53,6 +53,12 @@ inline bool matches(HANDLE file,const std::string &expected){
     for(size_t i=0;i<32&&ok;++i)ok=expected[2*i]==hex[out[i]>>4]&&expected[2*i+1]==hex[out[i]&15];
     return ok;
 }
+// The isolated editor owns this opt-in property. No persistent diagnostics.
+inline void activationStage(uintptr_t stage){
+    auto editor=GetFocus();
+    if(editor&&GetPropW(editor,L"ZapIME.ActivationProbe"))
+        SetPropW(editor,L"ZapIME.ActivationProbe",reinterpret_cast<HANDLE>(stage));
+}
 class Session {
     Handle memory,send,reply,stop,process,job;
     Mapping map;
@@ -113,7 +119,12 @@ public:
         CloseHandle(pi.hThread);process.reset(pi.hProcess);
         verifiedImage=path;verifiedHash=hash;
         HANDLE wait[]={process.h,reply.h};
-        return WaitForMultipleObjects(2,wait,FALSE,1800)==WAIT_OBJECT_0+1&&
+        DWORD state=WaitForMultipleObjects(2,wait,FALSE,1800);
+        if(state==WAIT_OBJECT_0){
+            DWORD exitCode=0;GetExitCodeProcess(process.h,&exitCode);
+            activationStage(100+(exitCode&255));
+        }else activationStage(state==WAIT_TIMEOUT?20:21);
+        return state==WAIT_OBJECT_0+1&&
                map.p->ready==1&&map.p->version==protocol&&map.p->read().at("image")==path.filename().u8string();
     }
     // Launch outside the short-lived popup job. Pass the optional term in

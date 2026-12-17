@@ -343,6 +343,7 @@ static int editorTest(bool personal){
         checked("editor_save",profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&previous));restore=true;
         require(!activeZap(previous),"editor_distinct_starting_profile");
         std::cout<<"profile_probe editor_start="<<guidText(previous.guidProfile)<<"\n";
+        require(SetPropW(window.focusEdit,L"ZapIME.ActivationProbe",reinterpret_cast<HANDLE>(1))!=FALSE,"probe_marker");
         checked("editor_switch",profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,TF_IPPMF_FORPROCESS));
         pumpFor(300);
         auto verifyFocus=[&]{
@@ -372,14 +373,10 @@ static int editorTest(bool personal){
             }
             return value;
         };
+        std::cout<<"profile_probe loaded="<<(GetModuleHandleW(L"ZapIMETsf.dll")!=nullptr)
+                 <<" stage="<<probeStage(L"ZapIME.Stage")
+                 <<" launch="<<exercise::prop(window.focusEdit,L"ZapIME.ActivationProbe")<<"\n";
         if(personal){
-            // Active profile identity alone does not establish a connected TIP.
-            const auto deadline=GetTickCount64()+1500;
-            while(!probeStage(L"ZapIME.Stage")&&GetTickCount64()<deadline)pumpFor(20);
-            verifyFocus();
-            std::cout<<"library_probe loaded="<<(GetModuleHandleW(L"ZapIMETsf.dll")!=nullptr)
-                     <<" stage="<<probeStage(L"ZapIME.Stage")<<"\n";
-            require(probeStage(L"ZapIME.Stage")!=0,"personal_sink_not_connected");
             exercise::run(window.focusEdit,key,pumpFor,body,popup,[&]{return seedClipboard(window.focusEdit);});
         }else{
         for(char k:std::string("NIHAO")){
@@ -905,8 +902,9 @@ int main(int argc,char **argv){
             require(childVisible,"fresh_process_profile_and_category_visible");
             require(controlRestored,"control_selected_and_restored");
             require(queryFreshProcess(L"--verify"),"fresh_process_activation");
-            const bool typingPassed=queryFreshProcess(L"--editor");
+            // Exercise the packaged pointer before the upgrade fixture mutates it.
             const bool libraryPassed=queryFreshProcess(L"--personal-editor");
+            const bool typingPassed=queryFreshProcess(L"--editor");
             require(typingPassed,"independent_editor_typing");
             require(libraryPassed,"independent_personal_library");
         }else{

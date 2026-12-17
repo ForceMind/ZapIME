@@ -178,8 +178,16 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     db({{"op","add"},{"kind","clip"},{"text","其他文本"}});
     db({{"op","add"},{"kind","clip"},{"text","你好，会议室见。"}});
     type("CSY");
+    // TSF may defer activation until it receives actual input.
+    bool connected=false;
+    for(HWND sink=nullptr;(sink=FindWindowExW(HWND_MESSAGE,sink,L"STATIC",nullptr));){
+        DWORD pid=0;
+        if(GetWindowThreadProcessId(sink,&pid)==GetCurrentThreadId()&&pid==GetCurrentProcessId()&&
+           prop(sink,L"ZapIME.Stage"))connected=true;
+    }
     std::cout<<"library_probe manual preedit="<<(body()==prefix+L"csy")<<" visible="<<(candidate()!=nullptr)
-             <<" stored="<<words("csy").size()<<"\n";
+             <<" stored="<<words("csy").size()<<" launch="<<prop(edit,L"ZapIME.ActivationProbe")<<"\n";
+    expect(connected,"personal_sink_not_connected");
     wait([&]{return first(L"闪电验收");},"manual_first");
     key(VK_SPACE);prefix+=L"闪电验收";expect(body()==prefix,"manual_commit");
     type("NIHAO");key('1');prefix+=L"你好";expect(body()==prefix,"learn_commit");

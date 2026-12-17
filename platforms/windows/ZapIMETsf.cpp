@@ -610,15 +610,18 @@ public:
         secureMode=(flags&TF_TMAE_SECUREMODE)!=0;
         if(!m)return E_INVALIDARG;if(manager)return E_UNEXPECTED;
         try {
+            zapipc::activationStage(2);
             manager=m;client=id;
             HRESULT hr=m->QueryInterface(IID_PPV_ARGS(&keys));
             if(SUCCEEDED(hr))hr=keys->AdviseKeyEventSink(client,this,TRUE);
             if(SUCCEEDED(hr))hr=m->QueryInterface(IID_PPV_ARGS(&source));
             if(SUCCEEDED(hr))hr=source->AdviseSink(IID_ITfThreadMgrEventSink,static_cast<ITfThreadMgrEventSink *>(this),&sourceCookie);
             if(FAILED(hr)){Deactivate();return hr;}
+            zapipc::activationStage(3);
             startShiftObserver();
             if(shiftOwner!=this||!ensureSession()){Deactivate();return E_FAIL;}
             syncRouting(true);
+            zapipc::activationStage(14);
             traceStage(14); // Active sink, live engine and initial input preferences.
             return S_OK;
         }catch(...){Deactivate();return E_FAIL;}
