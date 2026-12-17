@@ -51,6 +51,11 @@ def main():
             or "PASS W2 move, delete, edit and preserve the trailing syllable" not in lines
             or "PASS W2 RichEdit click inside preedit and correct middle syllable" not in lines
             or "PASS W2 W3 sentence selection and continuation or cancellation in RichEdit" not in lines
+            or "PASS W4 exact personal candidate, confirmed learning and private exclusion" not in lines
+            or "PASS W4 candidate right click, Escape, pin and undo" not in lines
+            or "PASS W5 independent Chinese search, single paste, stale record and caret change" not in lines
+            or "PASS W5 explicit clipboard save in hosted fixture" not in lines
+            or "PASS W4 W5 manager add word, pin, favorite and clear temporary only" not in lines
             or "PASS Escape, Enter raw, Backspace and Caps Lock passthrough" not in lines
             or "PASS Shift+Left, Ctrl+A and no selection overwrite" not in lines
             or "PASS candidate DPI 144, edge placement, narrow pages and palettes" not in lines

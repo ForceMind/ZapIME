@@ -101,6 +101,24 @@ pub unsafe extern "C" fn zapime_request(handle: u64, data: *const u8, len: usize
     })
 }
 
+/// Windows 本机资料库的 UTF-8 JSON 边界，由专用资料线程调用。
+/// # Safety
+/// data 在本次调用期间须指向 len 字节的可读内存。
+#[cfg(target_os = "windows")]
+#[no_mangle]
+pub unsafe extern "C" fn zapime_library(data: *const u8, len: usize) -> ZapBuffer {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if len > 64 * 1024 {
+            return json!({"error":"invalid"});
+        }
+        match unsafe { decode(data, len) } {
+            Ok(request) => crate::windows_library::request(&request),
+            Err(()) => json!({"error":"invalid"}),
+        }
+    }));
+    output(result.unwrap_or_else(|_| json!({"error":"storage"})))
+}
+
 #[no_mangle]
 pub extern "C" fn zapime_close(handle: u64) -> bool {
     catch_unwind(AssertUnwindSafe(|| {

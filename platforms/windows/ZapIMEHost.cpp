@@ -2,6 +2,8 @@
 #define NOMINMAX
 #include "Channel.h"
 #include "CandidateBar.h"
+#include "PersonalRows.h"
+#include "QuickClipboard.h"
 #include "../common/zapime.h"
 #include <shlobj.h>
 #include <filesystem>
@@ -23,16 +25,25 @@ struct Popup {
     HWND target;
     zapui::CandidateBar bar;
     std::unique_ptr<zapui::CandidateBar::Update> update;
-    Json selection=nullptr;
+    std::deque<Json> pending;
     HWND editor=nullptr;
     uint64_t epoch=0,generation=0;
-    explicit Popup(HWND sink):target(sink),bar(this,click){}
+    std::string undo;
+    zapui::QuickClipboard quick;
+    explicit Popup(HWND sink):target(sink),bar(this,click),quick([this](Json event){notify(std::move(event));}){}
+    void retire(){
+        epoch=0;editor=nullptr;undo.clear();pending.clear();bar.dismissMenu();
+    }
+    void notify(Json event){
+        if(!epoch||!editor||update||pending.size()>=16)return;
+        event["editor"]=reinterpret_cast<uintptr_t>(editor);
+        event["epoch"]=epoch;event["generation"]=generation;
+        pending.push_back(std::move(event));
+        if(!PostMessageW(target,picked,0,0))pending.pop_back();
+    }
     static void click(void *data,size_t index,uint64_t version,const std::wstring &){
         auto &s=*static_cast<Popup*>(data);
-        if(s.update||!s.selection.is_null()||s.generation!=version)return;
-        s.selection={{"index",index},{"generation",version},{"epoch",s.epoch},
-                     {"editor",reinterpret_cast<uintptr_t>(s.editor)}};
-        if(!PostMessageW(s.target,picked,0,0))s.selection=nullptr;
+        if(s.generation==version)s.notify({{"kind","select"},{"index",index}});
     }
     void finish(){
         if(update)update->finished=true;
@@ -103,12 +114,77 @@ class Host {
     HWND target;
     DWORD owner;
     PopupQueue ui;
-    Json view;
+    zaplib::LibraryWorker library; // joins before the UI thread
+    zaplib::PersonalRows rows;
+    Json view,config,proposed=nullptr;
+    uint64_t editorEpoch=0;
     Json run(const Json &op){
         auto text=op.dump();
         auto buffer=zapime_request(engine,reinterpret_cast<const uint8_t*>(text.data()),text.size());
         struct Guard{ZapBuffer buffer;~Guard(){zapime_buffer_free(buffer);}} guard{buffer};
         return Json::parse(buffer.data,buffer.data+buffer.len);
+    }
+    Json process(Json op,bool personal){
+        proposed=nullptr;
+        Json chosen=nullptr;
+        std::string previousCode;
+        if(op.at("op")=="select"){
+            const size_t index=op.at("index").get<size_t>();
+            if(view.at("generation")!=op.at("generation")||index>=rows.entries.size())
+                return {{"error","stale_generation"}};
+            auto &entry=rows.entries[index];
+            if(entry.source==SIZE_MAX&&!entry.record.is_null()){
+                if(!personal)return {{"error","private_session"}};
+                auto check=library.bounded({{"op","get"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}},25);
+                if(!check.contains("row")||check.at("row").at("text")!=entry.text)
+                    return {{"error","stale_record"}};
+            }
+            if(personal&&entry.complete&&rows.available){
+                previousCode=rows.code;
+                chosen=entry.text;
+            }
+            if(entry.source==SIZE_MAX){
+                if(!personal||entry.record.is_null())return {{"error","invalid_mapping"}};
+                view=run({{"op","reset"}});
+                view["commit"]=entry.text;
+            }else{
+                op["index"]=entry.source;
+                view=run(op);
+            }
+        }else view=run(op);
+        if(view.contains("error"))return view;
+        if(chosen.is_string()&&view.at("commit")==chosen&&view.at("preedit")==""&&!previousCode.empty())
+            proposed={{"op","learn"},{"code",previousCode},{"text",chosen}};
+        rows.project(view,personal,library);
+        view.erase("complete");
+#ifdef ZAP_BASELINE
+        return view;
+#else
+        Json result=Json::object();
+        for(auto key:{"code","generation","commit","preedit","candidates","caret"})
+            if(view.contains(key))result[key]=view.at(key);
+        return result;
+#endif
+    }
+    void menuResult(uint64_t stamp,const std::wstring &label,const std::string &undo){
+        ui.post([stamp,label,undo](Popup &p){
+            if(p.epoch!=stamp||p.update)return;
+            p.undo=undo;p.bar.menuResult(label,!undo.empty());
+        });
+    }
+    void change(const Json &in){
+        const auto stamp=in.at("epoch").get<uint64_t>();
+        if(stamp!=editorEpoch||in.at("generation")!=view.at("generation"))return;
+        auto name=in.at("name").get<std::string>();
+        Json op=name=="undo"?Json{{"op","undo"},{"token",in.at("token")}}:
+            rows.change(name,in.at("index").get<size_t>());
+        if(op.is_null())return;
+        if(!library.post([this,stamp,name,op]{
+            auto answer=zaplib::request(op);
+            if(answer.contains("error"))menuResult(stamp,L"记录已变化或操作失败，请重新输入",{});
+            else menuResult(stamp,name=="pin"?L"已置顶，下次输入生效":name=="unpin"?L"已取消置顶":
+                            name=="delete"?L"已删除学习记录":L"已撤销",answer.value("token",""));
+        }))menuResult(stamp,L"操作繁忙，请稍后重试",{});
     }
 public:
     Host(HWND sink,DWORD pid):target(sink),owner(pid){}
@@ -116,11 +192,9 @@ public:
     bool open(const fs::path &dir){
         DWORD pid=0;
         if(!GetWindowThreadProcessId(target,&pid)||pid!=owner)return false;
-        PWSTR data=nullptr;
-        if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&data)))return false;
-        fs::path root=fs::path(data)/L"ZapIME";CoTaskMemFree(data);
-        Json config={{"resources",(dir/L"EngineResources").u8string()},{"data",(root/L"data").u8string()},
-                     {"cache",(root/L"cache").u8string()},{"private",true}};
+        auto root=zaplib::root();
+        config={{"resources",(dir/L"EngineResources").u8string()},{"data",(root/L"data").u8string()},
+                {"cache",(root/L"cache").u8string()},{"private",true}};
         auto text=config.dump();
         engine=zapime_open(reinterpret_cast<const uint8_t*>(text.data()),text.size());
         if(!engine)return false;
@@ -130,16 +204,35 @@ public:
     Json dispatch(const Json &in){
         auto action=in.at("action").get<std::string>();
         if(action=="take")return ui.query([](Popup &p){
-            Json result=nullptr;result.swap(p.selection);return result;
+            if(p.pending.empty())return Json(nullptr);
+            auto event=std::move(p.pending.front());p.pending.pop_front();return event;
         });
-        if(action=="hide"){ui.post([](Popup &p){p.selection=nullptr;p.finish();p.bar.hide();});return true;}
-        if(action=="dismiss"){ui.post([](Popup &p){p.bar.dismissHint();});return true;}
-        if(action=="turn"){
-            ui.post([forward=in.at("forward").get<bool>()](Popup &p){p.selection=nullptr;p.bar.turn(forward);});
-            return true;
+        if(action=="hide"){
+            editorEpoch=0;
+            ui.post([](Popup &p){p.retire();p.finish();p.bar.hide();p.quick.close();});return true;
         }
-        if(action=="navigate"){
-            ui.post([down=in.at("down").get<bool>()](Popup &p){p.selection=nullptr;p.bar.navigate(down);});
+        if(action=="dismiss"){ui.post([](Popup &p){p.bar.dismissHint();});return true;}
+        if(action=="closeMenu"){ui.post([](Popup &p){p.bar.dismissMenu();});return true;}
+        if(action=="menu"){change(in);return true;}
+        if(action=="manageNotice"){
+            menuResult(editorEpoch,L"选词或按 Esc 取消组字后进入词库",{});return true;
+        }
+        if(action=="learn"){
+            if(proposed.is_null()||in.at("generation")!=view.at("generation"))return false;
+            auto ack=std::move(proposed);proposed=nullptr;
+            return library.post([ack]{zaplib::request(ack);});
+        }
+        if(action=="quickKey"){
+            ui.post([key=in.at("key").get<UINT>(),ascii=in.at("text").get<std::string>(),stamp=in.at("epoch").get<uint64_t>()](Popup &p){
+                if(p.epoch==stamp)p.quick.key(key,ascii);
+            });return true;
+        }
+        if(action=="turn"||action=="navigate"){
+            bool turn=action=="turn";
+            ui.post([turn,forward=in.at(turn?"forward":"down").get<bool>()](Popup &p){
+                p.pending.clear();p.bar.dismissMenu();
+                if(turn)p.bar.turn(forward);else p.bar.navigate(forward);
+            });
             return true;
         }
         if(action=="highlight")return ui.query([](Popup &p){return p.bar.highlighted();});
@@ -150,39 +243,46 @@ public:
             if(name!="view"&&name!="reset"&&name!="key"&&name!="command"&&name!="select"&&name!="caret")
                 throw std::runtime_error("unsupported operation");
             if(name=="view")return view;
+            editorEpoch=0;
             ui.post([](Popup &p){
-                p.selection=nullptr;
+                p.retire();
                 if(!p.update)p.update=std::make_unique<zapui::CandidateBar::Update>(p.bar);
             });
-            view=run(op);
-            if(view.contains("error")){ui.post([](Popup &p){p.update.reset();});return view;}
-#ifdef ZAP_BASELINE
-            return view;
-#else
-            // The second service build sends only the TSF edit projection.
-            // UI-only state remains local to the engine.
-            Json result=Json::object();
-            for(auto key:{"code","generation","commit","preedit","candidates","caret"})
-                if(view.contains(key))result[key]=view.at(key);
-            return result;
-#endif
+            auto out=process(op,in.value("personal",false));
+            if(out.contains("error"))ui.post([](Popup &p){p.update.reset();});
+            return out;
         }
-        if(action!="show")throw std::runtime_error("invalid action");
+        if(action!="show"&&action!="quick"&&action!="notice")throw std::runtime_error("invalid action");
         auto window=reinterpret_cast<HWND>(in.at("editor").get<uintptr_t>());
         DWORD pid=0;
         if(!GetWindowThreadProcessId(window,&pid)||pid!=owner)throw std::runtime_error("foreign editor");
         auto &r=in.at("rect");
         RECT rect{r.at(0).get<LONG>(),r.at(1).get<LONG>(),r.at(2).get<LONG>(),r.at(3).get<LONG>()};
+        editorEpoch=in.at("epoch").get<uint64_t>();
+        if(action=="quick"||action=="notice"){
+            ui.post([window,rect,stamp=editorEpoch,notice=action=="notice",cfg=config](Popup &p){
+                p.retire();p.finish();p.bar.hide();p.quick.close();
+                p.editor=window;p.epoch=stamp;
+                if(notice)p.quick.message(window,rect,L"粘贴未确认，请检查原文");
+                else p.quick.open(window,rect,cfg);
+            });
+            return true;
+        }
         auto mode=in.at("mode").get<std::string>();
         std::vector<std::wstring> words;
         if(mode.empty()){
             if(view.at("generation")!=in.at("generation"))throw std::runtime_error("stale view");
             for(auto &word:view.at("candidates"))words.push_back(widen(word.get<std::string>()));
         }
-        ui.post([window,rect,entries=std::move(words),hint=widen(mode),
-                 epoch=in.at("epoch").get<uint64_t>(),version=in.at("generation").get<uint64_t>()](Popup &p)mutable{
-            p.editor=window;p.epoch=epoch;p.generation=version;p.selection=nullptr;
+        ui.post([window,rect,entries=std::move(words),hint=widen(mode),flags=rows.flags(),
+                 epoch=editorEpoch,version=in.at("generation").get<uint64_t>()](Popup &p)mutable{
+            p.retire();p.editor=window;p.epoch=epoch;p.generation=version;
             p.bar.show(GetModuleHandleW(nullptr),window,rect,std::move(entries),version,std::move(hint));
+            p.bar.setMenu([&p](std::string cmd,size_t index){
+                Json event={{"kind",cmd},{"index",index}};
+                if(cmd=="undo")event["token"]=p.undo;
+                p.notify(std::move(event));
+            },std::move(flags));
             p.finish();
         });
         return true;
@@ -191,8 +291,16 @@ public:
 }
 
 int wmain(int argc,wchar_t **argv){
-    if(argc!=5)return 2;
     try{
+        if(argc==3&&std::wstring(argv[1])==L"--manage"){
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            Handle handoff(reinterpret_cast<HANDLE>(std::stoull(argv[2])));
+            Mapping channel;channel.open(handoff.h);
+            auto initial=channel.p->read();
+            if(initial.at("query").get_ref<const std::string&>().size()>1024)return 2;
+            return zaplib::runManager(initial.at("clipboard").get<bool>(),widen(initial.at("query").get<std::string>()));
+        }
+        if(argc!=5)return 2;
         // The worker owns only a non-activating popup, never an IME client.
         ImmDisableIME(static_cast<DWORD>(-1));
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

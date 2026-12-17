@@ -4,6 +4,9 @@
 #include <windows.h>
 #include <msctf.h>
 #include <ctffunc.h>
+#include <initguid.h>
+#include <inputscope.h>
+#include <chrono>
 #include <commctrl.h>
 #include <richedit.h>
 #pragma comment(lib,"comctl32.lib")
@@ -50,7 +53,7 @@ public:
 };
 
 class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
-                      public ITfThreadMgrEventSink, public ITfCompositionSink, public ITfMouseSink {
+                      public ITfThreadMgrEventSink, public ITfCompositionSink, public ITfTextEditSink, public ITfMouseSink {
     long refs=1;
     ComPtr<ITfThreadMgr> manager;
     ComPtr<ITfKeystrokeMgr> keys;
@@ -94,6 +97,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     void finishTap(){
         HWND focus=pendingFocus;pendingFocus=nullptr;
         if(!focus||focus!=GetFocus()||!manager)return;
+        if(quick){forwardQuick(VK_SHIFT,"");return;}
         ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> context;
         if(manager->GetFocus(&doc)==S_OK&&doc&&doc->GetTop(&context)==S_OK&&editable(context.Get()))
             toggle(context.Get());
@@ -180,14 +184,16 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     static LRESULT CALLBACK signalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         auto s=shiftOwner;
-        if(s&&s->signalWindow==hwnd&&(message==tapMessage||message==caretMessage||message==zapipc::picked||message==WM_APP+88)){
+        if(s&&s->signalWindow==hwnd&&(message==manageMessage||message==changedMessage||message==tapMessage||message==caretMessage||message==zapipc::picked||message==WM_APP+88)){
             s->AddRef();
             try{
-                if(message==tapMessage)s->finishTap();
+                if(message==manageMessage){if(w==s->epoch&&!s->composition)s->openManager(false);}
+                else if(message==changedMessage){if(w==s->epoch)s->closeQuick();}
+                else if(message==tapMessage)s->finishTap();
                 else if(message==zapipc::picked)s->takePick();
                 else if(message==caretMessage)s->moveMouseCaret(w,l);
                 else s->dismissHint();
-            }catch(...){s->hide();}
+            }catch(...){s->closeQuick();s->hide();}
             s->Release();return 0;
         }
         return DefWindowProcW(hwnd,message,w,l);
@@ -235,7 +241,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         }catch(...){session.reset();++epoch;hint=false;throw;}
         throw std::runtime_error("inactive session");
     }
-    Json engine(const Json &op){return call({{"action","engine"},{"operation",op}});}
+    Json engine(const Json &op){return call({{"action","engine"},{"operation",op},{"personal",personalComposition}});}
     void hide()noexcept{
         hint=false;
         try{if(session)call({{"action","hide"}});}catch(...){}
@@ -246,16 +252,162 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     size_t candidate(size_t local){
         return call({{"action","index"},{"local",local}}).get<size_t>();
     }
+    bool secureMode=false,quick=false,menu=false,personalComposition=false;
+    ComPtr<ITfRange> origin;
+    ComPtr<ITfSource> observedEditor;
+    DWORD editorCookie=TF_INVALID_COOKIE;
+    HWND quickEditor=nullptr;
+    RECT quickAnchor{};
+    std::string pendingTerm;
+    static constexpr UINT manageMessage=WM_APP+90;
+    static constexpr UINT changedMessage=WM_APP+91;
+    static bool clipChord(WPARAM k){
+        return k==VK_OEM_1&&GetKeyState(VK_CONTROL)<0&&GetKeyState(VK_SHIFT)<0&&
+               GetKeyState(VK_MENU)>=0&&GetKeyState(VK_LWIN)>=0&&GetKeyState(VK_RWIN)>=0;
+    }
+    static bool safeWindow(HWND h){
+        if(!h||GetAncestor(h,GA_ROOT)!=GetForegroundWindow()||GetPropW(h,L"ZapIME.PrivateEdit"))return false;
+        wchar_t name[96]{};
+        if(!GetClassNameW(h,name,96))return false;
+        if(!_wcsicmp(name,L"Edit")||!_wcsnicmp(name,L"RichEdit",8)){
+            if(GetWindowLongPtrW(h,GWL_STYLE)&(ES_PASSWORD|ES_READONLY))return false;
+        }
+        return true;
+    }
+    bool canUseLibrary(TfEditCookie cookie,ITfContext *context,ITfRange *range)const{
+        if(secureMode||!safeWindow(GetFocus())||!range)return false;
+        TF_STATUS status{};
+        if(context->GetStatus(&status)!=S_OK||(status.dwDynamicFlags&TF_SD_READONLY))return false;
+        ComPtr<ITfReadOnlyProperty> property;
+        if(context->GetAppProperty(GUID_PROP_INPUTSCOPE,&property)!=S_OK||!property)return false;
+        VARIANT value;VariantInit(&value);
+        auto hr=property->GetValue(cookie,range,&value);
+        struct Guard{VARIANT *v;~Guard(){VariantClear(v);}} guard{&value};
+        if(SUCCEEDED(hr)&&value.vt==VT_EMPTY)return true;
+        if(hr!=S_OK||value.vt!=VT_UNKNOWN||!value.punkVal)return false;
+        ComPtr<ITfInputScope> scope;
+        if(value.punkVal->QueryInterface(IID_PPV_ARGS(&scope))!=S_OK)return false;
+        InputScope *items=nullptr;UINT count=0;
+        hr=scope->GetInputScopes(&items,&count);
+        std::unique_ptr<InputScope,decltype(&CoTaskMemFree)> list(items,&CoTaskMemFree);
+        if(hr!=S_OK||!items||!count||count>128)return false;
+        for(UINT i=0;i<count;++i){
+            switch(items[i]){
+            case IS_PASSWORD:case IS_PRIVATE:case IS_NUMERIC_PASSWORD:case IS_NUMERIC_PIN:
+            case IS_ALPHANUMERIC_PIN:case IS_ALPHANUMERIC_PIN_SET:return false;
+            default:break;
+            }
+        }
+        return true;
+    }
+    void detachQuick()noexcept{
+        quick=false;quickEditor=nullptr;origin.Reset();
+        auto sourcePtr=std::move(observedEditor);
+        auto cookie=editorCookie;editorCookie=TF_INVALID_COOKIE;
+        if(sourcePtr&&cookie!=TF_INVALID_COOKIE)sourcePtr->UnadviseSink(cookie);
+    }
+    void closeQuick()noexcept{
+        if(!quick&&!origin)return;
+        detachQuick();++epoch;hide();
+    }
+    bool forwardQuick(WPARAM key,const std::string &ascii){
+        if(!quick)return false;
+        if(quickEditor!=GetFocus()||!safeWindow(quickEditor)){closeQuick();return false;}
+        try{call({{"action","quickKey"},{"epoch",epoch},{"key",key},{"text",ascii}});}
+        catch(...){closeQuick();}
+        return true;
+    }
+    HRESULT quickEdit(TfEditCookie cookie,ITfContext *context,const Json &op){
+        if(activeContext.Get()!=context||composition||composing()||!session)return E_ABORT;
+        TF_SELECTION selected{};ULONG fetched=0;
+        if(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selected,&fetched)!=S_OK||fetched!=1)return E_ABORT;
+        ComPtr<ITfRange> range;range.Attach(selected.range);
+        BOOL empty=FALSE;
+        if(!range||range->IsEmpty(cookie,&empty)!=S_OK||!empty||!canUseLibrary(cookie,context,range.Get()))
+            return E_ABORT;
+        if(op.at("op")=="quickOpen"){
+            ComPtr<ITfContextView> cv;BOOL clipped=FALSE;RECT r{};
+            HWND editor=GetFocus();
+            if(context->GetActiveView(&cv)!=S_OK||!cv||
+               cv->GetTextExt(cookie,range.Get(),&r,&clipped)!=S_OK||clipped||r.bottom<=r.top){
+                GUITHREADINFO gui{sizeof(gui)};
+                if(!GetGUIThreadInfo(0,&gui)||gui.hwndCaret!=editor||gui.rcCaret.bottom<=gui.rcCaret.top)return E_ABORT;
+                r=gui.rcCaret;MapWindowPoints(editor,HWND_DESKTOP,reinterpret_cast<POINT*>(&r),2);
+            }
+            POINT a{r.left,r.top},b{r.right,r.bottom};
+            LogicalToPhysicalPointForPerMonitorDPI(editor,&a);LogicalToPhysicalPointForPerMonitorDPI(editor,&b);
+            detachQuick();
+            if(range->Clone(&origin)!=S_OK||context->QueryInterface(IID_PPV_ARGS(&observedEditor))!=S_OK||
+               observedEditor->AdviseSink(IID_ITfTextEditSink,static_cast<ITfTextEditSink*>(this),&editorCookie)!=S_OK){
+                detachQuick();return E_ABORT;
+            }
+            quickAnchor={a.x,a.y,b.x,b.y};quickEditor=editor;quick=true;++epoch;
+            try{call({{"action","quick"},{"editor",reinterpret_cast<uintptr_t>(editor)},{"epoch",epoch},
+                      {"rect",{a.x,a.y,b.x,b.y}}});}
+            catch(...){closeQuick();return E_FAIL;}
+            return S_OK;
+        }
+        LONG start=0,end=0;
+        if(!quick||!origin||op.at("epoch")!=epoch||quickEditor!=GetFocus()||
+           range->CompareStart(cookie,origin.Get(),TF_ANCHOR_START,&start)!=S_OK||start||
+           range->CompareEnd(cookie,origin.Get(),TF_ANCHOR_END,&end)!=S_OK||end)return E_ABORT;
+        if(op.at("op")=="manageClip")return S_OK;
+        auto expiry=op.at("expires").get<int64_t>();
+        auto now=std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto text=wide(op.at("text").get<std::string>());
+        if(text.empty()||text.size()>8192||(expiry&&expiry<=now)||op.at("id").get<std::string>().empty()||
+           !op.at("rev").get<uint64_t>())return E_ABORT;
+        // Consume before SetText. A reentrant focus change or a failed
+        // selection update must never lead to a second paste.
+        HWND original=quickEditor;
+        detachQuick();++epoch;
+        if(original!=GetFocus()||context!=activeContext.Get()||!safeWindow(original))return E_ABORT;
+        if(range->SetText(cookie,0,text.data(),static_cast<LONG>(text.size()))!=S_OK)return E_FAIL;
+        if(range->Collapse(cookie,TF_ANCHOR_END)!=S_OK)return E_FAIL;
+        TF_SELECTION caret{range.Get(),{TF_AE_NONE,FALSE}};
+        return context->SetSelection(cookie,1,&caret);
+    }
+    void openManager(bool clipboard){
+        auto term=std::move(pendingTerm);pendingTerm.clear();
+        if(!session||!safeWindow(GetFocus())||!activeContext||(!clipboard&&term.empty()))return;
+        session->manage(clipboard,clipboard?std::string():term);
+    }
     void takePick(){
-        if(!session||!composition||!composing())return;
+        if(!session)return;
         auto item=call({{"action","take"}});
-        if(item.is_null()||item.at("epoch")!=epoch||item.at("generation")!=view.at("generation")||
-           item.at("editor")!=reinterpret_cast<uintptr_t>(GetFocus()))return;
-        auto index=item.at("index").get<size_t>();
-        if(index>=view.at("candidates").size())return;
+        if(item.is_null()||item.at("epoch")!=epoch||item.at("editor")!=reinterpret_cast<uintptr_t>(GetFocus()))return;
+        const auto kind=item.at("kind").get<std::string>();
+        if(kind=="close"){
+            if(quick)closeQuick();else menu=false;
+            return;
+        }
         ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
         if(!manager||manager->GetFocus(&doc)!=S_OK||!doc||doc->GetTop(&ctx)!=S_OK||
-           ctx.Get()!=activeContext.Get()||!editable(ctx.Get()))return;
+           !ctx||ctx.Get()!=activeContext.Get()||!editable(ctx.Get())){closeQuick();return;}
+        if(quick){
+            if(kind!="paste"&&kind!="manageClip")return;
+            item["op"]=kind;
+            HWND editor=quickEditor;
+            auto hr=editNow(ctx.Get(),item,kind=="paste"?TF_ES_READWRITE:TF_ES_READ);
+            closeQuick();
+            if(kind=="manageClip"&&hr==S_OK)openManager(true);
+            else if(kind=="paste"&&FAILED(hr)&&hr!=E_ABORT&&editor==GetFocus()&&session)
+                call({{"action","notice"},{"editor",reinterpret_cast<uintptr_t>(editor)},{"epoch",epoch},
+                      {"rect",{quickAnchor.left,quickAnchor.top,quickAnchor.right,quickAnchor.bottom}}});
+            return;
+        }
+        if(!composition||!composing()||item.at("generation")!=view.at("generation"))return;
+        auto index=item.at("index").get<size_t>();
+        if(index>=view.at("candidates").size())return;
+        menu=kind=="open";
+        if(menu)return;
+        if(kind!="select"){
+            if(!personalComposition||!safeWindow(GetFocus()))return;
+            item["op"]="menu";
+            editNow(ctx.Get(),item,TF_ES_READ);
+            return;
+        }
         auto op=selection(index);op["epoch"]=epoch;op["editor"]=item.at("editor");
         editNow(ctx.Get(),op);
     }
@@ -268,11 +420,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         return n==1&&chars[0]>=32&&chars[0]<127?std::string(1,static_cast<char>(chars[0])):std::string();
     }
     void reset() {
-        stopMouse();++epoch;view.clear();
+        closeQuick();menu=false;personalComposition=false;pendingTerm.clear();stopMouse();++epoch;view.clear();
         try{if(session)view=engine({{"op","reset"}});}catch(...){}
         hide();
     }
     void cancelContext() {
+        pendingTerm.clear();closeQuick();
         shiftFocus=pendingFocus=nullptr;
         if(activeContext && composition && client!=TF_CLIENTID_NULL){
             auto edit=new(std::nothrow) Edit(this,activeContext.Get(),{{"op","reset"}});
@@ -313,6 +466,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         return composing()&&view.contains("candidates")&&!view.at("candidates").empty();
     }
     bool allowed(ITfContext *context,WPARAM key) {
+        if(quick)return !shiftKey(key)&&!shortcut()&&key!=VK_MENU&&key!=VK_CONTROL&&key!=VK_LWIN&&key!=VK_RWIN;
+        if(clipChord(key))return !secureMode&&!composing()&&!composition&&safeWindow(GetFocus())&&editable(context,true);
         const bool toggleMark=punctuationShortcut(key);
         if(!editable(context,toggleMark)||shiftKey(key))return false;
         const bool shift=GetKeyState(VK_SHIFT)<0;
@@ -415,6 +570,7 @@ public:
         if(iid==IID_IUnknown || iid==IID_ITfTextInputProcessor || iid==IID_ITfTextInputProcessorEx)*out=static_cast<ITfTextInputProcessorEx *>(this);
         else if(iid==IID_ITfKeyEventSink)*out=static_cast<ITfKeyEventSink *>(this);
         else if(iid==IID_ITfThreadMgrEventSink)*out=static_cast<ITfThreadMgrEventSink *>(this);
+        else if(iid==IID_ITfTextEditSink)*out=static_cast<ITfTextEditSink *>(this);
         else if(iid==IID_ITfMouseSink)*out=static_cast<ITfMouseSink *>(this);
         else if(iid==IID_ITfCompositionSink)*out=static_cast<ITfCompositionSink *>(this);
         else return E_NOINTERFACE;
@@ -423,7 +579,8 @@ public:
     ULONG STDMETHODCALLTYPE AddRef() override{return ++refs;}
     ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete this;return n;}
     HRESULT STDMETHODCALLTYPE Activate(ITfThreadMgr *m,TfClientId id) override{return ActivateEx(m,id,0);}
-    HRESULT STDMETHODCALLTYPE ActivateEx(ITfThreadMgr *m,TfClientId id,DWORD) override {
+    HRESULT STDMETHODCALLTYPE ActivateEx(ITfThreadMgr *m,TfClientId id,DWORD flags) override {
+        secureMode=(flags&TF_TMAE_SECUREMODE)!=0;
         if(!m)return E_INVALIDARG;if(manager)return E_UNEXPECTED;
         try {
             manager=m;client=id;
@@ -438,6 +595,7 @@ public:
         }catch(...){Deactivate();return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
+        detachQuick();pendingTerm.clear();personalComposition=false;menu=false;
         stopMouse();stopShiftObserver();english=false;
         if(source && sourceCookie!=TF_INVALID_COOKIE)source->UnadviseSink(sourceCookie);
         sourceCookie=TF_INVALID_COOKIE;source.Reset();
@@ -460,9 +618,24 @@ public:
         try {
             if(!shiftKey(key)){shiftFocus=nullptr;dismissHint();}
             if(!allowed(context,key))return S_OK;
+            if(quick){
+                *eaten=TRUE;
+                if(activeContext.Get()!=context||!editable(context)){closeQuick();return S_OK;}
+                if(key==VK_RETURN&&(flags&(1LL<<30)))return S_OK;
+                forwardQuick(key,typed(key));return S_OK;
+            }
+            if(menu&&key==VK_ESCAPE){
+                menu=false;call({{"action","closeMenu"}});*eaten=TRUE;return S_OK;
+            }
+            menu=false;
             traceStage(1);
             if(!composition&&!composing()&&!ensureSession())return S_OK;
             traceStage(2);
+            if(clipChord(key)){
+                if(activeContext.Get()!=context){cancelContext();activeContext=context;}
+                *eaten=(flags&(1LL<<30))||editNow(context,{{"op","quickOpen"}},TF_ES_READ)==S_OK;
+                return S_OK;
+            }
             if(composition&&(!session||!session->alive())){
                 editNow(context,{{"op","disconnect"}});return S_OK;
             }
@@ -541,7 +714,31 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie,ITfComposition *) override {try{if(!ending){composition.Reset();reset();}return S_OK;}catch(...){return E_FAIL;}}
 
+    HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext *context,TfEditCookie,ITfEditRecord *record) override{
+        if(!quick||activeContext.Get()!=context)return S_OK;
+        BOOL changed=FALSE;
+        if(!record||record->GetSelectionStatus(&changed)!=S_OK||changed){
+            quick=false;
+            if(!PostMessageW(signalWindow,changedMessage,epoch,0))closeQuick();
+        }
+        return S_OK;
+    }
     HRESULT apply(TfEditCookie cookie,ITfContext *context,const Json &op) {
+        if(op.at("op")=="quickOpen"||op.at("op")=="paste"||op.at("op")=="manageClip")
+            return quickEdit(cookie,context,op);
+        if(op.at("op")=="menu"){
+            ComPtr<ITfRange> range;
+            if(activeContext.Get()!=context||!composition||!personalComposition||op.at("epoch")!=epoch||
+               op.at("generation")!=view.at("generation")||composition->GetRange(&range)!=S_OK||
+               !canUseLibrary(cookie,context,range.Get()))return E_ABORT;
+            if(op.at("kind")=="manage"){
+                pendingTerm=view.at("candidates").at(op.at("index").get<size_t>()).get<std::string>();
+                call({{"action","manageNotice"}});
+            }else{
+                auto change=op;change["action"]="menu";change["name"]=op.at("kind");call(change);
+            }
+            return S_OK;
+        }
         if(op.at("op")=="mode"){
             TF_SELECTION selected{};ULONG fetched=0;
             if(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selected,&fetched)!=S_OK||fetched!=1)return E_FAIL;
@@ -565,6 +762,9 @@ public:
             range.Attach(selected.range);
         }
         if(!range)return E_FAIL;
+        const auto owner=GetFocus();
+        auto stamp=epoch;
+        personalComposition=(!composition||personalComposition)&&canUseLibrary(cookie,context,range.Get());
         if(op.at("op")=="caret"){
             WCHAR buf[257]{};ULONG count=0;
             if(!composition||range->GetText(cookie,0,buf,257,&count)!=S_OK||!count||count>256||
@@ -603,7 +803,10 @@ public:
                 }
             }
             next=markOnly?view:engine(operation);
-            if(next.contains("error"))return E_FAIL;
+            if(next.contains("error")){
+                if(composition){ending=true;composition->EndComposition(cookie);ending=false;composition.Reset();}
+                reset();return S_OK;
+            }
             if(!markOnly&&next.contains("commit")&&next["commit"].is_string())
                 prefix=wide(next["commit"].get<std::string>());
             if(op.contains("suffix")){
@@ -672,7 +875,14 @@ public:
         }else if(FAILED(caret->Collapse(cookie,TF_ANCHOR_END)))return failAfterWrite();
         TF_SELECTION selection{caret.Get(),{TF_AE_NONE,FALSE}};
         if(FAILED(context->SetSelection(cookie,1,&selection)))return failAfterWrite();
+        if(stamp!=epoch||activeContext.Get()!=context)return S_OK;
         view=std::move(next);
+        if(personalComposition&&operation.at("op")=="select"&&!op.contains("mark")&&!prefix.empty()&&
+           preedit.empty()&&owner==GetFocus()&&canUseLibrary(cookie,context,caret.Get())){
+            try{call({{"action","learn"},{"generation",view.at("generation")}});}catch(...){}
+        }
+        if(!composition&&!pendingTerm.empty()&&owner==GetFocus()&&personalComposition)
+            PostMessageW(signalWindow,manageMessage,epoch,0);
         if(composition&&!preedit.empty())trackMouse(context,range.Get());
         try{showCandidates(cookie,context,range.Get());}catch(...){hide();}
         update.finished=true;

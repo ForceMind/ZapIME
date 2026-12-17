@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include "../Identity.h"
+#include "LibraryExercise.h"
 using Microsoft::WRL::ComPtr;
 namespace fs=std::filesystem;
 using Registration=HRESULT(__stdcall *)();
@@ -306,7 +307,22 @@ static void verifyGeometry(){
     require(colors(false).accent==RGB(35,102,203)&&colors(true).accent==RGB(153,191,255),"theme_palette");
     std::cout<<"PASS candidate DPI 144, edge placement, narrow pages and palettes\n";
 }
-static int editorTest(){
+// This fixture is reachable only after the hosted runner and temporary
+// language checks in main. Never read the original clipboard.
+static bool seedClipboard(HWND edit){
+    const wchar_t sample[]=L"隔离环境合成文本";
+    require(OpenClipboard(edit)!=FALSE,"fixture_open");
+    struct Close{~Close(){CloseClipboard();}} close;
+    require(EmptyClipboard()!=FALSE,"fixture_clear");
+    auto data=GlobalAlloc(GMEM_MOVEABLE,sizeof(sample));
+    auto ptr=data?GlobalLock(data):nullptr;
+    require(ptr!=nullptr,"fixture_memory");
+    memcpy(ptr,sample,sizeof(sample));GlobalUnlock(data);
+    require(SetClipboardData(CF_UNICODETEXT,data)!=nullptr,"fixture_text");
+    return true;
+}
+static int editorTest(bool personal){
+    exercise::isolate();
     HRESULT init=OleInitialize(nullptr);if(FAILED(init))return 1;
     HMODULE lib=LoadLibraryExW(L"msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     OwnedFocusWindow window;ComPtr<ITfThreadMgr> threads;ComPtr<ITfInputProcessorProfileMgr> profiles;
@@ -342,6 +358,9 @@ static int editorTest(){
         };
         verifyFocus();require(body().empty(),"editor_initially_empty");
         std::cout<<"profile_probe editor_active="<<guidText(ZapProfile)<<"\n";
+        if(personal){
+            exercise::run(window.focusEdit,key,pumpFor,body,popup,[&]{return seedClipboard(window.focusEdit);});
+        }else{
         auto probeStage=[](const wchar_t *keyName){
             uintptr_t value=0;
             for(HWND sink=nullptr;(sink=FindWindowExW(HWND_MESSAGE,sink,L"STATIC",nullptr))!=nullptr;){
@@ -692,6 +711,7 @@ static int editorTest(){
         std::cout<<"PASS same editor and TSF image, service replacement and invalid release fallback\n";
         compose();SetFocus(window.focusWindow);pumpFor(200);require(!popup(),"popup_blur");
         std::cout<<"PASS candidate keyboard and mouse pages, stale clicks, selection and blur\n";
+        }
         passed=true;
     }catch(const std::exception &e){std::cerr<<"FAIL editor "<<e.what()<<"\n";}
     if(restore){
@@ -715,7 +735,7 @@ static bool queryFreshProcess(const wchar_t *mode=L"--query-runtime"){
     BOOL created=CreateProcessW(executable,command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&start,&child);
     std::cout<<"profile_probe child_started="<<(created?1:0)<<" error="<<(created?0:GetLastError())<<"\n";if(!created)return false;
     CloseHandle(child.hThread);DWORD exitCode=1;bool finished=false,quit=false;
-    ULONGLONG deadline=GetTickCount64()+(!wcscmp(mode,L"--editor")?45000:15000);
+    ULONGLONG deadline=GetTickCount64()+((!wcscmp(mode,L"--editor")||!wcscmp(mode,L"--personal-editor"))?45000:15000);
     while(GetTickCount64()<deadline){
         ULONGLONG now=GetTickCount64();if(now>=deadline)break;
         DWORD remaining=static_cast<DWORD>(deadline-now);if(remaining>250)remaining=250;
@@ -799,13 +819,14 @@ int main(int argc,char **argv){
         require(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted"&&digits(env(L"GITHUB_RUN_ID"))&&digits(env(L"GITHUB_RUN_ATTEMPT")),"dedicated_github_hosted_runner_required");
         bool verify=argc==2&&std::string(argv[1])=="--verify";
         bool removed=argc==2&&std::string(argv[1])=="--removed";
-        bool editor=argc==2&&std::string(argv[1])=="--editor";
+        bool personal=argc==2&&std::string(argv[1])=="--personal-editor";
+        bool editor=personal||(argc==2&&std::string(argv[1])=="--editor");
         require(argc==1||verify||removed||editor||(argc==2&&(std::string(argv[1])=="--query-only"||std::string(argv[1])=="--query-runtime"||std::string(argv[1])=="--control")),"invalid_probe_arguments");
         environmentSummary();
         if(argc==2&&!verify&&!removed&&!editor&&std::string(argv[1])!="--control")return queryOnly(std::string(argv[1])!="--query-only");
         require(env(L"ZAPIME_EMPTY_ZH_FIXTURE")==env(L"GITHUB_RUN_ID"),"dedicated_empty_zh_fixture_required");
         if(argc==2&&std::string(argv[1])=="--control")return queryOnly(true,true);
-        if(editor)return editorTest();
+        if(editor)return editorTest(personal);
         HRESULT comHr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);probe.com=SUCCEEDED(comHr);checked("com_init",comHr);
         checked("profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.profiles)));
         ComPtr<ITfInputProcessorProfiles> parentLanguages;
@@ -860,6 +881,7 @@ int main(int argc,char **argv){
             require(controlRestored,"control_selected_and_restored");
             require(queryFreshProcess(L"--verify"),"fresh_process_activation");
             require(queryFreshProcess(L"--editor"),"independent_editor_typing");
+            require(queryFreshProcess(L"--personal-editor"),"independent_personal_library");
         }else{
             probe.beforeLayout=GetKeyboardLayout(0);require(probe.beforeLayout!=nullptr,"verify_layout");
             probe.focus.createFocusWindow();

@@ -12,6 +12,8 @@ pub mod ffi;
 mod personal;
 #[cfg(target_os = "windows")]
 mod windows_candidates;
+#[cfg(target_os = "windows")]
+mod windows_library;
 
 pub struct InputSession {
     engine: Session,
@@ -387,19 +389,34 @@ impl InputSession {
 
     fn view(&self, result: KeyResult) -> Value {
         let snapshot = self.engine.snapshot();
-        json!({
+        let candidates = self.display_candidates();
+        let value = json!({
             "generation": self.generation,
             "handled": result.handled,
             "commit": result.commit,
             "preedit": snapshot.preedit,
             "caret": snapshot.caret_position,
-            "candidates": self.display_candidates().into_iter().map(|row|row.0).collect::<Vec<_>>(),
+            "candidates": candidates.iter().map(|row| &row.0).collect::<Vec<_>>(),
             "code": snapshot.editing_text,
             "private": self.private,
             "layout": if self.nine_key {"nine_key"} else {"qwerty"},
             "spellings": snapshot.nine_key_spellings,
             "reading": snapshot.nine_key_reading
-        })
+        });
+        #[cfg(target_os = "windows")]
+        if self.private && !self.nine_key {
+            let mut value = value;
+            value["complete"] = json!(candidates
+                .iter()
+                .map(|(_, index)| {
+                    index.is_none_or(|index| {
+                        snapshot.candidate_answers_key.get(index) == Some(&true)
+                    })
+                })
+                .collect::<Vec<_>>());
+            return value;
+        }
+        value
     }
 }
 

@@ -5,7 +5,10 @@
 #pragma comment(lib,"Shcore.lib")
 #include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 #include "CandidateFrame.h"
 
@@ -99,6 +102,18 @@ private:
     bool expanded=false;
     int rows=0;
     size_t page=0,highlight=0;
+    enum class MenuView { closed, actions, result };
+    HWND menuWindow=nullptr;
+    RECT menuPanel{};
+    MenuView menuView=MenuView::closed;
+    std::function<void(std::string,size_t)> onMenu;
+    std::vector<unsigned> menuFlags;
+    size_t menuIndex=0;
+    int menuCandidate=-1,menuHover=-1,menuPress=-1,rightPress=-1;
+    uint64_t menuGeneration=0;
+    std::wstring resultText;
+    ULONGLONG resultExpiry=0;
+    bool resultCanUndo=false;
     int s(int n)const{return px(n,dpi);}
     bool focused()const{
         GUITHREADINFO state{sizeof(state)};
@@ -162,6 +177,14 @@ private:
             if(PtInRect(&more[i],point))return extra+static_cast<int>(i);
         return -1;
     }
+    size_t candidateAt(int item)const{
+        if(item<0||pages.empty()||item==collapse||item==expand)return SIZE_MAX;
+        const auto &current=pages[page];
+        const auto index=item>=extra
+            ? current.first+current.items.size()+static_cast<size_t>(item-extra)
+            : current.first+static_cast<size_t>(item);
+        return index<words.size()?index:SIZE_MAX;
+    }
     static void rounded(HDC dc,RECT r,int diameter,COLORREF fill,COLORREF edge){
         auto brush=CreateSolidBrush(fill);auto pen=CreatePen(PS_SOLID,1,edge);
         auto b=SelectObject(dc,brush);auto p=SelectObject(dc,pen);
@@ -183,7 +206,7 @@ private:
         for(size_t i=0;i<p.items.size();++i){
             RECT box=p.items[i];
             const bool selected=i==highlight;
-            if(selected||static_cast<int>(i)==hover){
+            if(selected||static_cast<int>(i)==hover||static_cast<int>(i)==menuCandidate){
                 COLORREF bg=selected?c.accent:c.hover;
                 rounded(dc,box,s(13),bg,bg);
             }
@@ -198,7 +221,7 @@ private:
             for(size_t i=0;i<more.size();++i){
                 auto box=more[i];
                 const bool selected=highlight==p.items.size()+i;
-                if(selected||hover==extra+static_cast<int>(i)){
+                if(selected||hover==extra+static_cast<int>(i)||menuCandidate==extra+static_cast<int>(i)){
                     auto bg=selected?c.accent:c.hover;
                     rounded(dc,box,s(13),bg,bg);
                 }
@@ -237,11 +260,239 @@ private:
         BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
         return UpdateLayeredWindow(hwnd,nullptr,&dst,&size,dc,&src,0,&blend,ULW_ALPHA)!=FALSE;
     }
+    static constexpr wchar_t menuClass[]=L"ZapIME.CandidateMenu";
+    static LRESULT CALLBACK menuProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
+        auto self=reinterpret_cast<CandidateBar*>(GetWindowLongPtrW(w,GWLP_USERDATA));
+        if(msg==WM_NCCREATE){
+            self=static_cast<CandidateBar*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+            SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));
+        }
+        if(self&&self->menuWindow==w){
+            try{return self->handleMenu(msg,wp,lp);}
+            catch(...){try{self->closeMenu(true,false);}catch(...){}}
+        }
+        return DefWindowProcW(w,msg,wp,lp);
+    }
+    bool ensureMenu(){
+        if(menuWindow)return true;
+        WNDCLASSW wc{};
+        wc.lpfnWndProc=menuProc;
+        wc.hInstance=instance;
+        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+        wc.lpszClassName=menuClass;
+        if(!RegisterClassW(&wc)){
+            if(GetLastError()!=ERROR_CLASS_ALREADY_EXISTS||
+               !GetClassInfoW(instance,menuClass,&wc)||wc.lpfnWndProc!=menuProc)return false;
+        }
+        menuWindow=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,
+            menuClass,L"",WS_POPUP,0,0,1,1,nullptr,nullptr,instance,this);
+        return menuWindow!=nullptr;
+    }
+    RECT menuRow(int i,int width)const{
+        constexpr int tops[]={37,73,114};
+        return {s(5),s(tops[i]),width-s(5),s(tops[i]+36)};
+    }
+    RECT undoRow(int width)const{
+        return {width-s(73),s(4),width-s(5),s(40)};
+    }
+    bool menuEnabled(int row)const{
+        if(menuView==MenuView::result)return resultCanUndo&&row==0;
+        if(menuView!=MenuView::actions||menuIndex>=menuFlags.size())return false;
+        const unsigned flags=menuFlags[menuIndex];
+        return (row==0&&(flags&5)!=0)||(row==1&&(flags&2)!=0)||row==2;
+    }
+    void menuLabel(HDC dc,RECT r,const std::wstring &label,COLORREF color,bool compact=false)const{
+        auto old=SelectObject(dc,compact?number.value:word.value);
+        SetTextColor(dc,color);
+        DrawTextW(dc,label.c_str(),-1,&r,DT_NOPREFIX|DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+        SelectObject(dc,old);
+    }
+    void menuIcon(HDC dc,int kind,int x,int y,COLORREF color)const{
+        const auto pen=CreatePen(PS_SOLID,std::max(1,s(1)),color);
+        auto old=SelectObject(dc,pen);
+        auto trace=[&](std::initializer_list<POINT> points){
+            auto first=points.begin();
+            MoveToEx(dc,x+s(first->x),y+s(first->y),nullptr);
+            for(auto point=first+1;point!=points.end();++point)
+                LineTo(dc,x+s(point->x),y+s(point->y));
+        };
+        if(kind==0){
+            trace({{-5,-8},{5,-8},{5,-6},{3,-4},{3,0},{6,3},{-6,3},{-3,0},{-3,-4},{-5,-6},{-5,-8}});
+            trace({{0,3},{0,9}});
+        }else if(kind==1){
+            trace({{-8,-5},{8,-5}});
+            trace({{-3,-5},{-3,-8},{3,-8},{3,-5}});
+            trace({{-6,-4},{-5,8},{5,8},{6,-4}});
+            trace({{-2,-2},{-2,5}});
+            trace({{2,-2},{2,5}});
+        }else if(kind==2){
+            trace({{0,-6},{-4,-8},{-8,-8},{-8,7},{-4,7},{0,9},{4,7},{8,7},{8,-8},{4,-8},{0,-6},{0,9}});
+        }else if(resultCanUndo){
+            trace({{-7,0},{-2,5},{7,-5}});
+        }else{
+            trace({{0,-7},{0,2}});
+            trace({{0,5},{0,7}});
+        }
+        SelectObject(dc,old);DeleteObject(pen);
+    }
+    bool paintMenu(){
+        DpiScope scope;
+        const int width=menuPanel.right-menuPanel.left,height=menuPanel.bottom-menuPanel.top,pad=s(16);
+        CandidateFrame frame(width,height,pad);
+        const auto dc=frame.canvas();
+        if(!dc)return false;
+        const auto palette=colors(dark);
+        auto brush=CreateSolidBrush(palette.bg);
+        const RECT bounds{0,0,width,height};
+        FillRect(dc,&bounds,brush);DeleteObject(brush);
+        SetBkMode(dc,TRANSPARENT);
+        if(menuView==MenuView::actions){
+            if(menuIndex>=words.size()||menuIndex>=menuFlags.size())return false;
+            menuLabel(dc,{s(16),s(4),width-s(12),s(34)},words[menuIndex],palette.number,true);
+            const wchar_t *labels[]={(menuFlags[menuIndex]&1)?L"取消置顶":L"置顶候选词",
+                                      L"删除学习记录",L"管理个人词库"};
+            for(int i=0;i<3;++i){
+                auto row=menuRow(i,width);
+                const bool enabled=menuEnabled(i);
+                const bool active=enabled&&(menuHover==i||(menuHover<0&&i==0));
+                if(active)rounded(dc,row,s(11),palette.hover,palette.hover);
+                const auto tint=!enabled?palette.disabled:active?palette.accent:palette.fg;
+                menuIcon(dc,i,s(26),(row.top+row.bottom)/2,tint);
+                row.left=s(47);row.right-=s(7);
+                menuLabel(dc,row,labels[i],tint);
+            }
+            const RECT divider{s(12),s(112),width-s(12),s(112)+1};
+            brush=CreateSolidBrush(palette.border);FillRect(dc,&divider,brush);DeleteObject(brush);
+        }else{
+            menuIcon(dc,3,s(22),height/2,palette.accent);
+            menuLabel(dc,{s(38),0,width-s(resultCanUndo?79:12),height},resultText,palette.fg,true);
+            if(resultCanUndo){
+                const auto row=undoRow(width);
+                if(menuHover==0)rounded(dc,row,s(10),palette.hover,palette.hover);
+                text(dc,row,number.value,palette.accent,L"撤销");
+            }
+        }
+        frame.finish(width,height,pad,static_cast<float>(s(11)),dpi/120.f,palette.border,palette.bg,dark);
+        SetViewportOrgEx(dc,0,0,nullptr);
+        POINT dst{menuPanel.left-pad,menuPanel.top-pad},src{};
+        SIZE size{width+pad*2,height+pad*2};
+        BLENDFUNCTION blend{AC_SRC_OVER,0,0xff,AC_SRC_ALPHA};
+        return UpdateLayeredWindow(menuWindow,nullptr,&dst,&size,dc,&src,0,&blend,ULW_ALPHA)!=FALSE;
+    }
+    void cancelMenuPress(){
+        menuPress=-1;
+        if(menuWindow&&GetCapture()==menuWindow)ReleaseCapture();
+    }
+    void closeMenu(bool notify,bool repaint){
+        const bool wasOpen=menuView==MenuView::actions;
+        const size_t index=menuIndex;
+        menuView=MenuView::closed;
+        menuHover=menuCandidate=-1;
+        resultText.clear();resultCanUndo=false;
+        cancelMenuPress();
+        if(menuWindow&&IsWindowVisible(menuWindow))ShowWindow(menuWindow,SW_HIDE);
+        if(wasOpen&&repaint&&!updating&&IsWindowVisible(hwnd))present();
+        if(wasOpen&&notify&&onMenu)onMenu("close",index);
+    }
+    bool placeMenu(int left,int width,int height){
+        // Anchor to the row in X but keep every candidate row unobstructed in Y.
+        RECT target{left,panel.top,left,panel.bottom};
+        menuPanel=place(target,work,width,height,s(4));
+        if(IsRectEmpty(&menuPanel)&&width<=work.right-work.left&&height<=work.bottom-work.top){
+            // A short work area can fit the menu only by covering part of the candidate list.
+            const LONG x=std::clamp(static_cast<LONG>(left),work.left,work.right-width);
+            const LONG y=std::clamp(panel.bottom+s(4),work.top,work.bottom-height);
+            menuPanel={x,y,x+width,y+height};
+        }
+        if(IsRectEmpty(&menuPanel)||!ensureMenu())return false;
+        SetPropW(menuWindow,L"ZapIME.EditorPID",GetPropW(hwnd,L"ZapIME.EditorPID"));
+        SetPropW(menuWindow,L"ZapIME.MenuMode",reinterpret_cast<HANDLE>(
+            static_cast<uintptr_t>(menuView==MenuView::actions?1:2)));
+        return paintMenu()&&SetWindowPos(menuWindow,HWND_TOPMOST,0,0,0,0,
+            SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER);
+    }
+    void openMenu(int item,size_t index){
+        if(!onMenu||index>=menuFlags.size()||!focused())return;
+        closeMenu(true,false);
+        const auto &current=pages[page];
+        const LONG left=item>=extra?more[item-extra].left:current.items[item].left;
+        menuView=MenuView::actions;
+        menuCandidate=item;
+        menuIndex=index;
+        menuGeneration=generation;
+        if(!placeMenu(panel.left+left,s(216),s(155))){
+            closeMenu(false,false);
+            return;
+        }
+        present();
+        onMenu("open",menuIndex);
+    }
+    int menuHit(POINT pt)const{
+        const int width=menuPanel.right-menuPanel.left;
+        if(menuView==MenuView::actions){
+            for(int i=0;i<3;++i)
+                if(auto row=menuRow(i,width);PtInRect(&row,pt)&&menuEnabled(i))return i;
+        }else if(menuView==MenuView::result){
+            if(auto row=undoRow(width);PtInRect(&row,pt)&&menuEnabled(0))return 0;
+        }
+        return -1;
+    }
+    LRESULT handleMenu(UINT msg,WPARAM wp,LPARAM lp){
+        switch(msg){
+        case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
+        case WM_NCHITTEST:{
+            POINT pt{static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
+            return PtInRect(&menuPanel,pt)?HTCLIENT:HTTRANSPARENT;
+        }
+        case WM_PAINT:ValidateRect(menuWindow,nullptr);return 0;
+        case WM_ERASEBKGND:return 1;
+        case WM_CANCELMODE:closeMenu(true,true);return 0;
+        case WM_CAPTURECHANGED:menuPress=-1;return 0;
+        case WM_MOUSELEAVE:
+            menuHover=-1;
+            menuPress=-1;
+            if(menuView!=MenuView::closed&&!paintMenu())closeMenu(true,true);
+            return 0;
+        case WM_MOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:{
+            if(updating||menuGeneration!=generation||!focused()||
+               (menuView==MenuView::result&&GetTickCount64()>=resultExpiry)){
+                closeMenu(true,true);return 0;
+            }
+            if(menuView==MenuView::closed)return 0;
+            POINT pt{static_cast<short>(LOWORD(lp))-s(16),static_cast<short>(HIWORD(lp))-s(16)};
+            const int row=menuHit(pt);
+            if(msg==WM_MOUSEMOVE){
+                TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,menuWindow,0};
+                TrackMouseEvent(&track);
+                if(row!=menuPress)menuPress=-1;
+                if(row!=menuHover){
+                    menuHover=row;
+                    if(!paintMenu())closeMenu(true,true);
+                }
+            }else if(msg==WM_LBUTTONDOWN){
+                if(row>=0){SetCapture(menuWindow);menuPress=row;}
+            }else{
+                const bool current=row>=0&&row==menuPress&&GetCapture()==menuWindow;
+                cancelMenuPress();
+                if(current&&onMenu){
+                    const size_t index=menuView==MenuView::result?0:menuIndex;
+                    const char *action=menuView==MenuView::result?"undo"
+                        :row==0?(menuFlags[index]&1?"unpin":"pin"):row==1?"delete":"manage";
+                    closeMenu(false,true);
+                    onMenu(action,index);
+                }
+            }
+            return 0;
+        }
+        }
+        return DefWindowProcW(menuWindow,msg,wp,lp);
+    }
     void cancelPress(){
-        hover=pressed=-1;
+        hover=pressed=rightPress=-1;
         if(hwnd&&GetCapture()==hwnd)ReleaseCapture();
     }
     void position(){
+        closeMenu(true,false);
         cancelPress();
         if(hint.empty()&&pages.empty()){hide();return;}
         const int width=hint.empty()?pages[page].width:s(62);
@@ -294,6 +545,7 @@ private:
         RECT now{};
         if(!focused()||!GetWindowRect(editor,&now)||
             (!hint.empty()&&GetTickCount64()>=expiry)){hide();return;}
+        if(menuView==MenuView::result&&GetTickCount64()>=resultExpiry)closeMenu(false,false);
         if(!EqualRect(&origin,&now)){
             OffsetRect(&anchor,now.left-origin.left,now.top-origin.top);
             origin=now;layout();
@@ -315,10 +567,12 @@ private:
                 dark=darkMode();layout();
             }
             return 0;
-        case WM_CANCELMODE:case WM_CAPTURECHANGED:cancelPress();return 0;
+        case WM_CANCELMODE:dismissMenu();cancelPress();return 0;
+        case WM_CAPTURECHANGED:cancelPress();return 0;
         case WM_MOUSELEAVE:
             cancelPress();if(IsWindowVisible(hwnd)&&!updating)present();return 0;
-        case WM_MOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:{
+        case WM_MOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:
+        case WM_RBUTTONDOWN:case WM_RBUTTONUP:{
             if(updating||!IsWindowVisible(hwnd))return 0;
             POINT pt{static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
             pt.x-=s(16);pt.y-=s(16);
@@ -326,20 +580,32 @@ private:
             if(msg==WM_MOUSEMOVE){
                 TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};TrackMouseEvent(&track);
                 if(pressed!=id)pressed=-1;
+                if(rightPress!=id)rightPress=-1;
                 if(hover!=id){hover=id;present();}
             }else if(msg==WM_LBUTTONDOWN){
+                dismissMenu();
                 if(id>=0){SetCapture(hwnd);pressed=id;}
-            }else{
+            }else if(msg==WM_LBUTTONUP){
                 const bool valid=id>=0&&id==pressed&&GetCapture()==hwnd&&focused();
                 cancelPress();
                 if(!valid)return 0;
                 if(id==collapse||id==expand){expanded=id==expand;highlight=0;DpiScope scope;position();}
-                else if(!pages.empty()){
-                    const auto &p=pages[page];
-                    const size_t index=p.first+(id>=extra?p.items.size()+id-extra:id);
-                    auto label=words.at(index);
+                else if(const auto index=candidateAt(id);index!=SIZE_MAX){
+                    const auto label=words[index];
                     pick(owner,index,generation,label);
                 }
+            }else if(msg==WM_RBUTTONDOWN){
+                const auto index=candidateAt(id);
+                dismissMenu();
+                cancelPress();
+                if(index<menuFlags.size()&&focused()){
+                    SetCapture(hwnd);
+                    rightPress=id;
+                }
+            }else{
+                const bool valid=id>=0&&id==rightPress&&GetCapture()==hwnd&&focused();
+                cancelPress();
+                if(valid)openMenu(id,candidateAt(id));
             }
             return 0;
         }
@@ -349,6 +615,28 @@ private:
 public:
     CandidateBar(void *obj,Pick fn):owner(obj),pick(fn){}
     ~CandidateBar(){close();}
+    void setMenu(std::function<void(std::string,size_t)> callback,std::vector<unsigned> flags){
+        if(flags.size()!=words.size()||words.empty()){
+            closeMenu(true,true);
+            menuFlags.clear();
+            onMenu={};
+            return;
+        }
+        onMenu=std::move(callback);
+        menuFlags=std::move(flags);
+    }
+    void dismissMenu(){closeMenu(true,true);}
+    void menuResult(std::wstring message,bool undo){
+        if(!onMenu||!focused()||menuFlags.empty()||updating||!IsWindowVisible(hwnd))return;
+        closeMenu(true,true);
+        menuView=MenuView::result;
+        menuGeneration=generation;
+        resultText=std::move(message);
+        resultCanUndo=undo;
+        resultExpiry=GetTickCount64()+6000;
+        const int width=std::min(s(348),static_cast<int>(work.right-work.left));
+        if(width<s(150)||!placeMenu(panel.left,width,s(44)))closeMenu(false,false);
+    }
     bool prepare(HINSTANCE instanceHandle){
         DpiScope scope;
         if(!ensure(instanceHandle))return false;
@@ -377,15 +665,24 @@ public:
     struct Update {
         CandidateBar &bar;
         bool finished=false;
-        explicit Update(CandidateBar &b):bar(b){++bar.updating;bar.cancelPress();}
+        explicit Update(CandidateBar &b):bar(b){
+            ++bar.updating;
+            bar.closeMenu(true,false);
+            bar.cancelPress();
+        }
         Update(const Update &)=delete;
         ~Update(){if(!finished)bar.hide();--bar.updating;}
     };
     void hide(){
+        closeMenu(true,false);
+        menuFlags.clear();onMenu={};
         if(hwnd){KillTimer(hwnd,1);cancelPress();ShowWindow(hwnd,SW_HIDE);SetWindowTextW(hwnd,L"");}
         editor=nullptr;hint.clear();pages.clear();words.clear();more.clear();expanded=false;page=0;highlight=0;
     }
     void close(){
+        closeMenu(false,false);
+        if(menuWindow){auto w=menuWindow;menuWindow=nullptr;DestroyWindow(w);}
+        onMenu={};
         hide();
         if(hwnd){auto w=hwnd;hwnd=nullptr;DestroyWindow(w);}
         if(atom){UnregisterClassW(className.c_str(),instance);atom=0;}
@@ -401,6 +698,7 @@ public:
     }
     size_t highlighted()const{return pages.empty()?0:pages[page].first+highlight;}
     void navigate(bool down){
+        if(menuView==MenuView::actions)dismissMenu();
         if(updating||pages.empty()||!focused())return;
         DpiScope scope;
         if(down&&!expanded&&!more.empty())expanded=true;
@@ -411,6 +709,7 @@ public:
         position();
     }
     void turn(bool forward){
+        if(menuView==MenuView::actions)dismissMenu();
         if(updating||pages.empty()||(forward?page+1>=pages.size():page==0))return;
         highlight=0;
         if(forward)++page;else --page;
@@ -418,6 +717,8 @@ public:
     }
     void show(HINSTANCE dll,HWND focus,RECT rect,std::vector<std::wstring> entries,uint64_t version,std::wstring mode={}){
         if(!focus||rect.bottom<=rect.top||(entries.empty()&&mode.empty())){hide();return;}
+        closeMenu(true,false);
+        menuFlags.clear();onMenu={};
         DpiScope scope;
         anchor=rect;
         if(!ensure(dll)||!GetWindowRect(focus,&origin)){hide();return;}

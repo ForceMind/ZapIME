@@ -59,6 +59,8 @@ class Session {
     uint32_t serial=0;
     bool busy=false;
     HWND sink=nullptr;
+    fs::path verifiedImage;
+    std::string verifiedHash;
 public:
     ~Session(){
         if(stop)SetEvent(stop.h);
@@ -106,9 +108,37 @@ public:
         for(auto h:handles)SetHandleInformation(h,HANDLE_FLAG_INHERIT,0);
         if(!launched)return false;
         CloseHandle(pi.hThread);process.reset(pi.hProcess);
+        verifiedImage=path;verifiedHash=hash;
         HANDLE wait[]={process.h,reply.h};
         return WaitForMultipleObjects(2,wait,FALSE,1800)==WAIT_OBJECT_0+1&&
                map.p->ready==1&&map.p->version==protocol&&map.p->read().at("image")==path.filename().u8string();
+    }
+    // Launch outside the short-lived popup job. Pass the optional term in
+    // a private inherited mapping, never in the process command line.
+    bool manage(bool clipboard,const std::string &term){
+        Handle image(CreateFileW(verifiedImage.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                                 FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+        if(!image||!matches(image.h,verifiedHash)||term.size()>1024)return false;
+        SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+        Handle handoff(CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,sizeof(Channel),nullptr));
+        if(!handoff)return false;
+        Mapping view;view.open(handoff.h);view.p->version=protocol;
+        view.p->write({{"clipboard",clipboard},{"query",term}});
+        SIZE_T bytes=0;InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
+        std::vector<unsigned char> storage(bytes);
+        STARTUPINFOEXW info{};info.StartupInfo.cb=sizeof(info);
+        info.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        auto cmd=L"\""+verifiedImage.wstring()+L"\" --manage "+std::to_wstring(reinterpret_cast<uintptr_t>(handoff.h));
+        auto dir=verifiedImage.parent_path();
+        if(!InitializeProcThreadAttributeList(info.lpAttributeList,1,0,&bytes))return false;
+        PROCESS_INFORMATION pi{};
+        bool ok=UpdateProcThreadAttribute(info.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                          &handoff.h,sizeof(HANDLE),nullptr,nullptr)&&
+                CreateProcessW(verifiedImage.c_str(),cmd.data(),nullptr,nullptr,TRUE,
+                               EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,dir.c_str(),&info.StartupInfo,&pi);
+        DeleteProcThreadAttributeList(info.lpAttributeList);
+        if(ok){CloseHandle(pi.hThread);CloseHandle(pi.hProcess);}
+        return ok;
     }
     Json call(const Json &input){
         if(busy||!alive())throw std::runtime_error("service unavailable");

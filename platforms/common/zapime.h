@@ -13,6 +13,10 @@ uint32_t zapime_abi_version(void);
 uint64_t zapime_open(const uint8_t *data, size_t len);
 ZapBuffer zapime_request(uint64_t handle, const uint8_t *data, size_t len);
 bool zapime_close(uint64_t handle);
+#ifdef _WIN32
+/* Windows-only local library. Call from a dedicated worker, never an editor thread. */
+ZapBuffer zapime_library(const uint8_t *data, size_t len);
+#endif
 /* 只能传入原样返回的输出，不得重复释放。输出没有 NUL 结尾。 */
 void zapime_buffer_free(ZapBuffer buffer);
 #ifdef __cplusplus

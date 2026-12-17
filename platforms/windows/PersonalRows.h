@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "Library.h"
+#include <deque>
+#include <future>
+#include <condition_variable>
+#include <thread>
+#include <mutex>
+#include <chrono>
+#include <functional>
+
+namespace zaplib {
+// One ordered lane per engine service. Never issue SQLite calls from an
+// editor, compositor or decoder. Saturation drops optional lookups first.
+class LibraryWorker {
+    using Work=std::function<void()>;
+    std::mutex gate;
+    std::condition_variable changed;
+    std::deque<Work> jobs;
+    bool stopping=false;
+    std::thread thread;
+    void loop(){
+        for(;;){
+            Work fn;
+            {
+                std::unique_lock<std::mutex> hold(gate);
+                changed.wait(hold,[this]{return stopping||!jobs.empty();});
+                if(stopping&&jobs.empty())return;
+                fn=std::move(jobs.front());jobs.pop_front();
+            }
+            try{fn();}catch(...){}
+        }
+    }
+public:
+    LibraryWorker():thread([this]{loop();}){}
+    ~LibraryWorker(){
+        {std::lock_guard<std::mutex> hold(gate);stopping=true;}
+        changed.notify_one();thread.join();
+    }
+    bool post(Work fn){
+        {
+            std::lock_guard<std::mutex> hold(gate);
+            if(stopping||jobs.size()>=32)return false;
+            jobs.push_back(std::move(fn));
+        }
+        changed.notify_one();return true;
+    }
+    Json bounded(Json op,int ms=10){
+        auto promise=std::make_shared<std::promise<Json>>();
+        auto result=promise->get_future();
+        if(post([op=std::move(op),promise]{promise->set_value(request(op));})&&
+           result.wait_for(std::chrono::milliseconds(ms))==std::future_status::ready)return result.get();
+        return Json{{"error","storage"}};
+    }
+};
+inline std::string normalized(std::string code){
+    code.erase(std::remove(code.begin(),code.end(),'\''),code.end());
+    if(code.size()>128||code.find_first_not_of("abcdefghijklmnopqrstuvwxyz")!=std::string::npos)return {};
+    return code;
+}
+// Published alongside one engine generation. A partial decoder result must
+// always keep its own select operation and its remaining syllables.
+struct PersonalRows {
+    struct Entry {
+        std::string text;
+        size_t source;
+        bool complete;
+        Json record=nullptr;
+    };
+    std::vector<Entry> entries;
+    std::string code;
+    uint64_t revision=0;
+    bool available=false;
+    std::vector<unsigned> flags()const{
+        std::vector<unsigned> out;
+        if(available)for(auto &entry:entries){
+            unsigned bits=entry.complete?4u:0u;
+            if(!entry.record.is_null()){
+                if(entry.record.at("pinned").get<bool>())bits|=1;
+                if(entry.record.at("learned").get<bool>())bits|=2;
+            }
+            out.push_back(bits);
+        }
+        return out;
+    }
+    void project(Json &state,bool enabled,LibraryWorker &worker){
+        entries.clear();available=false;
+        code=normalized(state.value("code",""));
+        auto &words=state.at("candidates");
+        for(size_t i=0;i<words.size();++i){
+            const bool full=state.contains("complete")&&i<state.at("complete").size()&&
+                            state.at("complete").at(i).get<bool>();
+            entries.push_back({words[i].get<std::string>(),i,full});
+        }
+        if(!enabled||code.empty())return;
+        auto result=worker.bounded({{"op","lookup"},{"code",code}});
+        if(result.contains("error"))return;
+        available=true;revision=result.at("version").get<uint64_t>();
+        std::vector<Entry> priority,recent;
+        for(auto &row:result.at("rows")){
+            auto value=row.at("text").get<std::string>();
+            auto found=std::find_if(entries.begin(),entries.end(),[&](const Entry &e){return e.text==value;});
+            const bool promote=row.at("pinned").get<bool>()||!row.at("learned").get<bool>();
+            if(found!=entries.end()&&!promote){
+                if(found->complete)found->record=row;
+                continue;
+            }
+            Entry entry{value,SIZE_MAX,true,row};
+            if(found!=entries.end()){
+                if(found->complete)entry.source=found->source;
+                entries.erase(found);
+            }
+            if(promote)priority.push_back(std::move(entry));
+            else recent.push_back(std::move(entry));
+        }
+        entries.insert(entries.begin()+std::min<size_t>(5,entries.size()),recent.begin(),recent.end());
+        entries.insert(entries.begin(),priority.begin(),priority.end());
+        if(entries.size()>40)entries.resize(40);
+        words=Json::array();state.erase("complete");
+        for(auto &entry:entries)words.push_back(entry.text);
+    }
+    Json change(const std::string &action,size_t index)const{
+        if(!available||index>=entries.size())return nullptr;
+        auto &entry=entries[index];
+        if(action=="delete"&&!entry.record.is_null()&&entry.record.at("learned").get<bool>())
+            return {{"op","delete"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}};
+        if((action=="pin"||action=="unpin")&&entry.complete)
+            return {{"op","candidate"},{"code",code},{"text",entry.text},{"pinned",action=="pin"},{"version",revision}};
+        return nullptr;
+    }
+};
+}

@@ -20,11 +20,11 @@ target_compile_options(ZapIMETsf PRIVATE /W4 /utf-8 /EHsc)
 target_link_libraries(ZapIMETsf PRIVATE nlohmann_json::nlohmann_json
   ole32 oleaut32 uuid advapi32 shell32 user32 bcrypt)
 foreach(host ZapIMEHost ZapIMEHostBaseline)
-  add_executable(${host} ZapIMEHost.cpp)
+  add_executable(${host} ZapIMEHost.cpp LibraryManager.cpp)
   target_compile_definitions(${host} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
   target_compile_options(${host} PRIVATE /W4 /utf-8 /EHsc)
   target_link_libraries(${host} PRIVATE zapime-core nlohmann_json::nlohmann_json
-    ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 bcrypt userenv ws2_32 ntdll secur32 crypt32)
+    ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 comctl32 bcrypt userenv ws2_32 ntdll secur32 crypt32)
 endforeach()
 target_compile_definitions(ZapIMEHostBaseline PRIVATE ZAP_BASELINE)
 add_executable(ZapIMEWindowsTests tests/NativeTests.cpp)
@@ -37,6 +37,7 @@ add_test(NAME windows-native-com-and-engine COMMAND ZapIMEWindowsTests)
 add_executable(ZapIMEWindowsProfileProbe tests/ProfileProbe.cpp)
 target_compile_options(ZapIMEWindowsProfileProbe PRIVATE /W4 /utf-8 /EHsc)
 target_compile_definitions(ZapIMEWindowsProfileProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
-target_link_libraries(ZapIMEWindowsProfileProbe PRIVATE ole32 oleaut32 uuid advapi32 shell32 user32)
+target_link_libraries(ZapIMEWindowsProfileProbe PRIVATE zapime-core nlohmann_json::nlohmann_json
+  ole32 oleaut32 uuid advapi32 shell32 user32 bcrypt userenv ws2_32 ntdll secur32 crypt32)
 add_custom_command(TARGET ZapIMETsf POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy "${json_SOURCE_DIR}/LICENSE.MIT" "$<TARGET_FILE_DIR:ZapIMETsf>/nlohmann-json-LICENSE.MIT")
