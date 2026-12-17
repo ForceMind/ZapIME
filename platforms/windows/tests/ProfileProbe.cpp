@@ -643,7 +643,19 @@ static int editorTest(bool personal){
             auto split=label.find(L" 你今天  ");
             require(split!=std::wstring::npos&&split>0&&label[split-1]>=L'2'&&label[split-1]<=L'5',"partial_choice");
             key(static_cast<WORD>(label[split-1]));
-            require(body()==prior+L"你今天henkaix"&&popupText().find(L"1 很开心  ")==0,"partial_shows_remainder");
+            // The edit is synchronous. Its candidate frame is published on the
+            // separate popup thread. Never replay selection or accept the old frame.
+            auto remainder=prior+L"你今天henkaix";
+            auto firstFrame=popupText();
+            auto deadline=GetTickCount64()+80;
+            while(body()==remainder&&popupText()==label&&GetTickCount64()<deadline)pumpFor(10);
+            verifyFocus();
+            auto currentFrame=popupText();
+            std::cout<<"profile_probe partial_finish="<<finish<<" body_match="<<(body()==remainder)
+                     <<" old_frame="<<(firstFrame==label)<<" visible="<<(popup()!=nullptr)
+                     <<" label_match="<<(currentFrame.find(L"1 很开心  ")==0)<<"\n";
+            require(body()==remainder,"partial_editor_remainder");
+            require(currentFrame.find(L"1 很开心  ")==0,"partial_shows_remainder");
             key(static_cast<WORD>(finish));
             require(body()==prior+(finish==VK_SPACE?L"你今天很开心":L"你今天")&&!popup(),"partial_commit_or_cancel");
         }
