@@ -446,17 +446,38 @@ static int editorTest(){
         key(VK_NEXT);auto second=popupText();
         require(second!=first&&second.find(L"1 ")==0&&body().find(L"UI")==0,"next_page");
         key(VK_PRIOR);require(popupText()==first,"previous_page");
-        auto mouse=[&](int x,UINT msg){
+        auto mouse=[&](int x,UINT msg,int y=23){
             HWND h=popup();require(h!=nullptr,"popup_mouse_target");
             RECT r{};GetClientRect(h,&r);auto d=GetDpiForWindow(h);
-            require(r.bottom==zapui::px(46,d),"popup_height");
-            int at=x<0?r.right+zapui::px(x,d):zapui::px(x,d);
-            SendMessageW(h,msg,msg==WM_LBUTTONDOWN?MK_LBUTTON:0,MAKELPARAM(at,r.bottom/2));
+            int margin=zapui::px(16,d),height=r.bottom-2*margin;
+            bool expanded=popupText().find(L'\n')!=std::wstring::npos;
+            require(expanded?(height==zapui::px(50,d)+zapui::px(40,d)||
+                              height==zapui::px(50,d)+2*zapui::px(40,d)):
+                             height==zapui::px(46,d),"popup_height");
+            int at=x<0?r.right-margin+zapui::px(x,d):margin+zapui::px(x,d);
+            SendMessageW(h,msg,msg==WM_LBUTTONDOWN?MK_LBUTTON:0,MAKELPARAM(at,margin+zapui::px(y,d)));
             pumpFor(50);verifyFocus();
         };
         auto click=[&](int x){mouse(x,WM_LBUTTONDOWN);mouse(x,WM_LBUTTONUP);};
-        click(-50);require(popupText()==second,"mouse_next");
-        click(-78);require(popupText()==first,"mouse_prev");
+        auto expand=[&]{
+            click(-50);
+            auto text=popupText();
+            auto endWord=second.find(L"  ",2);
+            require(endWord!=std::wstring::npos&&text.find(first+L"\n"+second.substr(2,endWord-2))==0,
+                    "expanded_preserves_first_and_shows_more");
+            return text;
+        };
+        auto unfolded=expand();
+        RECT surface{};auto windowBar=popup();
+        require(GetWindowRect(windowBar,&surface)&&
+                SendMessageW(windowBar,WM_NCHITTEST,0,MAKELPARAM(surface.left+1,surface.top+1))==HTTRANSPARENT,
+                "transparent_shadow");
+        click(-50);require(popupText()==unfolded,"already_expanded");
+        click(-78);require(popupText()==first,"collapse_keeps_page");
+        click(-78);require(popupText()==first,"already_collapsed");
+        expand();key(VK_NEXT);require(popupText().find(second)==0,"expanded_keyboard_next");
+        key(VK_PRIOR);require(popupText().find(first)==0,"expanded_keyboard_previous");
+        if(popupText()!=first)click(-78);
         mouse(32,WM_LBUTTONDOWN);key(VK_BACK);key('O');mouse(32,WM_LBUTTONUP);
         require(popupText()==first&&candidateVisible(),"stale_click_after_refresh");
         mouse(32,WM_LBUTTONDOWN);key(VK_NEXT);mouse(32,WM_LBUTTONUP);
@@ -472,6 +493,15 @@ static int editorTest(){
             return body();
         };
         auto selectedPage=commitPage(VK_SPACE);
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
+        compose();expand();
+        mouse(32,WM_LBUTTONDOWN,67);mouse(32,WM_LBUTTONUP,67);
+        require(body().find(L"UI"+second.substr(2,second.find(L"  ",2)-2))==0,"expanded_first_extra_prefix");
+        if(popup())key(VK_SPACE);
+        require(body()==selectedPage&&!popup(),"expanded_click_matches_next_page");
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
+        compose();expand();key('2');require(body()==L"UI你好吗"&&!popup(),"expanded_digit_first_row");
+        std::cout<<"PASS candidate expand and collapse, extra row selection and first row digits\n";
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
         compose();key(VK_NEXT);require(commitPage('1')==selectedPage,"page_digit_matches_space");
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});

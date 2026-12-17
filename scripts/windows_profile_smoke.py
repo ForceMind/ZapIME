@@ -51,6 +51,7 @@ def main():
             or "PASS candidate DPI 144, edge placement, narrow pages and palettes" not in lines
             or "PASS candidate mode hints, immediate dismissal and timeout" not in lines
             or "PASS continuous candidate updates without hiding, including backspace and explicit dismissal" not in lines
+            or "PASS candidate expand and collapse, extra row selection and first row digits" not in lines
             or "PASS candidate keyboard and mouse pages, stale clicks, selection and blur" not in lines
             or "PASS temporary Chinese user-language fixture restored and verified" not in result.stdout):
         raise SystemExit("TSF profile registration/activation/cleanup failed; inspect raw profile-probe.log")
