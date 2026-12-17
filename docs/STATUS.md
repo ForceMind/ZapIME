@@ -1,6 +1,6 @@
 # ZapIME 项目执行状态
 
-2026-12-16 · Windows #40 代码 `e4e3e03` 通过独立 RichEdit 的左右 Shift 切换、大写直通、拼音混输、选区快捷键和清理检查。候选窗已交付[视觉稿](design/windows-candidates-preview.png)，等待确认。[验收记录](WINDOWS_NATIVE.md)
+2026-12-16 · Windows #40 代码 `e4e3e03` 通过独立 RichEdit 的左右 Shift 切换、大写直通、拼音混输、选区快捷键和清理检查。候选窗日夜视觉已确认，[选词、翻页、切换提示与定位线稿](WINDOWS_NATIVE.md)待交互确认，尚未实现新版窗口。
 
 2026-12-16 · Windows #40 在 GitHub 托管的 Windows Server 2025 x64 上通过系统输入验收。首次通过 `6067b42`，原工作流复验 `33887cb` 读回微软拼音切换至 ZapIME，独立 RichEdit 中 nihao → 1 → 你好，失焦仍保留。临时注册已清理，原用户语言列表已恢复。尚无个人电脑或正式安装包验收。[过程及证据](WINDOWS_NATIVE.md)
 

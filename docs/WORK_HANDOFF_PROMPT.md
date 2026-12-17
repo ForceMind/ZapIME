@@ -1,6 +1,6 @@
 # ZapIME（闪电输入法）完整工程接管与自主持续开发工作指令
 
-Windows 最新代码 `e4e3e03`，Actions 49966365130 已验证混输。保留按住 Shift 不切换、单按松开切换和原拼音保留测试。候选窗只完成了 QQ 日夜色与布丁桌面布局方向的[效果图](design/windows-candidates-preview.png)，视觉确认后再出线稿及交互。
+Windows 最新代码 `e4e3e03`，Actions 49966365130 已验证混输。保留按住 Shift 不切换、单按松开切换和原拼音保留测试。候选窗 QQ 日夜色与布丁桌面布局已确认，[两张线稿与交互说明](WINDOWS_NATIVE.md)待确认。重点确认数字 6–9 的行为变化。确认交互后再实现窗口。
 
 Windows #40 接续先读 [Windows 验收记录](WINDOWS_NATIVE.md)。Actions 49846256603 已通过微软拼音对照、ZapIME 进程切换及独立 RichEdit 上屏。保留显式启用、独立进程读回、真实编辑器和清理检查。个人设备、其它应用及发布验收仍单列。
 
