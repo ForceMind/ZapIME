@@ -75,6 +75,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     DWORD sourceCookie=TF_INVALID_COOKIE;
     uint64_t handle=0;
     bool english=false, ending=false;
+    ComPtr<ITfContext> shiftContext;
+    static bool shiftKey(WPARAM key){return key==VK_SHIFT||key==VK_LSHIFT||key==VK_RSHIFT;}
+    static bool shortcut(){
+        return GetKeyState(VK_CONTROL)<0||GetKeyState(VK_MENU)<0||
+               GetKeyState(VK_LWIN)<0||GetKeyState(VK_RWIN)<0;
+    }
     HWND candidate=nullptr;
     Json view=Json::object();
     bool composing() const {return view.contains("code") && !view["code"].get<std::string>().empty();}
@@ -90,14 +96,15 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(candidate)ShowWindow(candidate,SW_HIDE);
     }
     void cancelContext() {
+        shiftContext.Reset();
         if(activeContext && composition && client!=TF_CLIENTID_NULL){
             auto edit=new(std::nothrow) Edit(this,activeContext.Get(),{{"op","reset"}});
             if(edit){HRESULT result=E_FAIL;activeContext->RequestEditSession(client,edit,TF_ES_SYNC|TF_ES_READWRITE,&result);edit->Release();}
         }
         reset();composition.Reset();activeContext.Reset();
     }
-    bool allowed(ITfContext *context,WPARAM key) {
-        if(!handle || !context || GetKeyState(VK_CONTROL)<0 || GetKeyState(VK_MENU)<0)return false;
+    bool editable(ITfContext *context) {
+        if(!handle || !context || shortcut())return false;
         ComPtr<ITfCompartmentMgr> compartments;
         if(FAILED(context->QueryInterface(IID_PPV_ARGS(&compartments))))return false;
         for(const GUID *id : {&GUID_COMPARTMENT_KEYBOARD_DISABLED,&GUID_COMPARTMENT_EMPTYCONTEXT}){
@@ -108,10 +115,32 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
                 VariantClear(&value);if(disabled)return false;
             }
         }
+        return true;
+    }
+    bool rawLetter(WPARAM key) const {
+        return key>='A'&&key<='Z'&&(GetKeyState(VK_SHIFT)<0||(GetKeyState(VK_CAPITAL)&1));
+    }
+    bool allowed(ITfContext *context,WPARAM key) {
+        if(!editable(context)||shiftKey(key))return false;
         if(key==VK_SPACE && GetKeyState(VK_SHIFT)<0)return true;
         if(english)return false;
+        if(rawLetter(key))return activeContext.Get()==context&&composing();
+        if(GetKeyState(VK_SHIFT)<0)return false;
         // 旧文档的组字不能让新文档首个空格、数字或标点被误吞。
         return (key>='A' && key<='Z') || (activeContext.Get()==context && composing() && (key==VK_SPACE || key==VK_RETURN || key==VK_BACK || key==VK_ESCAPE || !typed(key).empty()));
+    }
+    HRESULT editNow(ITfContext *context,Json op){
+        auto edit=new(std::nothrow) Edit(this,context,std::move(op));if(!edit)return E_OUTOFMEMORY;
+        HRESULT result=E_FAIL;
+        HRESULT hr=context->RequestEditSession(client,edit,TF_ES_SYNC|TF_ES_READWRITE,&result);
+        edit->Release();
+        return FAILED(hr)?hr:result;
+    }
+    bool toggle(ITfContext *context){
+        if(activeContext.Get()==context&&composing()&&
+           editNow(context,{{"op","command"},{"name","CommitRaw"}})!=S_OK)return false;
+        english=!english;
+        return true;
     }
     void showCandidates(TfEditCookie cookie,ITfContext *context,ITfRange *range) {
         if(!composing() || !view.contains("candidates") || view["candidates"].empty()){if(candidate)ShowWindow(candidate,SW_HIDE);return;}
@@ -159,6 +188,7 @@ public:
         }catch(...){Deactivate();return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
+        shiftContext.Reset();english=false;
         if(source && sourceCookie!=TF_INVALID_COOKIE)source->UnadviseSink(sourceCookie);
         sourceCookie=TF_INVALID_COOKIE;source.Reset();
         if(keys && client!=TF_CLIENTID_NULL)keys->UnadviseKeyEventSink(client);
@@ -167,16 +197,35 @@ public:
         view.clear();if(candidate){DestroyWindow(candidate);candidate=nullptr;}return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {try{if(!foreground)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
-    HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
-        if(!eaten)return E_POINTER;try{*eaten=allowed(context,key);return S_OK;}catch(...){*eaten=FALSE;return E_FAIL;}
+    HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *context,WPARAM key,LPARAM flags,BOOL *eaten) override {
+        if(!eaten)return E_POINTER;*eaten=FALSE;
+        try{
+            // Pass Shift through. TSF need not send OnKeyDown for a shortcut.
+            if(shiftKey(key)){
+                if(!(flags&(1LL<<30))){
+                    shiftContext.Reset();
+                    if(editable(context)&&!(GetKeyState(VK_LSHIFT)<0&&GetKeyState(VK_RSHIFT)<0))shiftContext=context;
+                }
+                return S_OK;
+            }
+            shiftContext.Reset();
+            *eaten=allowed(context,key);return S_OK;
+        }catch(...){shiftContext.Reset();return E_FAIL;}
     }
-    HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
+    HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext *context,WPARAM key,LPARAM flags,BOOL *eaten) override {
         if(!eaten)return E_POINTER;*eaten=FALSE;
         try {
+            if(!shiftKey(key))shiftContext.Reset();
             if(!allowed(context,key))return S_OK;
+            if(key==VK_SPACE&&GetKeyState(VK_SHIFT)<0){
+                *eaten=(flags&(1LL<<30))||toggle(context);return S_OK;
+            }
             if(activeContext.Get()!=context){cancelContext();activeContext=context;}
             Json op;
-            if(key==VK_SPACE && GetKeyState(VK_SHIFT)<0){op={{"op","command"},{"name","CommitRaw"}};}
+            if(rawLetter(key)){
+                auto text=typed(key);if(text.empty())return S_OK;
+                op={{"op","command"},{"name","CommitRaw"},{"suffix",text}};
+            }
             else if(key==VK_ESCAPE)op={{"op","reset"}};
             else if(key==VK_BACK)op={{"op","command"},{"name","Backspace"}};
             else if(key==VK_RETURN)op={{"op","command"},{"name","CommitRaw"}};
@@ -185,27 +234,35 @@ public:
                 if(static_cast<size_t>(key-'1')>=view["candidates"].size()){*eaten=TRUE;return S_OK;}
                 op={{"op","select"},{"index",key-'1'},{"generation",view["generation"]}};
             }else {auto text=typed(key);if(text.empty())return S_OK;op={{"op","key"},{"text",text}};}
-            auto edit=new(std::nothrow) Edit(this,context,std::move(op));if(!edit)return E_OUTOFMEMORY;
-            HRESULT result=E_FAIL;
-            auto hr=context->RequestEditSession(client,edit,TF_ES_SYNC|TF_ES_READWRITE,&result);edit->Release();
-            if(SUCCEEDED(hr)&&SUCCEEDED(result)){*eaten=TRUE;if(key==VK_SPACE&&GetKeyState(VK_SHIFT)<0)english=!english;}
-            else reset();
+            *eaten=editNow(context,std::move(op))==S_OK;
             return S_OK;
         }catch(...){return E_FAIL;}
     }
-    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext *,WPARAM,LPARAM,BOOL *eaten) override {if(!eaten)return E_POINTER;*eaten=FALSE;return S_OK;}
-    HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext *,WPARAM,LPARAM,BOOL *eaten) override {if(!eaten)return E_POINTER;*eaten=FALSE;return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
+        if(!eaten)return E_POINTER;
+        *eaten=shiftKey(key)&&context&&shiftContext.Get()==context&&!shortcut();
+        if(!*eaten)shiftContext.Reset();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
+        if(!eaten)return E_POINTER;*eaten=FALSE;
+        bool tap=shiftKey(key)&&context&&shiftContext.Get()==context;
+        shiftContext.Reset();
+        try{if(tap&&editable(context))*eaten=toggle(context);return S_OK;}catch(...){return E_FAIL;}
+    }
     HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext *,REFGUID,BOOL *eaten) override {if(!eaten)return E_POINTER;*eaten=FALSE;return S_OK;}
     HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr *) override{return S_OK;}
     HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr *) override{return S_OK;}
     HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr *,ITfDocumentMgr *) override {try{cancelContext();return S_OK;}catch(...){return E_FAIL;}}
     HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext *) override {return S_OK;}
-    HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext *context) override {try{if(activeContext.Get()==context)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
+    HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext *context) override {try{shiftContext.Reset();if(activeContext.Get()==context)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
     HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie,ITfComposition *) override {try{if(!ending){composition.Reset();reset();}return S_OK;}catch(...){return E_FAIL;}}
 
     HRESULT apply(TfEditCookie cookie,ITfContext *context,const Json &op) {
         if(activeContext.Get()!=context)return E_ABORT;
-        auto next=request(handle,op);if(next.contains("error"))return E_FAIL;
+        auto operation=op;
+        operation.erase("suffix");
+        auto next=request(handle,operation);if(next.contains("error"))return E_FAIL;
         const bool committed=next.contains("commit")&&next["commit"].is_string();
         auto preedit=next.value("preedit",std::string());
         // 空组字的中英切换不能对编辑器选区执行 SetText("")，否则会误删选中正文。
@@ -220,6 +277,10 @@ public:
         }
         if(FAILED(hr))return hr;
         auto text=wide(committed?next["commit"].get<std::string>():preedit);
+        if(op.contains("suffix")){
+            if(!committed)return E_FAIL;
+            text+=wide(op.at("suffix").get<std::string>());
+        }
         hr=range->SetText(cookie,0,text.data(),static_cast<LONG>(text.size()));if(FAILED(hr))return hr;
         if((committed||preedit.empty())&&composition){ending=true;hr=composition->EndComposition(cookie);ending=false;composition.Reset();if(FAILED(hr))return hr;}
         else if(!preedit.empty()&&!composition){ComPtr<ITfContextComposition> composer;hr=context->QueryInterface(IID_PPV_ARGS(&composer));if(SUCCEEDED(hr))hr=composer->StartComposition(cookie,range.Get(),this,&composition);if(FAILED(hr))return hr;}

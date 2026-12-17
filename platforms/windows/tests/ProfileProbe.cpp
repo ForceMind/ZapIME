@@ -306,6 +306,52 @@ static int editorTest(){
         SetFocus(window.focusWindow);pumpFor(100);
         require(GetFocus()!=window.focusEdit&&body()==L"你好","editor_committed_after_blur");
         std::cout<<"PASS independent RichEdit TSF composition, candidate 1 and committed text after blur\n";
+        SetFocus(window.focusEdit);pumpFor(100);verifyFocus();
+        SendMessageW(window.focusEdit,EM_SETSEL,2,2);
+        auto shifted=[&](WORD shift,std::initializer_list<WORD> letters){
+            verifyFocus();
+            std::vector<INPUT> events;
+            auto add=[&](WORD vk,DWORD flags){
+                INPUT k{};k.type=INPUT_KEYBOARD;k.ki.wVk=vk;
+                k.ki.wScan=static_cast<WORD>(MapVirtualKeyW(vk,MAPVK_VK_TO_VSC));k.ki.dwFlags=flags;
+                events.push_back(k);
+            };
+            add(shift,0);
+            for(WORD vk:letters){add(vk,0);add(vk,KEYEVENTF_KEYUP);}
+            add(shift,KEYEVENTF_KEYUP);
+            auto count=static_cast<UINT>(events.size());
+            require(SendInput(count,events.data(),sizeof(INPUT))==count,"editor_shift_chord");
+            pumpFor(250);verifyFocus();
+        };
+        shifted(VK_LSHIFT,{'U','I'});
+        require(body()==L"你好UI"&&!candidateVisible(),"held_shift_UI");
+        auto chinese=[&](const std::wstring &prefix){
+            for(char k:std::string("NIHAO"))key(static_cast<WORD>(k));
+            require(candidateVisible(),"chinese_after_shift");key(VK_SPACE);
+            require(body()==prefix+L"你好"&&!candidateVisible(),"chinese_commit_after_shift");
+        };
+        chinese(L"你好UI");
+        std::cout<<"PASS held Shift UI and unchanged Chinese mode\n";
+        key(VK_LSHIFT);key('A');key('B');key(VK_SPACE);
+        require(body()==L"你好UI你好ab ","left_shift_english");
+        key(VK_RSHIFT);chinese(L"你好UI你好ab ");
+        std::cout<<"PASS left and right bare Shift switch English and Chinese\n";
+        key('N');key('I');shifted(VK_RSHIFT,{'U','I'});
+        require(body()==L"你好UI你好ab 你好niUI","mixed_preedit_shift");
+        key('H');key('I');key(VK_LSHIFT);key('X');key(VK_SPACE);
+        require(body()==L"你好UI你好ab 你好niUIhix ","bare_shift_preserves_preedit");
+        shifted(VK_LSHIFT,{VK_SPACE});
+        shifted(VK_LSHIFT,{'1'});chinese(L"你好UI你好ab 你好niUIhix !");
+        std::cout<<"PASS mixed preedit, Shift+Space and shifted punctuation\n";
+        auto prior=body();key('N');key('I');key(VK_ESCAPE);
+        require(body()==prior,"escape_cancel");
+        key('U');key('I');key(VK_RETURN);require(body()==prior+L"ui","return_raw");
+        key('N');key(VK_BACK);require(body()==prior+L"ui","backspace_empty");
+        require(!(GetKeyState(VK_CAPITAL)&1),"unexpected_caps_state");
+        key(VK_CAPITAL);key('U');key('I');key(VK_CAPITAL);
+        require(body()==prior+L"uiUI"&&!(GetKeyState(VK_CAPITAL)&1),"caps_lock_direct");
+        chinese(prior+L"uiUI");
+        std::cout<<"PASS Escape, Enter raw, Backspace and Caps Lock passthrough\n";
         passed=true;
     }catch(const std::exception &e){std::cerr<<"FAIL editor "<<e.what()<<"\n";}
     if(restore){
