@@ -9,7 +9,7 @@
 namespace zapipc {
 using Json=nlohmann::json;
 constexpr UINT picked=WM_APP+181;
-constexpr uint32_t protocol=3;
+constexpr uint32_t protocol=4;
 constexpr size_t capacity=256*1024;
 // Per activation, unnamed, no network endpoint. There is one in-flight request
 // per apartment. Events publish the request and reply, never WM_COPYDATA.
@@ -19,6 +19,7 @@ struct Channel {
     volatile LONG phase;
     uint64_t target;
     DWORD owner;
+    alignas(8) volatile LONG64 routing;
     char payload[capacity];
     void write(const Json &value){
         auto bytes=value.dump();

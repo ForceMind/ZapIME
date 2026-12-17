@@ -129,6 +129,26 @@ impl InputSession {
             return self.request(&json!({"op":"personal_edit","id":id,"operation_id":Uuid::new_v4(),"expected_revision":revision,"content":{"type":"candidate_rule","scheme":"pinyin","code":code,"text":text,"position":1}}));
         }
         let result = match request["op"].as_str().unwrap_or("") {
+            #[cfg(target_os = "windows")]
+            "windows_options" => {
+                let Some(candidates) = self.windows_candidates.as_mut().filter(|_| !self.nine_key)
+                else {
+                    return json!({"error":"unsupported_windows_session"});
+                };
+                let Some(options) = windows_candidates::Options::parse(request) else {
+                    return json!({"error":"invalid_windows_options"});
+                };
+                let snapshot = self.engine.snapshot();
+                if !snapshot.preedit.is_empty() || !snapshot.editing_text.is_empty() {
+                    return json!({"error":"composition_active"});
+                }
+                match candidates.configure(&mut self.engine, options) {
+                    Ok(true) => self.generation += 1,
+                    Ok(false) => {}
+                    Err(error) => return json!({"error":error}),
+                }
+                return self.view(KeyResult::handled());
+            }
             "layout" => {
                 let enabled = match request["name"].as_str() {
                     Some("nine_key") => true,
@@ -357,6 +377,13 @@ impl InputSession {
         #[cfg(target_os = "windows")]
         if !self.nine_key {
             if let Some(candidates) = &self.windows_candidates {
+                if !candidates.options.mixed {
+                    rows.retain(|row| {
+                        row.1.is_none_or(|index| {
+                            !windows_candidates::uses_initials(&snapshot.candidates[index])
+                        })
+                    });
+                }
                 for (text, position) in &candidates.suggestions {
                     let row = rows
                         .iter()

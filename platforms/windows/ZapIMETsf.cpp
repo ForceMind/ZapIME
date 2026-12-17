@@ -4,13 +4,13 @@
 #include <windows.h>
 #include <msctf.h>
 #include <ctffunc.h>
+#include <shlobj.h>
 #include <initguid.h>
 #include <inputscope.h>
 #include <chrono>
 #include <commctrl.h>
 #include <richedit.h>
 #pragma comment(lib,"comctl32.lib")
-#include <shlobj.h>
 #include <wrl/client.h>
 #include <atomic>
 #include <filesystem>
@@ -19,6 +19,7 @@
 #include <nlohmann/json.hpp>
 #include "Identity.h"
 #include "Session.h"
+#include "Settings.h"
 #include "ChineseMarks.h"
 using Microsoft::WRL::ComPtr;
 using Json = nlohmann::json;
@@ -66,7 +67,25 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     static constexpr UINT caretMessage=WM_APP+89;
     TfClientId client=TF_CLIENTID_NULL;
     DWORD sourceCookie=TF_INVALID_COOKIE;
-    bool english=false, ending=false,chineseMarks=true;
+    bool english=false, ending=false,chineseMarks=true,defaultMarks=true;
+    int shiftSide=0,markCombo=0x100+VK_OEM_PERIOD,clipCombo=0x300+VK_OEM_1;
+    void syncRouting(bool activation=false){
+        if(!session||(!activation&&(composition||composing()||quick)))return;
+        const auto keysNow=session->keyboard();
+        if(!keysNow)return;
+        auto mark=static_cast<int>(keysNow&0x7ff);
+        auto clip=static_cast<int>((keysNow>>11)&0x7ff);
+        if(!zapset::validChord(mark)||!zapset::validChord(clip)||mark==clip)return;
+        shiftSide=static_cast<int>((keysNow>>22)&3);
+        markCombo=mark;clipCombo=clip;
+        if(activation)english=(keysNow&(1LL<<24))!=0;
+        const bool marks=(keysNow&(1LL<<25))!=0;
+        if(activation||marks!=defaultMarks)chineseMarks=marks;
+        defaultMarks=marks;
+    }
+    static bool recording(){
+        auto h=GetFocus();return h&&GetPropW(h,L"ZapIME.RecordShortcut");
+    }
     // Some editors omit standalone modifier events from the TSF key sink.
     // Observe only this TIP's UI thread. Never consume a host message.
     inline static thread_local Service *shiftOwner=nullptr;
@@ -81,7 +100,10 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     static LRESULT CALLBACK observeShift(int code,WPARAM key,LPARAM flags){
         Service *s=shiftOwner;
         if(code==HC_ACTION&&s){
-            if(!shiftKey(key)||shortcut()){
+            if(shiftKey(key))s->syncRouting();
+            const bool right=key==VK_RSHIFT||((flags>>16)&0xff)==0x36;
+            const bool wrongSide=!s->quick&&s->shiftSide&&s->shiftSide!=(right?2:1);
+            if(!shiftKey(key)||shortcut()||wrongSide||recording()){
                 s->shiftFocus=nullptr;
                 if(!(flags&(1LL<<31))&&s->hint)PostMessageW(s->signalWindow,WM_APP+88,0,0);
             }else if(flags&(1LL<<31)){
@@ -96,7 +118,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     void finishTap(){
         HWND focus=pendingFocus;pendingFocus=nullptr;
-        if(!focus||focus!=GetFocus()||!manager)return;
+        if(!focus||focus!=GetFocus()||!manager||recording())return;
         if(quick){forwardQuick(VK_SHIFT,"");return;}
         ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> context;
         if(manager->GetFocus(&doc)==S_OK&&doc&&doc->GetTop(&context)==S_OK&&editable(context.Get()))
@@ -261,10 +283,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     std::string pendingTerm;
     static constexpr UINT manageMessage=WM_APP+90;
     static constexpr UINT changedMessage=WM_APP+91;
-    static bool clipChord(WPARAM k){
-        return k==VK_OEM_1&&GetKeyState(VK_CONTROL)<0&&GetKeyState(VK_SHIFT)<0&&
-               GetKeyState(VK_MENU)>=0&&GetKeyState(VK_LWIN)>=0&&GetKeyState(VK_RWIN)>=0;
-    }
+    bool clipChord(WPARAM k)const{return zapset::chord(k)==clipCombo;}
     static bool safeWindow(HWND h){
         if(!h||GetAncestor(h,GA_ROOT)!=GetForegroundWindow()||GetPropW(h,L"ZapIME.PrivateEdit"))return false;
         wchar_t name[96]{};
@@ -381,7 +400,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     void openManager(bool clipboard){
         auto term=std::move(pendingTerm);pendingTerm.clear();
         if(!session||!safeWindow(GetFocus())||!activeContext||(!clipboard&&term.empty()))return;
-        session->manage(clipboard,clipboard?std::string():term);
+        session->manage(clipboard,clipboard?std::string():term,fs::path(modulePath()).u8string());
     }
     void takePick(){
         if(!session)return;
@@ -460,10 +479,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     bool rawLetter(WPARAM key) const {
         return key>='A'&&key<='Z'&&(GetKeyState(VK_SHIFT)<0||(GetKeyState(VK_CAPITAL)&1));
     }
-    static bool punctuationShortcut(WPARAM key){
-        return key==VK_OEM_PERIOD&&GetKeyState(VK_CONTROL)<0&&GetKeyState(VK_SHIFT)>=0&&
-               GetKeyState(VK_MENU)>=0&&GetKeyState(VK_LWIN)>=0&&GetKeyState(VK_RWIN)>=0;
-    }
+    bool punctuationShortcut(WPARAM key)const{return zapset::chord(key)==markCombo;}
     static bool editKey(WPARAM key){
         return key==VK_LEFT||key==VK_RIGHT||key==VK_HOME||key==VK_END||key==VK_DELETE;
     }
@@ -476,6 +492,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         return composing()&&view.contains("candidates")&&!view.at("candidates").empty();
     }
     bool allowed(ITfContext *context,WPARAM key) {
+        if(!context||recording())return false;
         if(quick)return !shiftKey(key)&&!shortcut()&&key!=VK_MENU&&key!=VK_CONTROL&&key!=VK_LWIN&&key!=VK_RWIN;
         if(clipChord(key))return !secureMode&&!composing()&&!composition&&safeWindow(GetFocus())&&editable(context,true);
         const bool toggleMark=punctuationShortcut(key);
@@ -601,6 +618,7 @@ public:
             if(FAILED(hr)){Deactivate();return hr;}
             startShiftObserver();
             if(shiftOwner!=this||!ensureSession()){Deactivate();return E_FAIL;}
+            syncRouting(true);
             return S_OK;
         }catch(...){Deactivate();return E_FAIL;}
     }
@@ -617,6 +635,7 @@ public:
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
         if(!eaten)return E_POINTER;*eaten=FALSE;
         try{
+            syncRouting();
             if(!shiftKey(key))shiftFocus=nullptr;
             if(pendingFocus)finishTap();
             if(!shiftKey(key))dismissHint();

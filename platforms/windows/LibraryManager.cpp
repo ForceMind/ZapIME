@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define NOMINMAX
 #include "Library.h"
+#include "Settings.h"
+#include "SettingsDialog.h"
+#include "Version.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <array>
@@ -21,6 +24,8 @@ constexpr wchar_t managerClass[]=L"ZapIME.LibraryManager", dialogClass[]=L"ZapIM
 constexpr int wordNav=101, clipNav=102, primary=103, search=104, tab0=105, tab1=106, tab2=107;
 constexpr int clearRecords=108, undo=109, retry=110, previous=111, next=112, status=113, locate=114;
 constexpr int dlgText=201, dlgCode=202, dlgSave=203, dlgCancel=204, dlgDuplicate=205;
+constexpr int settingsNav=301, settingsAction=310, settingsRetry=311, settingsStatus=312;
+constexpr const wchar_t *settingsTitles[]={L"常规",L"外观",L"快捷键",L"隐私",L"关于"};
 constexpr int rowBase=1000, summaryBase=1500, pageSize=6, maxClipboard=8192;
 constexpr uint64_t dayMs=86400000;
 
@@ -154,7 +159,7 @@ std::wstring issue(const Json &reply){
     return L"操作未完成，请重试。";
 }
 
-enum class Task { list, get, mutation, edit, clear, revert, clipboard };
+enum class Task { list, get, mutation, edit, clear, revert, clipboard, settingsRead, settingsSave, about };
 struct Result { Task kind; Json value; };
 class Worker {
     using Job=std::pair<Task,std::function<Json()>>;
@@ -199,6 +204,14 @@ public:
 class Manager {
     struct Page { std::wstring query; size_t tab=0,part=0; std::string id; };
     HWND window=nullptr,dialog=nullptr;
+    int settingsPage=-1;
+    bool settingsKnown=false,settingsBusy=false,settingsWriting=false,settingsRetryable=false;
+    bool demoExpanded=false,fontDragging=false;
+    int previewFont=20;
+    zapset::Settings settings;
+    std::optional<zapset::Settings> retryDraft;
+    std::wstring settingsNotice;
+    Json sessionInfo,versions=Json::object();
     std::unique_ptr<Worker> worker;
     std::array<Page,2> pages{};
     bool clip=false,loading=false,busy=false,ready=false,deferred=false,internal=false,dark=false;
@@ -247,6 +260,15 @@ class Manager {
         if(msg==WM_NCDESTROY){
             RemoveWindowSubclass(hwnd,editProc,1);
             RemovePropW(hwnd,L"ZapIME.PrivateEdit");
+        }else if(GetDlgCtrlID(hwnd)==334&&msg==WM_KEYDOWN){
+            if(w==VK_ESCAPE){owner->layout();return 0;}
+            if(w==VK_RETURN){
+                const auto size=windowText(hwnd,2);
+                bool digits=!size.empty()&&std::all_of(size.begin(),size.end(),[](wchar_t c){return c>=L'0'&&c<=L'9';});
+                owner->applyFont(digits?std::stoi(size):0);return 0;
+            }
+        }else if(GetDlgCtrlID(hwnd)==334&&msg==WM_CHAR&&(w==VK_ESCAPE||w==VK_RETURN)){
+            return 0;
         }else if(msg==WM_KEYDOWN&&w==VK_ESCAPE&&owner->dialog){
             PostMessageW(owner->dialog,WM_COMMAND,dlgCancel,0);
             return 0;
@@ -269,7 +291,7 @@ class Manager {
     }
     static BOOL CALLBACK setFont(HWND child,LPARAM font){SendMessageW(child,WM_SETFONT,font,FALSE);return TRUE;}
     void theme(){
-        dark=darkMode();palette=colors(dark);
+        dark=settings.theme?settings.theme==2:darkMode();palette=colors(dark);
         BOOL attribute=dark;
         DwmSetWindowAttribute(window,DWMWA_USE_IMMERSIVE_DARK_MODE,&attribute,sizeof(attribute));
         if(dialog)DwmSetWindowAttribute(dialog,DWMWA_USE_IMMERSIVE_DARK_MODE,&attribute,sizeof(attribute));
@@ -309,11 +331,312 @@ class Manager {
             for(int k=0;k<3;++k)enable(window,rowBase+i*3+k,visible&&!busy);
         }
     }
+    void createSettings(){
+        INITCOMMONCONTROLSEX common{sizeof(common),ICC_BAR_CLASSES};
+        if(!InitCommonControlsEx(&common))throw std::runtime_error("settings controls");
+        for(int i=0;i<5;++i)button(window,settingsNav+i,settingsTitles[i]);
+        static const std::pair<int,const wchar_t*> buttons[]={
+            {settingsAction,L"恢复默认"},{settingsRetry,L"重试"},
+            {320,L"中文"},{321,L"英文"},{322,L"中文标点"},{323,L"英文标点"},
+            {324,L"开启"},{325,L"开启"},{326,L"关闭　›"},
+            {330,L"跟随系统"},{331,L"浅色"},{332,L"深色"},
+            {335,L"−"},{336,L"＋"},{337,L"横排"},{338,L"竖排"},
+            {339,L"⌄"},{340,L"⌃"},{350,L""},{351,L""},{352,L""},
+            {360,L"开启"},{361,L"去管理　›"},{362,L"去管理　›"}
+        };
+        for(auto [id,labelText]:buttons)button(window,id,labelText);
+        auto slider=control(window,TRACKBAR_CLASSW,333,L"候选字号",WS_TABSTOP|TBS_NOTICKS);
+        SendMessageW(slider,TBM_SETRANGE,TRUE,MAKELPARAM(14,32));
+        input(window,334,L"20",2);
+        for(int id:{settingsStatus,341,370,371,372,373,374}){
+            auto style=id==374?SS_LEFT|SS_NOPREFIX:SS_LEFT|SS_CENTERIMAGE|SS_NOPREFIX|SS_ENDELLIPSIS;
+            control(window,L"STATIC",id,L"",style);
+        }
+    }
+    void renderStatus(bool show){
+        const auto stateText=settingsBusy
+            ?(settingsWriting?L"正在保存…":L"正在读取…")
+            :settingsNotice;
+        caption(window,settingsStatus,stateText.c_str());
+        put(window,settingsStatus,left+scale(10),height-scale(42),right-left-scale(118),scale(31),
+            show&&!stateText.empty());
+        caption(window,settingsRetry,retryDraft?L"重试":L"重新加载");
+        put(window,settingsRetry,right-scale(99),height-scale(43),scale(99),scale(33),
+            show&&settingsRetryable&&!settingsBusy);
+    }
+    void layoutSettings(){
+        std::array<bool,65> shown{};
+        auto hideOther=[&]{
+            for(int id=settingsAction;id<=374;++id){
+                if(auto item=child(window,id);item&&!shown[id-settingsAction])ShowWindow(item,SW_HIDE);
+            }
+        };
+        if(settingsPage<0){
+            hideOther();
+            RemovePropW(window,L"ZapIME.SettingsPage");
+            RemovePropW(window,L"ZapIME.SettingsReady");
+            RemovePropW(window,L"ZapIME.VersionState");
+            return;
+        }
+        SetPropW(window,L"ZapIME.SettingsPage",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(settingsPage+1)));
+        bool available=settingsKnown&&!settingsBusy;
+        if(available)SetPropW(window,L"ZapIME.SettingsReady",reinterpret_cast<HANDLE>(1));
+        else RemovePropW(window,L"ZapIME.SettingsReady");
+        if(settingsPage!=4)RemovePropW(window,L"ZapIME.VersionState");
+        auto place=[&](int id,int fromRight,int y,int width,bool usable=true){
+            shown[id-settingsAction]=true;
+            put(window,id,right-scale(fromRight),scale(y),scale(width),scale(34));
+            enable(window,id,usable);
+        };
+        if(settingsPage<3||settingsPage==4){
+            caption(window,settingsAction,settingsPage==4?L"重新读取":L"恢复默认");
+            place(settingsAction,104,22,104,settingsPage==4?!settingsBusy:available);
+        }
+        switch(settingsPage){
+        case 0:
+            place(320,218,112,103,available);place(321,104,112,104,available);
+            place(322,218,176,103,available);place(323,104,176,104,available);
+            caption(window,324,settings.mixed?L"开启":L"关闭");
+            caption(window,325,settings.correction?L"开启":L"关闭");
+            place(324,102,312,102,available);place(325,102,376,102,available);
+            {
+                int groups=0;
+                for(int bit=0;bit<6;++bit)if(settings.fuzzy&(1<<bit))++groups;
+                caption(window,326,groups?(L"已启用 "+std::to_wstring(groups)+L" 组　›").c_str():L"关闭　›");
+                place(326,154,440,154,available);
+            }
+            break;
+        case 1:
+            place(330,243,280,81,available);place(331,160,280,78,available);place(332,78,280,78,available);
+            place(333,233,337,156,available);place(334,61,337,61,available);
+            if(!fontDragging){
+                SendMessageW(child(window,333),TBM_SETPOS,TRUE,settings.font);
+                caption(window,334,std::to_wstring(settings.font).c_str());
+            }
+            place(335,143,394,42,available&&settings.count>3);place(336,43,394,43,available&&settings.count<9);
+            caption(window,341,std::to_wstring(settings.count).c_str());place(341,83,394,42);
+            place(337,180,451,87,available);place(338,87,451,87,available);
+            if(!settings.vertical){
+                place(340,87,88,34,available&&demoExpanded);
+                place(339,48,88,34,available&&!demoExpanded);
+            }
+            break;
+        case 2:
+            caption(window,350,settings.shift==1?L"左 Shift　✎":settings.shift==2?L"右 Shift　✎":L"Shift　✎");
+            caption(window,351,(zapset::keyName(settings.marks)+L"　✎").c_str());
+            caption(window,352,(zapset::keyName(settings.clip)+L"　✎").c_str());
+            place(350,208,112,208,available);place(351,208,218,208,available);place(352,208,438,208,available);
+            break;
+        case 3:
+            caption(window,360,settings.learning?L"开启":L"关闭");
+            place(360,102,112,102,available);place(361,104,240,104,!settingsBusy);
+            place(362,104,430,104,!settingsBusy);
+            break;
+        case 4:{
+            const char *keys[]={"installed","loaded","service","signature","advice"};
+            for(int index=0;index<5;++index){
+                auto value=field(versions,keys[index]);
+                if(index==2){
+                    auto protocol=field(versions,"protocol");
+                    if(!protocol.empty()&&protocol!=L"未知"&&protocol!=L"—")value+=L"　·　"+protocol;
+                }
+                caption(window,370+index,value.empty()?L"未知":value.c_str());
+            }
+            for(int i=0;i<3;++i)place(370+i,241,200+62*i,241);
+            shown[373-settingsAction]=shown[374-settingsAction]=true;
+            put(window,373,left,scale(115),right-left,scale(34));
+            put(window,374,left+scale(12),scale(416),right-left-scale(24),scale(57));
+            auto state=versions.value("state","");
+            int n=state=="match"?1:state=="reopen"?2:state=="switch"?3:4;
+            SetPropW(window,L"ZapIME.VersionState",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(n)));
+            break;
+        }
+        }
+        shown[settingsStatus-settingsAction]=shown[settingsRetry-settingsAction]=true;
+        hideOther();
+        renderStatus(true);
+    }
+    bool picked(int id)const{
+        switch(id){
+        case 320:return !settings.english;
+        case 321:return settings.english;
+        case 322:return settings.chineseMarks;
+        case 323:return !settings.chineseMarks;
+        case 324:return settings.mixed;
+        case 325:return settings.correction;
+        case 330:case 331:case 332:return settings.theme==id-330;
+        case 337:return !settings.vertical;
+        case 338:return settings.vertical;
+        case 360:return settings.learning;
+        default:return false;
+        }
+    }
+    void beginSettings(Task task,std::function<Json()> work){
+        settingsBusy=true;
+        settingsWriting=task==Task::settingsSave;
+        settingsNotice.clear();settingsRetryable=false;
+        send(task,std::move(work));
+    }
+    void readSettings(){
+        if(busy)return;
+        beginSettings(Task::settingsRead,[]{return zapset::load();});
+    }
+    void readAbout(){
+        if(busy)return;
+        versions=Json::object();
+        beginSettings(Task::about,[info=sessionInfo]{return zapset::about(info);});
+    }
+    void saveSettings(const zapset::Settings &draft){
+        if(!settingsKnown||busy)return;
+        retryDraft=draft;
+        beginSettings(Task::settingsSave,[draft]{return zapset::save(draft);});
+    }
+    void completeSettings(Task task,const Json &reply){
+        settingsBusy=false;settingsWriting=false;
+        if(reply.contains("error")){
+            settingsRetryable=true;
+            auto error=reply.value("error","");
+            if(task==Task::about){
+                versions=Json::object();settingsNotice=L"无法读取版本信息。请重新读取。";
+            }else if(task==Task::settingsRead){
+                settingsKnown=false;retryDraft.reset();
+                settingsNotice=L"无法读取设置。请重新加载。";
+            }else if(error=="stale"||error=="uncertain"){
+                settingsKnown=false;retryDraft.reset();
+                settingsNotice=error=="stale"?L"其他窗口已修改设置。请重新加载。":L"保存结果待核对，请重新加载。";
+            }else{
+                settingsNotice=L"保存失败。已保留原值，可重试。";
+            }
+        }else if(task==Task::about){
+            versions=reply;
+        }else{
+            const auto previousTheme=settings.theme;
+            settings=reply.get<zapset::Settings>();
+            settingsKnown=true;retryDraft.reset();
+            if(task==Task::settingsSave)settingsNotice=L"已保存";
+            if(previousTheme!=settings.theme)theme();
+        }
+        if(task==Task::settingsRead&&settingsPage<0&&!ready){
+            refresh();
+        }else layout();
+    }
+    void openSettingsPage(int pageIndex){
+        if(busy||dialog)return;
+        settingsPage=pageIndex;
+        fontDragging=false;demoExpanded=false;
+        settingsNotice.clear();settingsRetryable=false;retryDraft.reset();
+        KillTimer(window,searchTimer);
+        if(settingsPage==4)readAbout();
+        else readSettings();
+    }
+    void restoreSettings(){
+        auto restored=settings;
+        const zapset::Settings defaults{};
+        std::wstring details;
+        if(settingsPage==0){
+            restored.english=defaults.english;restored.chineseMarks=defaults.chineseMarks;
+            restored.mixed=defaults.mixed;restored.correction=defaults.correction;restored.fuzzy=defaults.fuzzy;
+            details=L"恢复默认中文、中文标点和全拼。开启简混拼、拼音纠错，关闭模糊音。";
+        }else if(settingsPage==1){
+            restored.theme=defaults.theme;restored.font=defaults.font;restored.count=defaults.count;
+            restored.vertical=defaults.vertical;
+            details=L"恢复跟随系统、默认字号、五个候选和横排。";
+        }else if(settingsPage==2){
+            restored.shift=defaults.shift;restored.marks=defaults.marks;restored.clip=defaults.clip;
+            details=L"恢复双侧 Shift 切换中英文、Ctrl + . 切换标点、Ctrl + Shift + ; 打开快捷浮窗。";
+        }else return;
+        confirmDialog(L"恢复本页默认设置？",details+L"\n\n其他页面和已经保存的资料会保留。",
+                      [this,restored]{saveSettings(restored);});
+    }
+    void applyFont(int value){
+        if(!settingsKnown||settingsBusy||settingsPage!=1)return;
+        fontDragging=false;
+        if(value<14||value>32){
+            settingsNotice=L"字号应在 14 至 32 之间。已恢复当前字号。";
+            settingsRetryable=false;layout();return;
+        }
+        if(value==settings.font){layout();return;}
+        auto draft=settings;draft.font=value;saveSettings(draft);
+    }
+    void sliderChanged(WPARAM command){
+        if(!settingsKnown||settingsBusy||settingsPage!=1)return;
+        const int value=static_cast<int>(SendMessageW(child(window,333),TBM_GETPOS,0,0));
+        switch(LOWORD(command)){
+        case TB_THUMBTRACK:
+            fontDragging=true;previewFont=value;
+            caption(window,334,std::to_wstring(value).c_str());
+            InvalidateRect(window,nullptr,FALSE);
+            break;
+        case TB_THUMBPOSITION:
+            // Release sends both THUMBPOSITION and ENDTRACK. Save once.
+            break;
+        default:
+            applyFont(value);
+            break;
+        }
+    }
+    void settingsCommand(int id,int notification){
+        if(settingsPage<0||busy||dialog)return;
+        if(id==settingsAction){
+            if(settingsPage==4)readAbout();
+            else if(settingsKnown)restoreSettings();
+            return;
+        }
+        if(id==settingsRetry){
+            if(settingsPage==4)readAbout();
+            else if(retryDraft)saveSettings(*retryDraft);
+            else readSettings();
+            return;
+        }
+        if(id==361||id==362){
+            switchPage(id==362,0,true);
+            return;
+        }
+        if(!settingsKnown||notification!=BN_CLICKED)return;
+        if(id==339||id==340){demoExpanded=id==339;layout();return;}
+        auto draft=settings;
+        const char *option=nullptr;
+        switch(id){
+        case 320:case 321:draft.english=id==321;break;
+        case 322:case 323:draft.chineseMarks=id==322;break;
+        case 324:draft.mixed=!draft.mixed;break;
+        case 325:draft.correction=!draft.correction;break;
+        case 326:option="fuzzy";break;
+        case 330:case 331:case 332:draft.theme=id-330;break;
+        case 335:case 336:draft.count=std::clamp(draft.count+(id==335?-1:1),3,9);break;
+        case 337:case 338:draft.vertical=id==338;break;
+        case 350:option="shift";break;
+        case 351:option="marks";break;
+        case 352:option="clip";break;
+        case 360:draft.learning=!draft.learning;break;
+        default:return;
+        }
+        if(option&&!zapset::editOption(window,draft,option,dark))return;
+        if(Json(draft)!=Json(settings))saveSettings(draft);
+    }
     void layout(){
         RECT area{};GetClientRect(window,&area);
         left=scale(223);right=area.right-scale(20);height=area.bottom;
-        put(window,wordNav,scale(12),scale(22),scale(174),scale(48));
-        put(window,clipNav,scale(12),scale(81),scale(174),scale(48));
+        for(int i=0;i<5;++i){
+            put(window,settingsNav+i,scale(12),scale(22+45*i),scale(174),scale(39));
+            enable(window,settingsNav+i,!busy);
+        }
+        put(window,wordNav,scale(12),scale(263),scale(174),scale(42));
+        put(window,clipNav,scale(12),scale(310),scale(174),scale(42));
+        enable(window,wordNav,!busy||loading);
+        enable(window,clipNav,!busy||loading);
+        layoutSettings();
+        if(settingsPage>=0){
+            for(int id=primary;id<=locate;++id)ShowWindow(child(window,id),SW_HIDE);
+            for(int i=0;i<pageSize;++i){
+                ShowWindow(child(window,summaryBase+i),SW_HIDE);
+                for(int j=0;j<3;++j)ShowWindow(child(window,rowBase+i*3+j),SW_HIDE);
+            }
+            RemovePropW(window,L"ZapIME.LibraryRows");
+            RemovePropW(window,L"ZapIME.LibraryPage");
+            InvalidateRect(window,nullptr,FALSE);
+            return;
+        }
         caption(window,primary,clip?L"＋ 保存当前文本":L"＋ 添加词条");
         put(window,primary,right-scale(164),scale(22),scale(164),scale(40));
         enable(window,primary,!busy);
@@ -373,6 +696,7 @@ class Manager {
     }
     void create(){
         dpi=GetDpiForWindow(window);theme();
+        createSettings();
         button(window,wordNav,L"个人词库");button(window,clipNav,L"剪贴板");
         button(window,primary,L"");input(window,search,page().query,256);
         for(int i=0;i<3;++i)button(window,tab0+i,L"");
@@ -386,7 +710,7 @@ class Manager {
         }
         worker=std::make_unique<Worker>(window);
         SetTimer(window,expiryTimer,30000,nullptr);
-        refresh();
+        readSettings();
     }
     void send(Task task,std::function<Json()> callback){
         busy=true;
@@ -405,6 +729,7 @@ class Manager {
     }
     void switchPage(bool clipboard,size_t tab,bool forceTab=false){
         if(busy&&!loading)return;
+        settingsPage=-1;
         clip=clipboard;
         if(forceTab){page().tab=tab;page().part=0;page().id.clear();}
         setQueryText(page().query);
@@ -426,6 +751,10 @@ class Manager {
         if(!result)return;
         busy=false;loading=false;
         auto &reply=result->value;
+        if(result->kind==Task::settingsRead||result->kind==Task::settingsSave||result->kind==Task::about){
+            completeSettings(result->kind,reply);
+            return;
+        }
         const bool failed=reply.contains("error");
         if(result->kind==Task::list){
             if(deferred){refresh();return;}
@@ -499,10 +828,15 @@ class Manager {
         const bool pressed=draw.itemState&ODS_SELECTED;
         COLORREF bg=palette.bg,fg=palette.ink,border=palette.bg;
         bool rounded=false,underline=false;
-        if(id==wordNav||id==clipNav){
-            const bool current=(id==clipNav)==clip;
+        const bool nav=id==clipNav||id==wordNav||(id>=settingsNav&&id<settingsNav+5);
+        if(nav){
+            const bool current=id>=settingsNav?settingsPage==id-settingsNav:settingsPage<0&&(id==clipNav)==clip;
             bg=current?palette.pale:palette.nav;fg=current?palette.blueText:palette.muted;
             border=bg;rounded=current;
+        }else if(settingsPage>=0&&picked(id)){
+            bg=palette.blue;fg=palette.onAccent;border=bg;rounded=true;
+        }else if(id==settingsAction||id==settingsRetry){
+            fg=palette.blueText;border=palette.line;rounded=true;
         }else if(id>=tab0&&id<=tab2){
             underline=static_cast<size_t>(id-tab0)==page().tab;
             fg=underline?palette.blueText:palette.muted;
@@ -532,14 +866,20 @@ class Manager {
             if(id==undo||(id==locate&&!message.empty())){bg=palette.notice;fg=RGB(175,210,255);}
         }else{border=palette.line;rounded=true;}
         if(disabled)fg=palette.muted;
-        paintBlock(draw.hDC,rect,(id==clipNav||id==wordNav)?palette.nav:
+        paintBlock(draw.hDC,rect,nav?palette.nav:
                        (id==undo||(id==locate&&!message.empty()))?palette.notice:palette.bg);
         if(pressed){bg=palette.pale;fg=palette.blueText;}
         if(rounded||pressed)paintRounded(draw.hDC,rect,scale(13),bg,border);
         else paintBlock(draw.hDC,rect,bg);
         if(underline)paintBlock(draw.hDC,{rect.left+scale(8),rect.bottom-scale(3),
                 rect.right-scale(8),rect.bottom},palette.blue);
-        if(id==wordNav||id==clipNav){
+        if(nav&&id>=settingsNav){
+            static const wchar_t *icons[]={L"≡",L"▣",L"⌨",L"◇",L"ⓘ"};
+            auto iconBox=rect;iconBox.right=rect.left+scale(48);
+            label(draw.hDC,iconBox,icons[id-settingsNav],bold,fg,DT_CENTER);
+            rect.left+=scale(49);
+            label(draw.hDC,rect,windowText(draw.hwndItem,200),bold,fg);
+        }else if(nav){
             auto cx=rect.left+scale(27),cy=(rect.top+rect.bottom)/2;
             if(id==wordNav){
                 paintRounded(draw.hDC,{cx-scale(11),cy-scale(7),cx+scale(11),cy+scale(8)},scale(4),bg,fg);
@@ -554,6 +894,132 @@ class Manager {
         }else label(draw.hDC,rect,windowText(draw.hwndItem,200),normal,fg,DT_CENTER);
         if(draw.itemState&ODS_FOCUS){InflateRect(&rect,-2,-2);DrawFocusRect(draw.hDC,&rect);}
     }
+    void drawAppearancePreview(HDC dc){
+        RECT stage{left,scale(77),right,scale(262)};
+        paintRounded(dc,stage,scale(16),palette.pale,palette.pale);
+        if(!settingsKnown){
+            label(dc,{left+scale(14),stage.top,right,stage.bottom},L"候选窗预览",normal,palette.muted);
+            return;
+        }
+        label(dc,{left+scale(14),scale(84),right-scale(104),scale(119)},L"候选窗预览",detailFont,palette.muted);
+        const int editLeft=left+scale(14);
+        const int editTop=scale(settings.vertical?107:123);
+        label(dc,{editLeft,editTop,right,editTop+scale(27)},L"nihao",normal,palette.ink);
+        paintBlock(dc,{editLeft,editTop+scale(24),editLeft+scale(41),editTop+scale(25)},palette.ink);
+        paintBlock(dc,{editLeft+scale(44),editTop+scale(2),editLeft+scale(45),editTop+scale(25)},palette.blue);
+        RECT available{settings.vertical?left+scale(121):left+scale(12),
+                       scale(settings.vertical?104:153),right-scale(12),scale(254)};
+        const int fontSize=fontDragging?previewFont:settings.font;
+        const auto candidateFont=CreateFontW(-scale(fontSize-2),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,
+            DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
+        const HFONT resultFont=candidateFont?candidateFont:normal;
+        static const wchar_t *example[]={L"你好",L"你好吗",L"你好啊",L"拟好",L"你好呀",L"你",L"尼",L"妮",L"泥"};
+        static const wchar_t *extras[]={L"你",L"尼",L"妮",L"泥",L"逆",L"拟",L"腻",L"倪",L"霓",L"溺"};
+        const int cellH=scale(settings.vertical?std::max(30,fontSize+14):std::max(26,fontSize+7));
+        const int actual=available.right-available.left;
+        const int stageHeight=available.bottom-available.top;
+        const int cellGuess=scale(fontSize*3+24);
+        int fit=std::clamp(actual/std::max(1,cellGuess),1,settings.count);
+        if(settings.vertical){
+            fit=std::clamp(stageHeight/cellH,1,settings.count);
+            available.right=std::min(available.right,available.left+scale(fontSize*4+54));
+            if(fit<settings.count){
+                label(dc,{available.right+scale(10),scale(104),right-scale(5),scale(136)},
+                      L"翻页查看其余候选",detailFont,palette.muted);
+            }
+        }
+        const int columns=settings.vertical?1:fit;
+        const int rows=settings.vertical?fit:demoExpanded?std::clamp(stageHeight/cellH,1,3):1;
+        available.bottom=available.top+rows*cellH;
+        paintRounded(dc,available,scale(12),palette.bg,palette.line);
+        auto oldFont=SelectObject(dc,resultFont);
+        for(int row=0;row<rows;++row){
+            if(row&&!settings.vertical)paintBlock(dc,{available.left+scale(4),available.top+row*cellH,
+                                                       available.right-scale(4),available.top+row*cellH+1},palette.line);
+            for(int col=0;col<columns;++col){
+                RECT cell{available.left+(available.right-available.left)*col/columns+scale(4),
+                          available.top+row*cellH+scale(3),
+                          available.left+(available.right-available.left)*(col+1)/columns-scale(4),
+                          available.top+(row+1)*cellH-scale(3)};
+                bool first=!row&&!col;
+                if(first)paintRounded(dc,cell,scale(9),palette.blue,palette.blue);
+                const int index=settings.vertical?row:col;
+                const auto color=first?palette.onAccent:palette.ink;
+                if(!row||settings.vertical){
+                    auto number=cell;number.right=number.left+scale(25);
+                    label(dc,number,std::to_wstring(index+1),detailFont,first?color:palette.muted,DT_CENTER);
+                    cell.left=number.right;
+                    label(dc,cell,example[index],resultFont,color);
+                }else label(dc,cell,extras[((row-1)*columns+col)%10],resultFont,color,DT_CENTER);
+            }
+        }
+        SelectObject(dc,oldFont);
+        if(candidateFont)DeleteObject(candidateFont);
+    }
+    void renderSettings(HDC dc){
+        label(dc,{left,scale(17),right-scale(111),scale(67)},settingsTitles[settingsPage],titleFont,palette.ink);
+        auto section=[&](int y,const wchar_t *captionText){
+            label(dc,{left,scale(y),right,scale(y+34)},captionText,bold,palette.blueText);
+            paintBlock(dc,{left,scale(y+34),right,scale(y+34)+1},palette.line);
+        };
+        auto rowText=[&](int y,const wchar_t *captionText,const wchar_t *help=L"",int reserve=176){
+            const bool desc=*help!=L'\0';
+            label(dc,{left,scale(y-(desc?8:0)),right-scale(reserve),scale(y+(desc?18:34))},
+                  captionText,bold,palette.ink);
+            if(desc)label(dc,{left,scale(y+19),right-scale(reserve),scale(y+43)},help,detailFont,palette.muted);
+            paintBlock(dc,{left,scale(y+47),right,scale(y+47)+1},palette.line);
+        };
+        auto value=[&](int y, const wchar_t *s){
+            label(dc,{left+scale(201),scale(y),right,scale(y+34)},s,normal,palette.muted,DT_RIGHT);
+        };
+        switch(settingsPage){
+        case 0:
+            section(70,L"输入习惯");
+            rowText(112,L"默认输入模式",L"",230);rowText(176,L"中文模式下的标点",L"",230);
+            rowText(240,L"拼音方案");value(240,L"全拼");
+            section(278,L"拼音输入");
+            rowText(312,L"简拼与混拼",L"输入 nh 可以找到“你好”",117);
+            rowText(376,L"拼音纠错",L"输入 nihso 时也能找到“你好”",117);
+            rowText(440,L"模糊音",L"可逐组选取读音",162);
+            break;
+        case 1:
+            drawAppearancePreview(dc);
+            rowText(280,L"主题",L"",248);
+            paintRounded(dc,{right-scale(65),scale(334),right,scale(374)},scale(8),palette.bg,palette.line);
+            rowText(337,L"候选字号",L"跟随显示器缩放",240);
+            rowText(394,settings.vertical?L"每页候选数":L"首行候选数");
+            rowText(451,L"候选排列",L"",192);
+            break;
+        case 2:
+            section(72,L"输入切换");
+            rowText(112,L"切换中英文",L"",217);
+            rowText(165,L"临时输入大写",L"",217);value(165,L"按住 Shift ＋ 字母");
+            rowText(218,L"切换中英文标点",L"",217);
+            section(273,L"候选操作");
+            rowText(315,L"上一页 / 下一页",L"",250);value(315,L"− / = 或 PgUp / PgDn");
+            rowText(368,L"展开 / 收起",L"",137);value(368,L"↓ / ↑");
+            section(407,L"剪贴板");rowText(438,L"打开快捷浮窗",L"",217);
+            break;
+        case 3:
+            section(72,L"输入学习");
+            rowText(112,L"学习我的选词",L"记录普通输入框内明确选中并上屏的完整选词",110);
+            rowText(176,L"密码和私密输入",L"识别到私密输入时，禁用学习、个人候选和快捷浮窗",115);
+            value(176,L"始终保护");
+            rowText(240,L"学习记录",L"清除学习词，保留手动词条",112);
+            section(302,L"本地剪贴板");
+            rowText(354,L"保存方式",L"只在点击「保存当前文本」时读取纯文本",108);value(354,L"手动保存");
+            rowText(430,L"临时记录与收藏",L"临时记录保留 7 天，收藏独立保留",112);
+            break;
+        case 4:
+            label(dc,{left,scale(69),right,scale(113)},L"闪电输入法　·　Windows x64",bold,palette.ink);
+            section(151,L"版本信息");
+            rowText(200,L"本机已安装",L"",246);
+            rowText(262,L"当前应用已加载",L"接入组件",246);
+            rowText(324,L"运行中的输入服务",L"",246);
+            paintRounded(dc,{left,scale(397),right,scale(486)},scale(12),palette.pale,palette.pale);
+            break;
+        }
+    }
     void render(HDC dc,RECT area){
         paintBlock(dc,area,palette.bg);
         paintBlock(dc,{0,0,scale(199),height},palette.nav);
@@ -561,6 +1027,8 @@ class Manager {
         paintRounded(dc,{scale(25),height-scale(34),scale(38),height-scale(23)},scale(3),palette.nav,palette.muted);
         paintRounded(dc,{scale(27),height-scale(40),scale(36),height-scale(32)},scale(7),palette.nav,palette.muted);
         label(dc,{scale(47),height-scale(50),scale(192),height-scale(14)},L"仅保存在本机",detailFont,palette.muted);
+        paintBlock(dc,{scale(19),scale(249),scale(179),scale(249)+1},palette.line);
+        if(settingsPage>=0){renderSettings(dc);return;}
         label(dc,{left,scale(17),right-scale(169),scale(67)},clip?L"剪贴板":L"个人词库",titleFont,palette.ink);
         paintRounded(dc,{left,scale(78),right,scale(119)},scale(12),palette.bg,
                      GetFocus()==child(window,search)?palette.blue:palette.line);
@@ -717,7 +1185,7 @@ class Manager {
         EnableWindow(window,TRUE);
         DestroyWindow(closing);
         SetActiveWindow(window);
-        SetFocus(child(window,search));
+        SetFocus(child(window,settingsPage>=0?settingsAction:search));
         editing=nullptr;originalText.clear();originalCode.clear();confirm={};
     }
     void commitDialog(){
@@ -809,6 +1277,11 @@ class Manager {
             }
             return;
         }
+        if(id>=settingsNav&&id<settingsNav+5&&notification==BN_CLICKED){
+            openSettingsPage(id-settingsNav);return;
+        }
+        if(id>=settingsAction&&id<=374){settingsCommand(id,notification);return;}
+        if(settingsPage>=0&&id!=wordNav&&id!=clipNav)return;
         if(id==search&&notification==EN_CHANGE&&!internal){
             page().query=windowText(child(window,search),256);page().part=0;page().id.clear();
             ready=false;
@@ -862,6 +1335,9 @@ class Manager {
         case WM_SIZE:
             if(w!=SIZE_MINIMIZED){if(main)layout();else layoutDialog();}
             return 0;
+        case WM_HSCROLL:
+            if(main&&reinterpret_cast<HWND>(l)==child(window,333))sliderChanged(w);
+            return 0;
         case WM_GETMINMAXINFO:
             if(main){
                 auto info=reinterpret_cast<MINMAXINFO*>(l);
@@ -885,6 +1361,14 @@ class Manager {
             auto dc=reinterpret_cast<HDC>(w);
             int id=GetDlgCtrlID(reinterpret_cast<HWND>(l));
             SetTextColor(dc,palette.ink);SetBkColor(dc,palette.bg);
+            if(id==settingsStatus){
+                SetTextColor(dc,settingsRetryable?palette.warning:palette.blueText);
+                return reinterpret_cast<LRESULT>(brush);
+            }
+            if(id==374){
+                SetBkColor(dc,palette.pale);SetDCBrushColor(dc,palette.pale);
+                return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+            }
             if(id==status){
                 SetTextColor(dc,warning?RGB(255,216,204):RGB(248,250,253));
                 SetBkColor(dc,palette.notice);SetDCBrushColor(dc,palette.notice);
@@ -901,7 +1385,7 @@ class Manager {
         }
         case WM_TIMER:
             if(main&&w==searchTimer){KillTimer(hwnd,searchTimer);refresh();}
-            if(main&&w==expiryTimer&&clip&&!dialog&&!busy&&ready)refresh();
+            if(main&&w==expiryTimer&&settingsPage<0&&clip&&!dialog&&!busy&&ready)refresh();
             return 0;
         case readyMessage:if(main)complete();return 0;
         case WM_CLOSE:if(main){if(!dialog)DestroyWindow(hwnd);}else closeDialog(true);return 0;
@@ -931,7 +1415,9 @@ class Manager {
         }
     }
 public:
-    Manager(bool clipboard,const std::wstring &query):clip(clipboard){page().query=query.substr(0,256);}
+    Manager(bool clipboard,const std::wstring &query,const Json &session):sessionInfo(session),clip(clipboard){
+        page().query=query.substr(0,256);
+    }
     ~Manager(){
         worker.reset();
         for(auto font:{normal,detailFont,bold,titleFont})if(font)DeleteObject(font);
@@ -962,9 +1448,9 @@ public:
 };
 }
 
-int runManager(bool clipboard,const std::wstring &query){
+int runManager(bool clipboard,const std::wstring &query,const Json &session){
     if(FAILED(OleInitialize(nullptr)))return 1;
     struct Ole { ~Ole(){OleUninitialize();} } ole;
-    try{return Manager(clipboard,query).run();}catch(...){return 1;}
+    try{return Manager(clipboard,query,session).run();}catch(...){return 1;}
 }
 }

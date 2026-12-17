@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define NOMINMAX
 #include "Channel.h"
+#include "SettingsMonitor.h"
 #include "CandidateBar.h"
 #include "PersonalRows.h"
 #include "QuickClipboard.h"
@@ -113,6 +114,8 @@ class Host {
     uint64_t engine=0;
     HWND target;
     DWORD owner;
+    zapset::Monitor &settings;
+    zapset::Settings active;
     PopupQueue ui;
     zaplib::LibraryWorker library; // joins before the UI thread
     zaplib::PersonalRows rows;
@@ -126,6 +129,8 @@ class Host {
     }
     Json process(Json op,bool personal){
         proposed=nullptr;
+        // Freeze rendering, decoder and selection mapping for one composition.
+        if(op.at("op")=="key"&&!configureIdle())return {{"error","windows_options_failed"}};
         Json chosen=nullptr;
         std::string previousCode;
         if(op.at("op")=="select"){
@@ -139,7 +144,7 @@ class Host {
                 if(!check.contains("row")||check.at("row").at("text")!=entry.text)
                     return {{"error","stale_record"}};
             }
-            if(personal&&entry.complete&&rows.available){
+            if(personal&&active.learning&&entry.complete&&rows.available){
                 previousCode=rows.code;
                 chosen=entry.text;
             }
@@ -187,8 +192,20 @@ class Host {
         }))menuResult(stamp,L"操作繁忙，请稍后重试",{});
     }
 public:
-    Host(HWND sink,DWORD pid):target(sink),owner(pid){}
+    Host(HWND sink,DWORD pid,zapset::Monitor &monitor):target(sink),owner(pid),settings(monitor){}
     ~Host(){if(engine)zapime_close(engine);}
+    bool configureIdle(){
+        if(!view.value("code","").empty()||!proposed.is_null())return true;
+        auto next=settings.snapshot();
+        if(active.mixed!=next.mixed||active.correction!=next.correction||active.fuzzy!=next.fuzzy){
+            auto state=run({{"op","windows_options"},{"mixed",next.mixed},
+                            {"correction",next.correction},{"fuzzy",next.fuzzy}});
+            if(state.contains("error"))return false;
+            view=std::move(state);
+        }
+        active=next;
+        return true;
+    }
     bool open(const fs::path &dir){
         DWORD pid=0;
         if(!GetWindowThreadProcessId(target,&pid)||pid!=owner)return false;
@@ -199,7 +216,7 @@ public:
         engine=zapime_open(reinterpret_cast<const uint8_t*>(text.data()),text.size());
         if(!engine)return false;
         view=run({{"op","view"}});
-        return view.contains("generation")&&!view.contains("error")&&ui.start(target);
+        return view.contains("generation")&&!view.contains("error")&&configureIdle()&&ui.start(target);
     }
     Json dispatch(const Json &in){
         auto action=in.at("action").get<std::string>();
@@ -220,7 +237,7 @@ public:
         if(action=="learn"){
             if(proposed.is_null()||in.at("generation")!=view.at("generation"))return false;
             auto ack=std::move(proposed);proposed=nullptr;
-            return library.post([ack]{zaplib::request(ack);});
+            return library.post([ack,revision=active.revision]{zapset::learn(ack,revision);});
         }
         if(action=="quickKey"){
             ui.post([key=in.at("key").get<UINT>(),ascii=in.at("text").get<std::string>(),stamp=in.at("epoch").get<uint64_t>()](Popup &p){
@@ -260,9 +277,10 @@ public:
         RECT rect{r.at(0).get<LONG>(),r.at(1).get<LONG>(),r.at(2).get<LONG>(),r.at(3).get<LONG>()};
         editorEpoch=in.at("epoch").get<uint64_t>();
         if(action=="quick"||action=="notice"){
-            ui.post([window,rect,stamp=editorEpoch,notice=action=="notice",cfg=config](Popup &p){
+            ui.post([window,rect,stamp=editorEpoch,notice=action=="notice",cfg=config,prefs=settings.snapshot()](Popup &p){
                 p.retire();p.finish();p.bar.hide();p.quick.close();
                 p.editor=window;p.epoch=stamp;
+                p.quick.configure(prefs.theme);
                 if(notice)p.quick.message(window,rect,L"粘贴未确认，请检查原文");
                 else p.quick.open(window,rect,cfg);
             });
@@ -275,8 +293,10 @@ public:
             for(auto &word:view.at("candidates"))words.push_back(widen(word.get<std::string>()));
         }
         ui.post([window,rect,entries=std::move(words),hint=widen(mode),flags=rows.flags(),
+                 prefs=mode.empty()?active:settings.snapshot(),
                  epoch=editorEpoch,version=in.at("generation").get<uint64_t>()](Popup &p)mutable{
             p.retire();p.editor=window;p.epoch=epoch;p.generation=version;
+            p.bar.configure(prefs.theme,prefs.font,prefs.count,prefs.vertical);
             p.bar.show(GetModuleHandleW(nullptr),window,rect,std::move(entries),version,std::move(hint));
             p.bar.setMenu([&p](std::string cmd,size_t index){
                 Json event={{"kind",cmd},{"index",index}};
@@ -298,7 +318,8 @@ int wmain(int argc,wchar_t **argv){
             Mapping channel;channel.open(handoff.h);
             auto initial=channel.p->read();
             if(initial.at("query").get_ref<const std::string&>().size()>1024)return 2;
-            return zaplib::runManager(initial.at("clipboard").get<bool>(),widen(initial.at("query").get<std::string>()));
+            Handle source(reinterpret_cast<HANDLE>(initial.at("source").get<uintptr_t>()));
+            return zaplib::runManager(initial.at("clipboard").get<bool>(),widen(initial.at("query").get<std::string>()),initial);
         }
         if(argc!=5)return 2;
         // The worker owns only a non-activating popup, never an IME client.
@@ -314,14 +335,17 @@ int wmain(int argc,wchar_t **argv){
         wchar_t path[32768]{};
         auto n=GetModuleFileNameW(nullptr,path,32768);
         if(!n||n>=32768)return 2;
-        Host host(reinterpret_cast<HWND>(frame.target),frame.owner);
+        zapset::Monitor settings(frame);
+        Host host(reinterpret_cast<HWND>(frame.target),frame.owner,settings);
         if(!host.open(fs::path(path).parent_path()))return 3;
         frame.write({{"image",fs::path(path).filename().u8string()}});
         frame.ready=1;SetEvent(reply.h);
-        HANDLE events[]={stop.h,request.h};
+        HANDLE events[]={stop.h,request.h,settings.updated.h};
         uint32_t serial=0;
         for(;;){
-            DWORD state=WaitForMultipleObjects(2,events,FALSE,INFINITE);
+            DWORD state=WaitForMultipleObjects(settings.updated?3:2,events,FALSE,INFINITE);
+            // Prepare changed fuzzy rules while the editor is idle, before its next key.
+            if(state==WAIT_OBJECT_0+2){host.configureIdle();continue;}
             if(state==WAIT_OBJECT_0)return 0;
             if(state!=WAIT_OBJECT_0+1||frame.sequence!=++serial)return 4;
             frame.phase=2;

@@ -68,6 +68,9 @@ public:
         // Closing the private kill-on-close job also covers a hung worker.
     }
     bool alive() const{return process&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT;}
+    LONG64 keyboard()const{
+        return map.p?InterlockedCompareExchange64(&map.p->routing,0,0):0;
+    }
     bool start(const fs::path &root,const std::string &hash,HWND target){
         if(!target||!digestName(hash))return false;
         sink=target;
@@ -115,7 +118,7 @@ public:
     }
     // Launch outside the short-lived popup job. Pass the optional term in
     // a private inherited mapping, never in the process command line.
-    bool manage(bool clipboard,const std::string &term){
+    bool manage(bool clipboard,const std::string &term,const std::string &dll){
         Handle image(CreateFileW(verifiedImage.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                                  FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
         if(!image||!matches(image.h,verifiedHash)||term.size()>1024)return false;
@@ -123,7 +126,13 @@ public:
         Handle handoff(CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,sizeof(Channel),nullptr));
         if(!handoff)return false;
         Mapping view;view.open(handoff.h);view.p->version=protocol;
-        view.p->write({{"clipboard",clipboard},{"query",term}});
+        Handle source;
+        if(!DuplicateHandle(GetCurrentProcess(),process.h,GetCurrentProcess(),&source.h,
+                            SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,TRUE,0))return false;
+        HANDLE allowedHandles[]={handoff.h,source.h};
+        view.p->write({{"clipboard",clipboard},{"query",term},{"dll",dll},
+                       {"service",verifiedHash},{"protocol",protocol},
+                       {"source",reinterpret_cast<uintptr_t>(source.h)}});
         SIZE_T bytes=0;InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
         std::vector<unsigned char> storage(bytes);
         STARTUPINFOEXW info{};info.StartupInfo.cb=sizeof(info);
@@ -133,7 +142,7 @@ public:
         if(!InitializeProcThreadAttributeList(info.lpAttributeList,1,0,&bytes))return false;
         PROCESS_INFORMATION pi{};
         bool ok=UpdateProcThreadAttribute(info.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                          &handoff.h,sizeof(HANDLE),nullptr,nullptr)&&
+                                          allowedHandles,sizeof(allowedHandles),nullptr,nullptr)&&
                 CreateProcessW(verifiedImage.c_str(),cmd.data(),nullptr,nullptr,TRUE,
                                EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,dir.c_str(),&info.StartupInfo,&pi);
         DeleteProcThreadAttributeList(info.lpAttributeList);

@@ -171,6 +171,7 @@ class QuickClipboard {
     State state = State::closed;
     uint64_t session = 0, latestList = 0;
     uint64_t messageUntil = 0;
+    int theme = 0;
     bool night = false, chinese = true, searchBroken = false;
     UINT dpi = 96;
     int width = 0, height = 0, margin = 0;
@@ -848,7 +849,7 @@ class QuickClipboard {
             else close();
             return 0;
         case WM_SETTINGCHANGE: case WM_THEMECHANGED:
-            night = darkMode();
+            night = theme ? theme == 2 : darkMode();
             draw();
             return 0;
         case WM_CLOSE:
@@ -917,7 +918,7 @@ class QuickClipboard {
                 className,L"闪电剪贴板",WS_POPUP,board.left,board.top,1,1,nullptr,nullptr,instance,this);
             if(!window) return false;
         }
-        night = darkMode();
+        night = theme ? theme == 2 : darkMode();
         title.set(s(19));
         normal.set(s(16));
         detailFont.set(s(13));
@@ -940,6 +941,7 @@ public:
             DestroyWindow(dying);
         }
     }
+    void configure(int mode) { theme = mode; }
     void open(HWND target, RECT anchor, const Json &privateEngineConfig) {
         close();
         if(!show(target,anchor,State::list)) {

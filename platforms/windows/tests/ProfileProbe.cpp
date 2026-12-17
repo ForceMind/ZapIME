@@ -304,6 +304,11 @@ static void verifyGeometry(){
     require(narrow.size()>1&&narrow[0].items.size()<5,"narrow_window");
     size_t seen=0;for(const auto &p:narrow){require(p.first==seen&&p.width<=450,"page_bounds");seen+=p.items.size();}
     require(seen==6,"no_dropped_candidates");
+    auto wide=paginate(std::vector<int>(10,36),1920,144,9,58);
+    require(wide.size()==2&&wide.front().items.size()==9&&wide.back().first==9,"nine_horizontal");
+    auto vertical=paginateVertical(std::vector<int>(10,36),400,150,144,9,40);
+    require(vertical.size()==5&&vertical.front().items.size()==2&&vertical.back().first==8&&
+            vertical.front().items.back().bottom<=150,"vertical_work_area");
     require(colors(false).accent==RGB(35,102,203)&&colors(true).accent==RGB(153,191,255),"theme_palette");
     std::cout<<"PASS candidate DPI 144, edge placement, narrow pages and palettes\n";
 }

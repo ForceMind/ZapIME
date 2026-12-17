@@ -47,19 +47,41 @@ struct Page {
     std::vector<RECT> items;
     int width=0;
 };
-inline std::vector<Page> paginate(const std::vector<int> &widths,int available,UINT dpi){
+inline std::vector<Page> paginate(const std::vector<int> &widths,int available,UINT dpi,
+                                  int count=5,int height=46){
     std::vector<Page> pages;
+    count=std::clamp(count,1,9);
     const int margin=px(6,dpi),limit=available-px(93,dpi)-margin;
     if(limit<margin+px(52,dpi))return pages;
     for(size_t i=0;i<widths.size();){
         Page p;p.first=i;int x=margin;
-        while(i<widths.size()&&p.items.size()<5){
+        while(i<widths.size()&&p.items.size()<static_cast<size_t>(count)){
             const int w=std::min(widths[i]+px(41,dpi),limit-margin);
             if(x+w>limit)break;
-            p.items.push_back({x,margin,x+w-px(2,dpi),px(46,dpi)-margin});
+            p.items.push_back({x,margin,x+w-px(2,dpi),px(height,dpi)-margin});
             x+=w;++i;
         }
         p.width=x+px(93,dpi);
+        pages.push_back(std::move(p));
+    }
+    return pages;
+}
+inline std::vector<Page> paginateVertical(const std::vector<int> &widths,int width,int height,
+                                          UINT dpi,int count,int rowHeight){
+    std::vector<Page> pages;
+    const int margin=px(6,dpi),row=px(rowHeight,dpi);
+    if(row<1)return pages;
+    const int perPage=std::min(std::clamp(count,1,9),(height-margin*2)/row);
+    if(perPage<1||width<px(84,dpi)||widths.empty())return pages;
+    const int measured=*std::max_element(widths.begin(),widths.end());
+    const int fitted=std::min(width,std::max(px(140,dpi),measured+px(65,dpi)));
+    for(size_t first=0;first<widths.size();first+=perPage){
+        Page p;p.first=first;p.width=fitted;
+        const auto size=std::min<size_t>(perPage,widths.size()-first);
+        for(size_t i=0;i<size;++i){
+            const int top=margin+static_cast<int>(i)*row;
+            p.items.push_back({margin,top,fitted-margin,top+row-px(2,dpi)});
+        }
         pages.push_back(std::move(p));
     }
     return pages;
@@ -77,7 +99,8 @@ struct Font {
 class CandidateBar {
 public:
     using Pick=void (*)(void *,size_t,uint64_t,const std::wstring &);
-    static constexpr int collapse=5,expand=6,extra=7;
+    // Candidate numbers 1–9 occupy hit IDs 0–8.
+    static constexpr int collapse=9,expand=10,extra=11;
 private:
     void *owner;
     Pick pick;
@@ -85,8 +108,10 @@ private:
     HINSTANCE instance=nullptr;
     std::wstring className;
     ATOM atom=0;
-    Font word,number;
+    Font word,number,menuWord,menuNumber;
     UINT dpi=0;
+    int theme=0,font=20,count=5,scaledWord=0,scaledNumber=0;
+    bool vertical=false;
     bool dark=false,layingOut=false;
     unsigned updating=0;
     RECT panel{};
@@ -115,6 +140,32 @@ private:
     ULONGLONG resultExpiry=0;
     bool resultCanUndo=false;
     int s(int n)const{return px(n,dpi);}
+    bool useDark()const{return theme==2||(theme==0&&darkMode());}
+    int lineGrowth()const{return std::max(0,font-20);}
+    int firstHeight()const{return 46+lineGrowth();}
+    int expandedTop()const{return 50+lineGrowth();}
+    int expandedRow()const{return 40+lineGrowth();}
+    int verticalRow()const{return std::max(30,font+14);}
+    RECT workAnchor()const{
+        return {anchor.left,std::clamp(anchor.top,work.top,work.bottom),
+                anchor.right,std::clamp(anchor.bottom,work.top,work.bottom)};
+    }
+    int sideSpace()const{
+        const auto r=workAnchor();
+        return std::max(work.bottom-r.bottom,r.top-work.top)-s(5);
+    }
+    void sizeFonts(UINT nextDpi){
+        if(dpi!=nextDpi||!menuWord.value||!menuNumber.value){
+            dpi=nextDpi;
+            menuWord.set(s(18));menuNumber.set(s(14));
+        }
+        // Keep the established default glyph size for the 20 setting.
+        const int target=s(font-2),digit=s(std::max(12,14+(font-20)/2));
+        if(scaledWord!=target||scaledNumber!=digit||!word.value||!number.value){
+            scaledWord=target;scaledNumber=digit;
+            word.set(target);number.set(digit);
+        }
+    }
     bool focused()const{
         GUITHREADINFO state{sizeof(state)};
         return editor&&GetGUIThreadInfo(0,&state)&&state.hwndFocus==editor&&
@@ -146,22 +197,22 @@ private:
     }
     RECT arrow(int id)const{
         int x=pages[page].width-s(id==collapse?92:64);
-        return {x,s(6),x+s(28),s(40)};
+        return {x,s(6+lineGrowth()/2),x+s(28),s(40+lineGrowth()/2)};
     }
     bool enabled(int id)const{return id==collapse?expanded:(!expanded&&!more.empty());}
     void arrangeRows(int width){
         rows=0;more.clear();
-        if(pages.empty()){expanded=false;return;}
+        if(vertical||pages.empty()){expanded=false;return;}
         const auto &p=pages[page];
         size_t index=p.first+p.items.size();
-        const int space=std::max(work.bottom-anchor.bottom,anchor.top-work.top)-s(5);
-        const int left=s(6),limit=width-s(93),cell=(limit-left)/5;
-        while(index<words.size()&&rows<2&&s(50)+(rows+1)*s(40)<=space){
-            int x=left,top=s(50)+rows*s(40);
-            for(int col=0;col<5&&index<words.size();++col){
+        const int space=sideSpace();
+        const int left=s(6),limit=width-s(93),cell=(limit-left)/count;
+        while(index<words.size()&&rows<2&&s(expandedTop())+(rows+1)*s(expandedRow())<=space){
+            int x=left,top=s(expandedTop())+rows*s(expandedRow());
+            for(int col=0;col<count&&index<words.size();++col){
                 int w=std::clamp(widths[index]+s(18),cell,limit-left);
                 if(x+w>limit)break;
-                more.push_back({x,top,x+w-s(3),top+s(34)});
+                more.push_back({x,top,x+w-s(3),top+s(expandedRow()-6)});
                 x+=w;++index;
             }
             ++rows;
@@ -172,7 +223,9 @@ private:
         if(!hint.empty()||pages.empty())return -1;
         const auto &items=pages[page].items;
         for(size_t i=0;i<items.size();++i)if(PtInRect(&items[i],point))return static_cast<int>(i);
-        for(int id:{collapse,expand}){auto r=arrow(id);if(enabled(id)&&PtInRect(&r,point))return id;}
+        if(!vertical)for(int id:{collapse,expand}){
+            auto r=arrow(id);if(enabled(id)&&PtInRect(&r,point))return id;
+        }
         if(expanded)for(size_t i=0;i<more.size();++i)
             if(PtInRect(&more[i],point))return extra+static_cast<int>(i);
         return -1;
@@ -191,16 +244,25 @@ private:
         RoundRect(dc,r.left,r.top,r.right,r.bottom,diameter,diameter);
         SelectObject(dc,p);SelectObject(dc,b);DeleteObject(brush);DeleteObject(pen);
     }
-    static void text(HDC dc,RECT r,HFONT f,COLORREF color,const std::wstring &str){
+    static void text(HDC dc,RECT r,HFONT f,COLORREF color,const std::wstring &str,
+                     UINT alignment=DT_CENTER){
         auto old=SelectObject(dc,f);SetTextColor(dc,color);
-        DrawTextW(dc,str.c_str(),-1,&r,DT_NOPREFIX|DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+        DrawTextW(dc,str.c_str(),-1,&r,DT_NOPREFIX|alignment|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
         SelectObject(dc,old);
+    }
+    void renderBolt(HDC dc,int x,int y,COLORREF tint)const{
+        POINT bolt[]={{x+s(4),y-s(10)},{x-s(6),y+s(1)},{x,y+s(1)},
+                      {x-s(3),y+s(10)},{x+s(7),y-s(2)},{x+s(1),y-s(2)}};
+        auto brush=CreateSolidBrush(tint);
+        auto b=SelectObject(dc,brush);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
+        Polygon(dc,bolt,6);
+        SelectObject(dc,pen);SelectObject(dc,b);DeleteObject(brush);
     }
     void render(HDC dc,RECT r)const{
         const auto c=colors(dark);
         SetBkMode(dc,TRANSPARENT);
         auto surface=CreateSolidBrush(c.bg);FillRect(dc,&r,surface);DeleteObject(surface);
-        if(!hint.empty()){text(dc,r,word.value,c.accent,hint);return;}
+        if(!hint.empty()){text(dc,r,menuWord.value,c.accent,hint);return;}
         if(pages.empty())return;
         const auto &p=pages[page];
         for(size_t i=0;i<p.items.size();++i){
@@ -212,11 +274,17 @@ private:
             }
             RECT digit=box;digit.left+=s(5);digit.right=box.left+s(24);
             text(dc,digit,number.value,selected?c.selected:c.number,std::to_wstring(i+1));
-            box.left+=s(26);box.right-=s(10);
-            text(dc,box,word.value,selected?c.selected:c.fg,words[p.first+i]);
+            box.left+=s(26);box.right-=s(vertical?24:10);
+            text(dc,box,word.value,selected?c.selected:c.fg,words[p.first+i],
+                 vertical?DT_LEFT:DT_CENTER);
+        }
+        if(vertical){
+            const auto top=p.items.front();
+            renderBolt(dc,r.right-s(17),(top.top+top.bottom)/2,highlight==0?c.selected:c.accent);
+            return;
         }
         if(expanded){
-            RECT separator{s(12),s(46),r.right-s(12),s(46)+1};
+            RECT separator{s(12),s(firstHeight()),r.right-s(12),s(firstHeight())+1};
             auto rule=CreateSolidBrush(c.border);FillRect(dc,&separator,rule);DeleteObject(rule);
             for(size_t i=0;i<more.size();++i){
                 auto box=more[i];
@@ -230,7 +298,7 @@ private:
         }
         for(int id:{collapse,expand}){
             RECT a=arrow(id);
-            int x=(a.left+a.right)/2,y=s(23),d=id==collapse?1:-1;
+            int x=(a.left+a.right)/2,y=(a.top+a.bottom)/2,d=id==collapse?1:-1;
             auto bg=!enabled(id)?c.inactive:hover==id?c.hot:c.button;
             rounded(dc,{x-s(13),y-s(13),x+s(13),y+s(13)},s(14),bg,bg);
             auto pen=CreatePen(PS_SOLID,s(2),enabled(id)?c.arrow:c.disabled);
@@ -238,13 +306,10 @@ private:
             MoveToEx(dc,x-s(5),y+d*s(2),nullptr);LineTo(dc,x,y-d*s(3));LineTo(dc,x+s(5),y+d*s(2));
             SelectObject(dc,old);DeleteObject(pen);
         }
-        RECT divider{r.right-s(33),s(13),r.right-s(33)+1,s(33)};
+        const int center=firstHeight()/2;
+        RECT divider{r.right-s(33),s(center-10),r.right-s(33)+1,s(center+10)};
         auto brush=CreateSolidBrush(c.border);FillRect(dc,&divider,brush);DeleteObject(brush);
-        const int x=r.right-s(17),y=s(23);
-        POINT bolt[]={{x+s(4),y-s(10)},{x-s(6),y+s(1)},{x,y+s(1)},
-                      {x-s(3),y+s(10)},{x+s(7),y-s(2)},{x+s(1),y-s(2)}};
-        brush=CreateSolidBrush(c.accent);auto b=SelectObject(dc,brush);auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
-        Polygon(dc,bolt,6);SelectObject(dc,pen);SelectObject(dc,b);DeleteObject(brush);
+        renderBolt(dc,r.right-s(17),s(center),c.accent);
     }
     bool present(){
         DpiScope scope;
@@ -302,7 +367,7 @@ private:
         return (row==0&&(flags&5)!=0)||(row==1&&(flags&2)!=0)||row==2;
     }
     void menuLabel(HDC dc,RECT r,const std::wstring &label,COLORREF color,bool compact=false)const{
-        auto old=SelectObject(dc,compact?number.value:word.value);
+        auto old=SelectObject(dc,compact?menuNumber.value:menuWord.value);
         SetTextColor(dc,color);
         DrawTextW(dc,label.c_str(),-1,&r,DT_NOPREFIX|DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
         SelectObject(dc,old);
@@ -369,7 +434,7 @@ private:
             if(resultCanUndo){
                 const auto row=undoRow(width);
                 if(menuHover==0)rounded(dc,row,s(10),palette.hover,palette.hover);
-                text(dc,row,number.value,palette.accent,L"撤销");
+                text(dc,row,menuNumber.value,palette.accent,L"撤销");
             }
         }
         frame.finish(width,height,pad,static_cast<float>(s(11)),dpi/120.f,palette.border,palette.bg,dark);
@@ -491,6 +556,21 @@ private:
         hover=pressed=rightPress=-1;
         if(hwnd&&GetCapture()==hwnd)ReleaseCapture();
     }
+    void publishLayout(){
+        auto put=[this](const wchar_t *name,uintptr_t value){
+            if(value)SetPropW(hwnd,name,reinterpret_cast<HANDLE>(value));
+            else RemovePropW(hwnd,name);
+        };
+        const bool candidate=hint.empty()&&!pages.empty();
+        put(L"ZapIME.CandidateVertical",candidate&&vertical);
+        put(L"ZapIME.CandidateDark",dark);
+        put(L"ZapIME.CandidateFont",candidate?font:0);
+        put(L"ZapIME.CandidateFontPixels",candidate?scaledWord:0);
+        put(L"ZapIME.CandidatePageSize",candidate?pages[page].items.size():0);
+        put(L"ZapIME.CandidatePage",candidate?page+1:0);
+        put(L"ZapIME.CandidateDPI",dpi);
+        put(L"ZapIME.CandidateHighlight",candidate?highlight+1:0);
+    }
     void position(){
         closeMenu(true,false);
         cancelPress();
@@ -498,18 +578,25 @@ private:
         const int width=hint.empty()?pages[page].width:s(62);
         arrangeRows(width);
         if(!pages.empty()&&highlight>=pages[page].items.size()+(expanded?more.size():0))highlight=0;
-        const int height=expanded?s(50)+rows*s(40):s(hint.empty()?46:38);
-        auto r=place(anchor,work,width,height,s(5));
+        int height=s(38);
+        if(hint.empty()){
+            if(vertical)height=s(6)*2+static_cast<int>(pages[page].items.size())*s(verticalRow());
+            else height=expanded?s(expandedTop())+rows*s(expandedRow()):s(firstHeight());
+        }
+        auto r=place(workAnchor(),work,width,height,s(5));
         if(IsRectEmpty(&r)){hide();return;}
         std::wstring label=hint;
         if(hint.empty()){
             const auto &p=pages[page];
-            for(size_t i=0;i<p.items.size();++i)
+            for(size_t i=0;i<p.items.size();++i){
+                if(vertical&&i)label+=L"\n";
                 label+=std::to_wstring(i+1)+L" "+words[p.first+i]+L"  ";
+            }
             if(expanded)for(size_t i=0;i<more.size();++i)
                 label+=(i==0?L"\n":L"  ")+words[p.first+p.items.size()+i];
         }
         SetWindowTextW(hwnd,label.c_str());
+        publishLayout();
         layingOut=true;
         panel=r;
         if(!present())hide();
@@ -524,7 +611,15 @@ private:
         UINT x=0,y=0;
         if(FAILED(GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&x,&y))||!x)x=GetDpiForWindow(hwnd);
         if(!x)x=96;
-        if(dpi!=x){dpi=x;word.set(s(18));number.set(s(14));}
+        sizeFonts(x);
+        // Keep the frame and its shadow inside the monitor's work area.
+        // On very small work areas, reserve the space for the candidates.
+        if(work.right-work.left>=s(200)){
+            work.left+=s(16);work.right-=s(16);
+        }
+        if(work.bottom-work.top>=s(140)){
+            work.top+=s(16);work.bottom-=s(16);
+        }
         if(hint.empty()){
             size_t first=pages.empty()?0:pages[page].first;
             widths.clear();widths.reserve(words.size());
@@ -535,7 +630,9 @@ private:
                 widths.push_back(z.cx);
             }
             SelectObject(dc,old);ReleaseDC(hwnd,dc);
-            pages=paginate(widths,work.right-work.left,dpi);
+            const int available=work.right-work.left;
+            if(vertical)pages=paginateVertical(widths,available,sideSpace(),dpi,count,verticalRow());
+            else pages=paginate(widths,available,dpi,count,firstHeight());
             page=0;while(page+1<pages.size()&&pages[page+1].first<=first)++page;
         }
         position();
@@ -564,13 +661,16 @@ private:
         case WM_TIMER:if(wp==1)checkPosition();return 0;
         case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_DISPLAYCHANGE:case WM_DPICHANGED:
             if(!layingOut&&IsWindowVisible(hwnd)){
-                dark=darkMode();layout();
+                dark=useDark();layout();
             }
             return 0;
         case WM_CANCELMODE:dismissMenu();cancelPress();return 0;
         case WM_CAPTURECHANGED:cancelPress();return 0;
         case WM_MOUSELEAVE:
             cancelPress();if(IsWindowVisible(hwnd)&&!updating)present();return 0;
+        case WM_MOUSEWHEEL:
+            if(vertical&&hint.empty()&&focused())turn(GET_WHEEL_DELTA_WPARAM(wp)<0);
+            return 0;
         case WM_MOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:
         case WM_RBUTTONDOWN:case WM_RBUTTONUP:{
             if(updating||!IsWindowVisible(hwnd))return 0;
@@ -615,6 +715,12 @@ private:
 public:
     CandidateBar(void *obj,Pick fn):owner(obj),pick(fn){}
     ~CandidateBar(){close();}
+    void configure(int nextTheme,int nextFont,int nextCount,bool nextVertical){
+        theme=std::clamp(nextTheme,0,2);
+        font=std::clamp(nextFont,14,32);
+        count=std::clamp(nextCount,3,9);
+        vertical=nextVertical;
+    }
     void setMenu(std::function<void(std::string,size_t)> callback,std::vector<unsigned> flags){
         if(flags.size()!=words.size()||words.empty()){
             closeMenu(true,true);
@@ -640,8 +746,8 @@ public:
     bool prepare(HINSTANCE instanceHandle){
         DpiScope scope;
         if(!ensure(instanceHandle))return false;
-        dpi=GetDpiForWindow(hwnd);
-        word.set(s(18));number.set(s(14));
+        const auto initialDpi=GetDpiForWindow(hwnd);
+        sizeFonts(initialDpi?initialDpi:96);
         auto dc=GetDC(hwnd);if(!dc)return false;
         auto prior=SelectObject(dc,word.value);
         SIZE size{};
@@ -692,7 +798,7 @@ public:
         if(!hint.empty())PostMessageW(hwnd,WM_APP+88,static_cast<WPARAM>(expiry),0);
     }
     size_t index(size_t local) const{
-        if(pages.empty())return local<5?local:SIZE_MAX;
+        if(pages.empty())return local<static_cast<size_t>(count)?local:SIZE_MAX;
         const auto &p=pages[page];
         return local<p.items.size()?p.first+local:SIZE_MAX;
     }
@@ -701,7 +807,7 @@ public:
         if(menuView==MenuView::actions)dismissMenu();
         if(updating||pages.empty()||!focused())return;
         DpiScope scope;
-        if(down&&!expanded&&!more.empty())expanded=true;
+        if(down&&!vertical&&!expanded&&!more.empty())expanded=true;
         else if(down){
             if(highlight+1<pages[page].items.size()+(expanded?more.size():0))++highlight;
         }else if(highlight)--highlight;
@@ -726,7 +832,7 @@ public:
         if(!focused()){hide();return;}
         DWORD pid=0;GetWindowThreadProcessId(editor,&pid);
         SetPropW(hwnd,L"ZapIME.EditorPID",reinterpret_cast<HANDLE>(static_cast<uintptr_t>(pid)));
-        pages.clear();page=0;highlight=0;expanded=false;dark=darkMode();expiry=GetTickCount64()+800;
+        pages.clear();page=0;highlight=0;expanded=false;dark=useDark();expiry=GetTickCount64()+800;
         layout();
         if(editor)SetTimer(hwnd,1,80,nullptr);
     }

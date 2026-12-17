@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "../Library.h"
+#include "../Settings.h"
 #include "../CandidateBar.h"
 #include <tlhelp32.h>
 #include <inputscope.h>
@@ -47,6 +48,105 @@ inline void mouse(HWND h,int x,int y,bool right=false){
 }
 inline Json db(Json op){
     auto r=zaplib::request(op);expect(!r.contains("error"),"isolated_database");return r;
+}
+inline zapset::Settings preferences(){
+    auto result=zapset::load();expect(!result.contains("error"),"settings_read");
+    return result.get<zapset::Settings>();
+}
+inline zapset::Settings writePreferences(zapset::Settings draft){
+    auto stored=zapset::save(draft);
+    ++draft.revision;
+    expect(stored==Json(draft)&&zapset::load()==stored,"settings_readback");
+    return draft;
+}
+inline void combo(HWND focus,WORD vk,bool shift){
+    GUITHREADINFO info{sizeof(info)};
+    expect(focus&&GetGUIThreadInfo(0,&info)&&info.hwndFocus==focus&&
+           GetForegroundWindow()==GetAncestor(focus,GA_ROOT),"shortcut_target");
+    for(int mod:{VK_LWIN,VK_RWIN,VK_SHIFT,VK_CONTROL,VK_MENU})
+        expect(GetAsyncKeyState(mod)>=0,"shortcut_modifier");
+    INPUT keys[6]{};UINT n=0;
+    auto sendKey=[&](WORD k,bool up){
+        auto &entry=keys[n++];entry.type=INPUT_KEYBOARD;entry.ki.wVk=k;
+        entry.ki.wScan=static_cast<WORD>(MapVirtualKeyW(k,MAPVK_VK_TO_VSC));
+        if(up)entry.ki.dwFlags=KEYEVENTF_KEYUP;
+    };
+    sendKey(VK_LCONTROL,false);
+    if(shift)sendKey(VK_LSHIFT,false);
+    sendKey(vk,false);sendKey(vk,true);
+    if(shift)sendKey(VK_LSHIFT,true);
+    sendKey(VK_LCONTROL,true);
+    expect(SendInput(n,keys,sizeof(INPUT))==n,"shortcut_send");
+}
+template<class Wait,class Pump,class Button,class Confirm>
+void settingsPages(HWND m,Wait wait,Pump pump,Button button,Confirm confirm){
+    auto ready=[&]{return prop(m,L"ZapIME.SettingsReady")==1;};
+    auto page=[&](int n){
+        button(m,300+n);
+        wait([&]{return prop(m,L"ZapIME.SettingsPage")==static_cast<uintptr_t>(n)&&ready();},"settings_navigation");
+    };
+    auto changed=[&](const char *field,int expected){
+        wait([&]{return ready()&&zapset::load().at(field)==expected;},"settings_option");
+    };
+    auto option=[&](int id){
+        auto control=GetDlgItem(m,id);
+        expect(control&&IsWindowVisible(control)&&IsWindowEnabled(control)&&
+               PostMessageW(control,BM_CLICK,0,0),"open_option");
+        HWND d=nullptr;
+        wait([&]{
+            for(HWND h=nullptr;(h=FindWindowExW(nullptr,h,L"#32770",nullptr));){
+                if(GetWindow(h,GW_OWNER)==m&&IsWindowVisible(h)){d=h;return true;}
+            }
+            return false;
+        },"option_owner");
+        pump(100);return d;
+    };
+    auto apply=[&](HWND d){
+        button(d,IDOK);
+        wait([&]{return !IsWindow(d)&&IsWindowEnabled(m)&&ready();},"option_saved");
+    };
+    page(1);
+    button(m,325);wait([&]{return ready()&&!preferences().correction;},"correction_off");
+    auto d=option(326);button(d,460);button(d,462);apply(d);changed("fuzzy",5);
+    button(m,310);button(confirm(),203);
+    wait([&]{return ready()&&preferences().correction&&preferences().fuzzy==0;},"general_reset");
+    page(2);
+    button(m,332);changed("theme",2);
+    auto edit=GetDlgItem(m,334);
+    auto size=[&](const wchar_t *text){
+        send(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(text));
+        send(edit,WM_KEYDOWN,VK_RETURN);pump(100);
+    };
+    auto initial=preferences();size(L"99");expect(preferences().revision==initial.revision,"reject_size");
+    size(L"25");changed("font",25);
+    button(m,338);wait([&]{return ready()&&preferences().vertical;},"vertical_saved");
+    button(m,335);changed("count",4);
+    page(3);
+    d=option(350);button(d,472);apply(d);changed("shift",2);
+    d=option(352);auto record=GetDlgItem(d,480);
+    wait([&]{return GetForegroundWindow()==d;},"recorder_foreground");
+    combo(record,VK_OEM_PERIOD,false);pump(150);
+    wchar_t hint[128]{};
+    send(GetDlgItem(d,481),WM_GETTEXT,128,reinterpret_cast<LPARAM>(hint));
+    expect(!IsWindowEnabled(GetDlgItem(d,IDOK))&&wcsstr(hint,L"切换中英文标点"),"reject_conflicting_key");
+    combo(record,'J',true);pump(150);apply(d);changed("clip",0x300+'J');
+    button(m,310);button(confirm(),203);changed("clip",0x300+VK_OEM_1);
+    expect(preferences().theme==2&&preferences().font==25&&preferences().shift==0,"page_only_reset");
+    std::cout<<"PASS W6 manager general, fuzzy, appearance, conflict and page reset\n";
+    page(4);button(m,360);wait([&]{return ready()&&!preferences().learning;},"learning_disabled");
+    button(m,361);wait([&]{return prop(m,L"ZapIME.LibraryPage")==1&&prop(m,L"ZapIME.LibraryRows");},"privacy_words");
+    page(4);button(m,362);wait([&]{return prop(m,L"ZapIME.LibraryPage")==2&&prop(m,L"ZapIME.LibraryRows");},"privacy_clips");
+    page(5);button(m,310);wait(ready,"about_refresh");
+    auto version=prop(m,L"ZapIME.VersionState");
+    std::cout<<"settings_probe version_state="<<version<<"\n";
+    expect(version==1,"about_current_session");
+    page(1);
+    auto outside=preferences();outside.chineseMarks=false;writePreferences(outside);
+    button(m,325);
+    wait([&]{return !ready()&&IsWindowVisible(GetDlgItem(m,311));},"other_window_conflict");
+    expect(preferences().correction&&!preferences().chineseMarks,"no_stale_overwrite");
+    button(m,311);wait(ready,"read_latest");
+    std::cout<<"PASS W6 privacy management, active version and stale settings recovery\n";
 }
 template<class Key,class Pump,class Body,class Candidate,class Save>
 void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave){
@@ -131,6 +231,39 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     wait([&]{return !quick();},"caret_changed");expect(body()==prefix,"caret_paste");
     SendMessageW(edit,EM_SETSEL,static_cast<WPARAM>(-1),-1);pump(100);
     std::cout<<"PASS W5 independent Chinese search, single paste, stale record and caret change\n";
+    // Change settings during a live composition. It must keep its existing
+    // layout, but a learning opt-out must also cover this pending selection.
+    auto original=preferences();
+    auto before=db({{"op","lookup"},{"code","nihao"}})["version"];
+    type("NIHAO");expect(first(L"你好"),"before_settings");
+    auto draft=original;
+    draft.theme=2;draft.font=24;draft.count=3;draft.vertical=true;
+    draft.learning=false;draft.shift=2;draft.clip=0x300+'J';draft.marks=0x300+'K';
+    draft=writePreferences(draft);
+    expect(zapset::save(original).value("error","")=="stale","stale_snapshot");
+    auto invalid=draft;invalid.clip=invalid.marks;
+    expect(zapset::save(invalid).value("error","")=="invalid","duplicate_shortcut");
+    pump(180);
+    expect(!prop(candidate(),L"ZapIME.CandidateVertical")&&body()==prefix+L"nihao","freeze_composition");
+    key('1');prefix+=L"你好";pump(140);
+    expect(body()==prefix&&db({{"op","lookup"},{"code","nihao"}})["version"]==before,"pending_optout");
+    key(VK_LSHIFT);type("NIHAO");
+    wait([&]{return prop(candidate(),L"ZapIME.CandidateVertical")==1;},"vertical_candidate");
+    auto pop=candidate();
+    auto dpi=static_cast<UINT>(prop(pop,L"ZapIME.CandidateDPI"));
+    expect(dpi&&prop(pop,L"ZapIME.CandidateDark")==1&&prop(pop,L"ZapIME.CandidatePageSize")==3&&
+           prop(pop,L"ZapIME.CandidateFontPixels")==static_cast<uintptr_t>(zapui::px(22,dpi)),"theme_size_count");
+    key(VK_DOWN);expect(prop(candidate(),L"ZapIME.CandidateHighlight")==2,"vertical_down");
+    key(VK_NEXT);expect(prop(candidate(),L"ZapIME.CandidatePage")==2,"vertical_next");
+    key(VK_PRIOR);key('2');prefix+=L"你好吗";
+    expect(body()==prefix&&db({{"op","lookup"},{"code","nihao"}})["version"]==before,"vertical_commit");
+    combo(edit,'K',true);pump(120);key(VK_OEM_COMMA);prefix+=L",";
+    expect(body()==prefix,"rebound_marks");
+    combo(edit,'J',true);wait(ready,"rebound_clip");key(VK_ESCAPE);
+    wait([&]{return !quick();},"close_rebound");
+    original.revision=draft.revision;
+    writePreferences(original);pump(180);
+    std::cout<<"PASS W6 live vertical paging, DPI, remapping and pending learning opt-out\n";
     open();mouse(quick(),-88,26);
     HWND m=nullptr;wait([&]{m=manager();return m!=nullptr;},"launch_manager");
     struct Close {HWND m;~Close(){if(manager()==m)PostMessageW(m,WM_CLOSE,0,0);}} close{m};
@@ -162,6 +295,8 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     button(d,203);
     wait([&]{return !IsWindow(d)&&words("hechengcitiao").size()==1;},"create_word");
     expect(body()==prefix,"manager_leaked");
+    settingsPages(m,wait,pump,button,dialog);
+    expect(body()==prefix,"settings_leaked");
     PostMessageW(m,WM_CLOSE,0,0);wait([&]{return !IsWindow(m);},"manager_exit");
     std::cout<<"PASS W4 W5 manager add word, pin, favorite and clear temporary only\n";
 }

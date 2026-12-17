@@ -110,6 +110,25 @@ int main(){
                 moved.at("generation")!=view.at("generation"),"caret retains correction with a fresh generation");
         require(request(handle,{{"op","command"},{"name","CommitRaw"}}).at("commit")=="nihso","raw spelling preserved");
         std::cout<<"PASS W3 private mixed pinyin, full phrase, prefix continuation and corrections\n";
+        auto options=[&](bool mixed,bool correction,int fuzzy){
+            return request(handle,{{"op","windows_options"},{"mixed",mixed},{"correction",correction},{"fuzzy",fuzzy}});
+        };
+        require(options(true,true,64).value("error","")=="invalid_windows_options","invalid fuzzy mask");
+        require(!options(false,false,0).contains("error"),"turn off alternate spellings");
+        require(rank("nihao","你好")==1,"full pinyin still works");
+        require(options(true,true,0).value("error","")=="composition_active","freeze active composition");
+        require(rank("nh","你好")==0&&rank("nihso","你好")==0,"alternate spellings disabled");
+        request(handle,{{"op","reset"}});
+        require(!options(true,true,0).contains("error")&&rank("nihso","你好")==1,"correction restored");
+        request(handle,{{"op","reset"}});
+        require(!options(true,false,0).contains("error")&&rank("beijign","北京")==0,"correction off");
+        require(rank("zongguo","中国")==0,"z/zh off");
+        request(handle,{{"op","reset"}});
+        require(!options(true,false,1).contains("error")&&rank("zongguo","中国")==1,"z/zh on");
+        request(handle,{{"op","reset"}});
+        require(!options(true,false,2).contains("error")&&rank("zongguo","中国")==0&&
+                rank("cifan","吃饭")>0,"independent c/ch");
+        std::cout<<"PASS W6 pinyin options and active composition protection\n";
         require(request(handle,{{"op","personal_export"}})["error"]=="private_session","private boundary");
         require(zapime_close(handle),"native session release");
         std::filesystem::remove_all(root);

@@ -50,5 +50,5 @@ inline Json request(Json op)noexcept{
     }catch(...){}
     return Json{{"error","storage"}};
 }
-int runManager(bool clipboard,const std::wstring &query);
+int runManager(bool clipboard,const std::wstring &query,const Json &session);
 }
