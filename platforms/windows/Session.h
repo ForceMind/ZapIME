@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "Channel.h"
+#include <filesystem>
+#include <memory>
+#include <bcrypt.h>
+#include <array>
+#include <vector>
+namespace zapipc {
+namespace fs=std::filesystem;
+inline bool digestName(const std::string &s){
+    return s.size()==64&&s.find_first_not_of("0123456789abcdef")==std::string::npos;
+}
+inline std::vector<std::string> releases(const fs::path &root){
+    Handle file(CreateFileW((root/L"current.txt").c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    char buffer[132]{};DWORD n=0;
+    if(!file||!ReadFile(file.h,buffer,sizeof(buffer),&n,nullptr)||!n||n==sizeof(buffer))return {};
+    std::string content(buffer,n);
+    if(content.back()=='\n')content.pop_back();
+    auto last=content.find('\n');
+    std::vector<std::string> result;
+    auto first=content.substr(0,last);
+    if(digestName(first))result.push_back(first);
+    if(last!=std::string::npos){
+        auto prior=content.substr(last+1);
+        if(digestName(prior)&&prior!=first)result.push_back(prior);
+    }
+    return result;
+}
+// Pin the image without share-write/delete until CreateProcess returns. The
+// trusted installer publishes hashes; this is integrity checking, not signing.
+inline bool matches(HANDLE file,const std::string &expected){
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!GetFileInformationByHandle(file,&info)||(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)||
+       info.nFileSizeHigh||!info.nFileSizeLow||info.nFileSizeLow>64*1024*1024)return false;
+    BCRYPT_ALG_HANDLE alg=nullptr;BCRYPT_HASH_HANDLE hash=nullptr;
+    if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0))return false;
+    bool ok=!BCryptCreateHash(alg,&hash,nullptr,0,nullptr,0,0);
+    std::array<unsigned char,16384> data;
+    DWORD remaining=info.nFileSizeLow;
+    while(ok&&remaining){
+        DWORD n=0;
+        ok=ReadFile(file,data.data(),static_cast<DWORD>(data.size()),&n,nullptr)&&n&&n<=remaining&&
+           !BCryptHashData(hash,data.data(),n,0);
+        if(ok)remaining-=n;
+    }
+    unsigned char out[32]{};
+    if(ok)ok=!BCryptFinishHash(hash,out,sizeof(out),0);
+    if(hash)BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg,0);
+    const char *hex="0123456789abcdef";
+    for(size_t i=0;i<32&&ok;++i)ok=expected[2*i]==hex[out[i]>>4]&&expected[2*i+1]==hex[out[i]&15];
+    return ok;
+}
+class Session {
+    Handle memory,send,reply,stop,process,job;
+    Mapping map;
+    uint32_t serial=0;
+    bool busy=false;
+public:
+    ~Session(){
+        if(stop)SetEvent(stop.h);
+        if(process)WaitForSingleObject(process.h,40);
+        // Closing the private kill-on-close job also covers a hung worker.
+    }
+    bool alive() const{return process&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT;}
+    bool start(const fs::path &root,const std::string &hash,HWND target){
+        if(!target||!digestName(hash))return false;
+        auto path=root/("ZapIMEHost-"+hash+".exe");
+        Handle image(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                                FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+        if(!image||!matches(image.h,hash))return false;
+        job.reset(CreateJobObjectW(nullptr,nullptr));
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if(!job||!SetInformationJobObject(job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))return false;
+        SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+        memory.reset(CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,sizeof(Channel),nullptr));
+        send.reset(CreateEventW(&sa,FALSE,FALSE,nullptr));
+        reply.reset(CreateEventW(&sa,FALSE,FALSE,nullptr));
+        stop.reset(CreateEventW(&sa,TRUE,FALSE,nullptr));
+        if(!memory||!send||!reply||!stop)return false;
+        map.open(memory.h);
+        map.p->version=protocol;map.p->owner=GetCurrentProcessId();
+        map.p->target=reinterpret_cast<uintptr_t>(target);
+        HANDLE handles[]={memory.h,send.h,reply.h,stop.h};
+        SIZE_T bytes=0;
+        InitializeProcThreadAttributeList(nullptr,2,0,&bytes);
+        std::vector<unsigned char> storage(bytes);
+        STARTUPINFOEXW si{};si.StartupInfo.cb=sizeof(si);
+        si.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        std::wstring command=L"\""+path.wstring()+L"\"";
+        for(auto h:handles)command+=L" "+std::to_wstring(reinterpret_cast<uintptr_t>(h));
+        if(!InitializeProcThreadAttributeList(si.lpAttributeList,2,0,&bytes))return false;
+        PROCESS_INFORMATION pi{};
+        bool launched=UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                                handles,sizeof(handles),nullptr,nullptr)&&
+                      UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                                &job.h,sizeof(HANDLE),nullptr,nullptr)&&
+                      CreateProcessW(path.c_str(),command.data(),nullptr,nullptr,TRUE,
+                                     EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,root.c_str(),&si.StartupInfo,&pi);
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+        for(auto h:handles)SetHandleInformation(h,HANDLE_FLAG_INHERIT,0);
+        if(!launched)return false;
+        CloseHandle(pi.hThread);process.reset(pi.hProcess);
+        HANDLE wait[]={process.h,reply.h};
+        return WaitForMultipleObjects(2,wait,FALSE,1800)==WAIT_OBJECT_0+1&&
+               map.p->ready==1&&map.p->version==protocol&&map.p->read().at("image")==path.filename().u8string();
+    }
+    Json call(const Json &input){
+        if(busy||!alive())throw std::runtime_error("service unavailable");
+        busy=true;
+        struct Guard{bool &v;~Guard(){v=false;}} guard{busy};
+        map.p->write(input);map.p->sequence=++serial;
+        HANDLE wait[]={process.h,reply.h};
+        if(!SetEvent(send.h)||WaitForMultipleObjects(2,wait,FALSE,180)!=WAIT_OBJECT_0+1||
+           map.p->sequence!=serial||map.p->ready!=1)throw std::runtime_error("service timeout");
+        return map.p->read();
+    }
+};
+} // namespace zapipc

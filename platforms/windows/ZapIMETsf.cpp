@@ -12,8 +12,7 @@
 #include <string>
 #include <nlohmann/json.hpp>
 #include "Identity.h"
-#include "CandidateBar.h"
-#include "../common/zapime.h"
+#include "Session.h"
 using Microsoft::WRL::ComPtr;
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -26,25 +25,7 @@ static std::wstring modulePath() {
     DWORD n = GetModuleFileNameW(module,path,32768);
     return n && n < 32768 ? std::wstring(path,n) : L"";
 }
-static std::string utf8(const std::wstring &value) {
-    int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.data(),static_cast<int>(value.size()),nullptr,0,nullptr,nullptr);
-    std::string result(size,'\0');
-    if(size) WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.data(),static_cast<int>(value.size()),result.data(),size,nullptr,nullptr);
-    return result;
-}
-static std::wstring wide(const std::string &value) {
-    int size=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.data(),static_cast<int>(value.size()),nullptr,0);
-    std::wstring result(size,L'\0');
-    if(size) MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.data(),static_cast<int>(value.size()),result.data(),size);
-    return result;
-}
-static Json request(uint64_t handle,const Json &value) {
-    auto text=value.dump();
-    auto buffer=zapime_request(handle,reinterpret_cast<const uint8_t *>(text.data()),text.size());
-    // 即使 JSON 分配/解析异常，也必须归还 Rust 输出。
-    struct Guard { ZapBuffer buffer; ~Guard(){zapime_buffer_free(buffer);} } guard{buffer};
-    return Json::parse(buffer.data,buffer.data+buffer.len);
-}
+static auto wide=zapipc::widen;
 
 class Service;
 class Edit final : public ITfEditSession {
@@ -74,7 +55,6 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     ComPtr<ITfComposition> composition;
     TfClientId client=TF_CLIENTID_NULL;
     DWORD sourceCookie=TF_INVALID_COOKIE;
-    uint64_t handle=0;
     bool english=false, ending=false;
     // Some editors omit standalone modifier events from the TSF key sink.
     // Observe only this TIP's UI thread. Never consume a host message.
@@ -92,7 +72,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(code==HC_ACTION&&s){
             if(!shiftKey(key)||shortcut()){
                 s->shiftFocus=nullptr;
-                if(!(flags&(1LL<<31)))s->bar.queueDismissHint();
+                if(!(flags&(1LL<<31))&&s->hint)PostMessageW(s->signalWindow,WM_APP+88,0,0);
             }else if(flags&(1LL<<31)){
                 HWND origin=s->shiftFocus;s->shiftFocus=nullptr;
                 if(origin&&origin==GetFocus()&&PostMessageW(s->signalWindow,tapMessage,0,0))
@@ -112,9 +92,13 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     static LRESULT CALLBACK signalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         auto s=shiftOwner;
-        if(s&&s->signalWindow==hwnd&&message==tapMessage){
+        if(s&&s->signalWindow==hwnd&&(message==tapMessage||message==zapipc::picked||message==WM_APP+88)){
             s->AddRef();
-            try{s->finishTap();}catch(...){}
+            try{
+                if(message==tapMessage)s->finishTap();
+                else if(message==zapipc::picked)s->takePick();
+                else s->dismissHint();
+            }catch(...){s->hide();}
             s->Release();return 0;
         }
         return DefWindowProcW(hwnd,message,w,l);
@@ -132,13 +116,60 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(signalWindow){DestroyWindow(signalWindow);signalWindow=nullptr;}
         shiftFocus=pendingFocus=nullptr;
     }
-    zapui::CandidateBar bar{this,[](void *p,size_t index,uint64_t gen,const std::wstring &label){
-        auto self=static_cast<Service *>(p);
-        self->AddRef();
-        try{self->pick(index,gen,label);}catch(...){self->bar.hide();}
-        self->Release();
-    }};
+    std::unique_ptr<zapipc::Session> session;
+    std::vector<std::string> observed;
+    uint64_t epoch=0;
+    bool hint=false;
     Json view=Json::object();
+    bool ensureSession(){
+        if(!signalWindow)return false;
+        const auto root=fs::path(modulePath()).parent_path();
+        auto choices=zapipc::releases(root);
+        if(session&&session->alive()&&observed==choices)return true;
+        // Never swap an active composition. If the new build cannot start,
+        // keep a working session or try the previously verified image once.
+        for(const auto &hash:choices){
+            try{
+                auto fresh=std::make_unique<zapipc::Session>();
+                if(!fresh->start(root,hash,signalWindow))continue;
+                auto initial=fresh->call({{"action","engine"},{"operation",{{"op","view"}}}});
+                if(!initial.contains("generation"))continue;
+                session=std::move(fresh);observed=choices;view=std::move(initial);
+                ++epoch;hint=false;return true;
+            }catch(...){}
+        }
+        return session&&session->alive();
+    }
+    Json call(const Json &input){
+        try{
+            if(session)return session->call(input);
+        }catch(...){session.reset();++epoch;hint=false;throw;}
+        throw std::runtime_error("inactive session");
+    }
+    Json engine(const Json &op){return call({{"action","engine"},{"operation",op}});}
+    void hide()noexcept{
+        hint=false;
+        try{if(session)call({{"action","hide"}});}catch(...){}
+    }
+    void dismissHint(){
+        if(hint){hint=false;call({{"action","dismiss"}});}
+    }
+    size_t candidate(size_t local){
+        return call({{"action","index"},{"local",local}}).get<size_t>();
+    }
+    void takePick(){
+        if(!session||!composition||!composing())return;
+        auto item=call({{"action","take"}});
+        if(item.is_null()||item.at("epoch")!=epoch||item.at("generation")!=view.at("generation")||
+           item.at("editor")!=reinterpret_cast<uintptr_t>(GetFocus()))return;
+        auto index=item.at("index").get<size_t>();
+        if(index>=view.at("candidates").size())return;
+        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
+        if(!manager||manager->GetFocus(&doc)!=S_OK||!doc||doc->GetTop(&ctx)!=S_OK||
+           ctx.Get()!=activeContext.Get()||!editable(ctx.Get()))return;
+        auto op=selection(index);op["epoch"]=epoch;op["editor"]=item.at("editor");
+        editNow(ctx.Get(),op);
+    }
     bool composing() const {return view.contains("code") && !view["code"].get<std::string>().empty();}
     std::string typed(WPARAM key) const {
         BYTE state[256]{};wchar_t chars[4]{};
@@ -148,8 +179,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         return n==1&&chars[0]>=32&&chars[0]<127?std::string(1,static_cast<char>(chars[0])):std::string();
     }
     void reset() {
-        if(handle)view=request(handle,{{"op","reset"}});
-        bar.hide();
+        ++epoch;view.clear();
+        try{if(session)view=engine({{"op","reset"}});}catch(...){}
+        hide();
     }
     void cancelContext() {
         shiftFocus=pendingFocus=nullptr;
@@ -160,7 +192,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         reset();composition.Reset();activeContext.Reset();
     }
     bool editable(ITfContext *context) {
-        if(!handle || !context || shortcut())return false;
+        if(!manager || !context || shortcut())return false;
         ComPtr<ITfCompartmentMgr> compartments;
         if(FAILED(context->QueryInterface(IID_PPV_ARGS(&compartments))))return false;
         for(const GUID *id : {&GUID_COMPARTMENT_KEYBOARD_DISABLED,&GUID_COMPARTMENT_EMPTYCONTEXT}){
@@ -204,23 +236,19 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     Json selection(size_t index) const {
         return {{"op","select"},{"index",index},{"generation",view.at("generation")}};
     }
-    void pick(size_t index,uint64_t gen,const std::wstring &label){
-        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
-        if(!manager||manager->GetFocus(&doc)!=S_OK||!doc||doc->GetTop(&ctx)!=S_OK||
-           ctx.Get()!=activeContext.Get()||!editable(ctx.Get())||!composition||!composing()||
-           view.at("generation")!=gen||index>=view.at("candidates").size()||
-           wide(view.at("candidates")[index].get<std::string>())!=label)return;
-        editNow(ctx.Get(),selection(index));
-    }
     void showCandidates(TfEditCookie cookie,ITfContext *context,ITfRange *range,bool mode=false) {
-        if(!mode&&(!composing()||view.at("candidates").empty())){bar.hide();return;}
+        if(!mode&&(!composing()||view.at("candidates").empty())){hide();return;}
         ComPtr<ITfContextView> contextView;RECT rect{};BOOL clipped=FALSE;
         if(context->GetActiveView(&contextView)!=S_OK||!contextView||
-           contextView->GetTextExt(cookie,range,&rect,&clipped)!=S_OK||clipped){bar.hide();return;}
-        if(mode){bar.show(module,rect,{},0,english?L"英":L"中");return;}
-        std::vector<std::wstring> words;
-        for(auto &entry:view.at("candidates"))words.push_back(wide(entry.get<std::string>()));
-        bar.show(module,rect,std::move(words),view.at("generation").get<uint64_t>());
+           contextView->GetTextExt(cookie,range,&rect,&clipped)!=S_OK||clipped){hide();return;}
+        HWND focus=GetFocus();
+        POINT a{rect.left,rect.top},b{rect.right,rect.bottom};
+        if(!focus){hide();return;}
+        LogicalToPhysicalPointForPerMonitorDPI(focus,&a);LogicalToPhysicalPointForPerMonitorDPI(focus,&b);
+        hint=mode;
+        call({{"action","show"},{"editor",reinterpret_cast<uintptr_t>(focus)},{"epoch",epoch},
+              {"rect",{a.x,a.y,b.x,b.y}},{"generation",view.at("generation")},
+              {"mode",mode?(english?"英":"中"):""}});
     }
 public:
     Service(){++objects;}
@@ -240,20 +268,15 @@ public:
     HRESULT STDMETHODCALLTYPE ActivateEx(ITfThreadMgr *m,TfClientId id,DWORD) override {
         if(!m)return E_INVALIDARG;if(manager)return E_UNEXPECTED;
         try {
-            PWSTR appData=nullptr;
-            if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&appData)))return E_FAIL;
-            fs::path root=fs::path(appData)/L"ZapIME";CoTaskMemFree(appData);
-            Json config={{"resources",utf8((fs::path(modulePath()).parent_path()/L"EngineResources").wstring())},
-                         {"data",utf8((root/L"data").wstring())},{"cache",utf8((root/L"cache").wstring())},{"private",true}};
-            auto text=config.dump();handle=zapime_open(reinterpret_cast<const uint8_t *>(text.data()),text.size());
-            if(!handle)return E_FAIL;
             manager=m;client=id;
             HRESULT hr=m->QueryInterface(IID_PPV_ARGS(&keys));
             if(SUCCEEDED(hr))hr=keys->AdviseKeyEventSink(client,this,TRUE);
             if(SUCCEEDED(hr))hr=m->QueryInterface(IID_PPV_ARGS(&source));
             if(SUCCEEDED(hr))hr=source->AdviseSink(IID_ITfThreadMgrEventSink,static_cast<ITfThreadMgrEventSink *>(this),&sourceCookie);
             if(FAILED(hr)){Deactivate();return hr;}
-            view=request(handle,{{"op","view"}});startShiftObserver();return S_OK;
+            startShiftObserver();
+            if(shiftOwner!=this||!ensureSession()){Deactivate();return E_FAIL;}
+            return S_OK;
         }catch(...){Deactivate();return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
@@ -262,8 +285,7 @@ public:
         sourceCookie=TF_INVALID_COOKIE;source.Reset();
         if(keys && client!=TF_CLIENTID_NULL)keys->UnadviseKeyEventSink(client);
         keys.Reset();manager.Reset();activeContext.Reset();composition.Reset();client=TF_CLIENTID_NULL;
-        if(handle){zapime_close(handle);handle=0;}
-        view.clear();bar.close();return S_OK;
+        session.reset();observed.clear();++epoch;hint=false;view.clear();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {try{if(!foreground)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
@@ -271,20 +293,24 @@ public:
         try{
             if(!shiftKey(key))shiftFocus=nullptr;
             if(pendingFocus)finishTap();
-            if(!shiftKey(key))bar.dismissHint();
+            if(!shiftKey(key))dismissHint();
             *eaten=allowed(context,key);return S_OK;
         }catch(...){shiftFocus=nullptr;return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext *context,WPARAM key,LPARAM flags,BOOL *eaten) override {
         if(!eaten)return E_POINTER;*eaten=FALSE;
         try {
-            if(!shiftKey(key)){shiftFocus=nullptr;bar.dismissHint();}
+            if(!shiftKey(key)){shiftFocus=nullptr;dismissHint();}
             if(!allowed(context,key))return S_OK;
+            if(!composition&&!composing()&&!ensureSession())return S_OK;
+            if(composition&&(!session||!session->alive())){
+                editNow(context,{{"op","disconnect"}});return S_OK;
+            }
             if(key==VK_SPACE&&GetKeyState(VK_SHIFT)<0){
                 *eaten=(flags&(1LL<<30))||toggle(context);return S_OK;
             }
             if(activeContext.Get()!=context){cancelContext();activeContext=context;}
-            if(key==VK_PRIOR||key==VK_NEXT){bar.turn(key==VK_NEXT);*eaten=TRUE;return S_OK;}
+            if(key==VK_PRIOR||key==VK_NEXT){call({{"action","turn"},{"forward",key==VK_NEXT}});*eaten=TRUE;return S_OK;}
             Json op;
             if(rawLetter(key)){
                 auto text=typed(key);if(text.empty())return S_OK;
@@ -294,9 +320,9 @@ public:
             else if(key==VK_BACK)op={{"op","command"},{"name","Backspace"}};
             else if(key==VK_RETURN)op={{"op","command"},{"name","CommitRaw"}};
             else if(key==VK_SPACE)op=view.at("candidates").empty()?
-                Json{{"op","command"},{"name","CommitRaw"}}:selection(bar.index(0));
+                Json{{"op","command"},{"name","CommitRaw"}}:selection(candidate(0));
             else if(key>='0'&&key<='9'){
-                auto index=key=='0'?SIZE_MAX:bar.index(key-'1');
+                auto index=key=='0'?SIZE_MAX:candidate(key-'1');
                 if(index<view.at("candidates").size())op=selection(index);
                 else op={{"op","command"},{"name","CommitRaw"},{"suffix",std::string(1,static_cast<char>(key))}};
             }else {auto text=typed(key);if(text.empty())return S_OK;op={{"op","key"},{"text",text}};}
@@ -330,10 +356,23 @@ public:
         }
         if(activeContext.Get()!=context)return E_ABORT;
         if(op.at("op")=="select"&&op.at("generation")!=view.at("generation"))return E_ABORT;
-        zapui::CandidateBar::Update update(bar);
+        if(op.contains("epoch")&&(op.at("epoch")!=epoch||op.at("editor")!=reinterpret_cast<uintptr_t>(GetFocus())||
+           GetAncestor(GetFocus(),GA_ROOT)!=GetForegroundWindow()))return E_ABORT;
+        struct Update{Service *s;bool finished=false;~Update(){if(!finished)s->hide();}} update{this};
+        ++epoch;
         auto operation=op;
         operation.erase("suffix");
-        auto next=request(handle,operation);if(next.contains("error"))return E_FAIL;
+        operation.erase("epoch");operation.erase("editor");
+        Json next;
+        try{
+            if(op.at("op")=="disconnect")throw std::runtime_error("service exited");
+            next=engine(operation);
+        }catch(...){
+            // Leave already displayed preedit as raw text, never replay a key.
+            if(composition){ending=true;composition->EndComposition(cookie);ending=false;composition.Reset();}
+            view.clear();session.reset();return E_FAIL;
+        }
+        if(next.contains("error"))return E_FAIL;
         const bool committed=next.contains("commit")&&next["commit"].is_string();
         auto preedit=next.value("preedit",std::string());
         // 空组字的中英切换不能对编辑器选区执行 SetText("")，否则会误删选中正文。

@@ -100,6 +100,11 @@ private:
     int rows=0;
     size_t page=0;
     int s(int n)const{return px(n,dpi);}
+    bool focused()const{
+        GUITHREADINFO state{sizeof(state)};
+        return editor&&GetGUIThreadInfo(0,&state)&&state.hwndFocus==editor&&
+               GetAncestor(editor,GA_ROOT)==GetForegroundWindow();
+    }
     static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         auto self=reinterpret_cast<CandidateBar *>(GetWindowLongPtrW(w,GWLP_USERDATA));
         if(msg==WM_NCCREATE){
@@ -281,8 +286,7 @@ private:
     void checkPosition(){
         if(!IsWindowVisible(hwnd))return;
         RECT now{};
-        if(!editor||editor!=GetFocus()||!GetWindowRect(editor,&now)||
-            GetAncestor(editor,GA_ROOT)!=GetForegroundWindow()||
+        if(!focused()||!GetWindowRect(editor,&now)||
             (!hint.empty()&&GetTickCount64()>=expiry)){hide();return;}
         if(!EqualRect(&origin,&now)){
             OffsetRect(&anchor,now.left-origin.left,now.top-origin.top);
@@ -320,8 +324,7 @@ private:
             }else if(msg==WM_LBUTTONDOWN){
                 if(id>=0){SetCapture(hwnd);pressed=id;}
             }else{
-                const bool valid=id>=0&&id==pressed&&GetCapture()==hwnd&&GetFocus()==editor&&
-                    GetForegroundWindow()==GetAncestor(editor,GA_ROOT);
+                const bool valid=id>=0&&id==pressed&&GetCapture()==hwnd&&focused();
                 cancelPress();
                 if(!valid)return 0;
                 if(id==collapse||id==expand){expanded=id==expand;DpiScope scope;position();}
@@ -372,16 +375,15 @@ public:
         if(forward)++page;else --page;
         DpiScope scope;position();
     }
-    void show(HINSTANCE dll,RECT rect,std::vector<std::wstring> entries,uint64_t version,std::wstring mode={}){
-        HWND focus=GetFocus();
+    void show(HINSTANCE dll,HWND focus,RECT rect,std::vector<std::wstring> entries,uint64_t version,std::wstring mode={}){
         if(!focus||rect.bottom<=rect.top||(entries.empty()&&mode.empty())){hide();return;}
-        // TSF supplies screen coordinates in the host's DPI context.
-        POINT a{rect.left,rect.top},b{rect.right,rect.bottom};
-        LogicalToPhysicalPointForPerMonitorDPI(focus,&a);LogicalToPhysicalPointForPerMonitorDPI(focus,&b);
         DpiScope scope;
-        anchor={a.x,a.y,b.x,b.y};
+        anchor=rect;
         if(!ensure(dll)||!GetWindowRect(focus,&origin)){hide();return;}
         editor=focus;generation=version;words=std::move(entries);hint=std::move(mode);
+        if(!focused()){hide();return;}
+        DWORD pid=0;GetWindowThreadProcessId(editor,&pid);
+        SetPropW(hwnd,L"ZapIME.EditorPID",reinterpret_cast<HANDLE>(static_cast<uintptr_t>(pid)));
         pages.clear();page=0;expanded=false;dark=darkMode();expiry=GetTickCount64()+800;
         layout();
         if(editor)SetTimer(hwnd,1,80,nullptr);

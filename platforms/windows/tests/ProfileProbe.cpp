@@ -4,8 +4,7 @@
 #include <windows.h>
 #include "../CandidateBar.h"
 #include <richedit.h>
-#include <commctrl.h>
-#pragma comment(lib,"comctl32.lib")
+#include <fstream>
 #include <msctf.h>
 #include <ctffunc.h>
 #include <shlobj.h>
@@ -258,35 +257,37 @@ static bool activeZap(const TF_INPUTPROCESSORPROFILE &p){
 }
 static BOOL CALLBACK findCandidate(HWND window,LPARAM param){
     wchar_t name[96]{};
-    if(IsWindowVisible(window)&&GetClassNameW(window,name,96)&&wcsncmp(name,L"ZapIME.Candidates.",18)==0){
+    if(IsWindowVisible(window)&&GetClassNameW(window,name,96)&&wcsncmp(name,L"ZapIME.Candidates.",18)==0&&
+       reinterpret_cast<uintptr_t>(GetPropW(window,L"ZapIME.EditorPID"))==GetCurrentProcessId()){
         *reinterpret_cast<HWND*>(param)=window;return FALSE;
     }
     return TRUE;
 }
 static HWND popup(){
-    HWND found=nullptr;EnumThreadWindows(GetCurrentThreadId(),findCandidate,reinterpret_cast<LPARAM>(&found));return found;
+    HWND found=nullptr;EnumWindows(findCandidate,reinterpret_cast<LPARAM>(&found));return found;
 }
 static std::wstring popupText(){
     wchar_t label[1024]{};if(auto h=popup())GetWindowTextW(h,label,1024);return label;
 }
 static bool candidateVisible(){return popupText().find(L"1 你好  ")==0;}
 // Sampling after a key misses a hide followed by a show in the same edit.
-// Observe only our editor thread's own candidate window, including transient hides.
+// Observe only the candidate service PID / thread, including transient hides.
 struct VisibilityTrace {
-    HWND window;
+    HWND window=popup();
+    HWINEVENTHOOK hook=nullptr;
     unsigned hides=0;
-    static LRESULT CALLBACK message(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
-        auto &trace=*reinterpret_cast<VisibilityTrace*>(data);
-        if((msg==WM_SHOWWINDOW&&!wp)||
-           (msg==WM_WINDOWPOSCHANGED&&(reinterpret_cast<WINDOWPOS*>(lp)->flags&SWP_HIDEWINDOW)))
-            ++trace.hides;
-        if(msg==WM_NCDESTROY)trace.window=nullptr;
-        return DefSubclassProc(h,msg,wp,lp);
+    inline static thread_local VisibilityTrace *active=nullptr;
+    static void CALLBACK event(HWINEVENTHOOK,DWORD,HWND h,LONG object,LONG,DWORD,DWORD){
+        if(active&&active->window==h&&object==OBJID_WINDOW)++active->hides;
     }
-    VisibilityTrace():window(popup()){
-        require(window&&SetWindowSubclass(window,message,1,reinterpret_cast<DWORD_PTR>(this)),"observe_candidate");
+    VisibilityTrace(){
+        DWORD pid=0;auto tid=GetWindowThreadProcessId(window,&pid);
+        require(tid&&pid&&pid!=GetCurrentProcessId()&&!active,"own_service_window");
+        hook=SetWinEventHook(EVENT_OBJECT_HIDE,EVENT_OBJECT_HIDE,nullptr,event,pid,tid,WINEVENT_OUTOFCONTEXT);
+        require(hook!=nullptr,"observe_candidate");
+        active=this;
     }
-    ~VisibilityTrace(){if(window)RemoveWindowSubclass(window,message,1);}
+    ~VisibilityTrace(){active=nullptr;UnhookWinEvent(hook);}
     void check() const{
         require(window&&popup()==window&&hides==0&&!popupText().empty(),"candidate_interrupted");
     }
@@ -511,6 +512,72 @@ static int editorTest(){
         require(candidateVisible(),"drag_cancel");
         click(111);require(body()==keyboard&&!popup(),"mouse_second_same_commit");
         compose();key('6');require(body()==keyboard+L"nihao6"&&!popup(),"unlisted_digit_preserves_raw");
+        // Upgrade while this application, RichEdit HWND and TSF image stay alive.
+        auto editWindow=window.focusEdit;
+        HMODULE bridge=nullptr;
+        require(GetModuleHandleExW(0,L"ZapIMETsf.dll",&bridge)!=0,"retain_loaded_bridge");
+        struct Pin {HMODULE h;~Pin(){FreeLibrary(h);}} pin{bridge};
+        wchar_t file[32768]{};
+        require(GetModuleFileNameW(bridge,file,32768)!=0,"bridge_path");
+        auto root=fs::path(file).parent_path();
+        auto pointer=root/L"current.txt";
+        std::ifstream in(pointer,std::ios::binary);
+        std::string mainBuild,baseBuild;
+        std::getline(in,mainBuild);std::getline(in,baseBuild);in.close();
+        require(mainBuild.size()==64&&baseBuild.size()==64&&mainBuild!=baseBuild,"distinct_builds");
+        auto publish=[&](const std::string &primary,const std::string &fallback){
+            auto temp=root/L"probe-next.txt";
+            std::ofstream out(temp,std::ios::binary);
+            out<<primary<<"\n"<<fallback;out.close();
+            require(out.good()&&MoveFileExW(temp.c_str(),pointer.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),
+                    "publish_test_build");
+        };
+        auto servicePid=[&](const std::string &hash){
+            DWORD pid=0;
+            require(GetWindowThreadProcessId(popup(),&pid)&&pid!=GetCurrentProcessId(),"separate_candidate_process");
+            HANDLE worker=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+            wchar_t image[32768]{};DWORD length=32768;
+            BOOL ok=worker&&QueryFullProcessImageNameW(worker,0,image,&length);
+            if(worker)CloseHandle(worker);
+            require(ok&&fs::equivalent(image,root/("ZapIMEHost-"+hash+".exe")),"actual_host_image");
+            require(GetModuleHandleW(L"ZapIMETsf.dll")==bridge&&GetFocus()==editWindow,"unchanged_editor_and_bridge");
+            std::cout<<"profile_probe hot_update editor_pid="<<GetCurrentProcessId()<<" hwnd="<<editWindow
+                     <<" bridge="<<bridge<<" service_pid="<<pid<<" service_sha256="<<hash<<"\n";
+            return pid;
+        };
+        auto switchBack=[&]{
+            checked("switch_out",profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,
+                    PinyinClsid,PinyinProfile,nullptr,TF_IPPMF_FORPROCESS));
+            pumpFor(150);
+            TF_INPUTPROCESSORPROFILE control{};
+            require(profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&control)==S_OK&&
+                    control.clsid==PinyinClsid&&control.guidProfile==PinyinProfile&&!popup(),"active_builtin");
+            checked("switch_in",profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,
+                    ZapClsid,ZapProfile,nullptr,TF_IPPMF_FORPROCESS));
+            pumpFor(200);verifyFocus();
+        };
+        auto exercise=[&](const std::string &hash){
+            auto before=body();
+            key('N');key('I');VisibilityTrace trace;
+            key('H');key('A');key('O');trace.check();
+            require(candidateVisible(),"upgrade_composition");
+            DWORD pid=servicePid(hash);
+            key('2');require(body()==before+L"你好吗"&&!popup(),"upgrade_commit");
+            return pid;
+        };
+        try{
+            publish(baseBuild,mainBuild);switchBack();
+            DWORD original=exercise(baseBuild);
+            HANDLE old=OpenProcess(SYNCHRONIZE,FALSE,original);
+            require(old!=nullptr,"old_service_active");
+            publish(mainBuild,baseBuild);switchBack();
+            DWORD current=exercise(mainBuild);
+            auto exited=WaitForSingleObject(old,1500);CloseHandle(old);
+            require(original!=current&&exited==WAIT_OBJECT_0,"old_service_retired");
+            publish(std::string(64,'0'),mainBuild);switchBack();exercise(mainBuild);
+            publish(mainBuild,baseBuild);
+        }catch(...){publish(mainBuild,baseBuild);throw;}
+        std::cout<<"PASS same editor and TSF image, service replacement and invalid release fallback\n";
         compose();SetFocus(window.focusWindow);pumpFor(200);require(!popup(),"popup_blur");
         std::cout<<"PASS candidate keyboard and mouse pages, stale clicks, selection and blur\n";
         passed=true;

@@ -11,6 +11,14 @@ Checked { cargo build --release --locked -p zapime-core }
 Checked { cmake -S platforms/windows -B target/windows-native -A x64 }
 Checked { cmake --build target/windows-native --config Release }
 $Stage = 'target/windows-native/Release'
+$Versions = foreach ($Name in 'ZapIMEHost','ZapIMEHostBaseline') {
+    $Path = Join-Path $Stage "$Name.exe"
+    $Hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    Move-Item -LiteralPath $Path -Destination (Join-Path $Stage "ZapIMEHost-$Hash.exe") -Force
+    $Hash
+}
+if ($Versions[0] -eq $Versions[1]) { throw 'Service builds must differ' }
+[IO.File]::WriteAllText((Join-Path $PWD "$Stage/current.txt"), ($Versions -join "`n"), [Text.Encoding]::ASCII)
 New-Item -ItemType Directory -Force "$Stage/EngineResources" | Out-Null
 Copy-Item target/resources/* "$Stage/EngineResources/" -Force
 Copy-Item third_party "$Stage/third_party" -Recurse -Force
@@ -18,4 +26,4 @@ Copy-Item LICENSE "$Stage/LICENSE" -Force
 Checked { python scripts/collect_rust_notices.py x86_64-pc-windows-msvc "$Stage/rust-licenses" }
 Push-Location $Stage
 try { Checked { ./ZapIMEWindowsTests.exe } } finally { Pop-Location }
-Write-Output "Built Windows x64 TSF development DLL; not registered, signed or system-input accepted."
+Write-Output "Built Windows x64 TSF development DLL and two service builds; not signed or system-input accepted."

@@ -17,8 +17,16 @@ set_target_properties(zapime-core PROPERTIES IMPORTED_LOCATION "${CMAKE_CURRENT_
 add_library(ZapIMETsf SHARED ZapIMETsf.cpp ZapIME.def)
 target_compile_definitions(ZapIMETsf PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_compile_options(ZapIMETsf PRIVATE /W4 /utf-8 /EHsc)
-target_link_libraries(ZapIMETsf PRIVATE zapime-core nlohmann_json::nlohmann_json
-  ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 bcrypt userenv ws2_32 ntdll secur32 crypt32)
+target_link_libraries(ZapIMETsf PRIVATE nlohmann_json::nlohmann_json
+  ole32 oleaut32 uuid advapi32 shell32 user32 bcrypt)
+foreach(host ZapIMEHost ZapIMEHostBaseline)
+  add_executable(${host} ZapIMEHost.cpp)
+  target_compile_definitions(${host} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+  target_compile_options(${host} PRIVATE /W4 /utf-8 /EHsc)
+  target_link_libraries(${host} PRIVATE zapime-core nlohmann_json::nlohmann_json
+    ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 bcrypt userenv ws2_32 ntdll secur32 crypt32)
+endforeach()
+target_compile_definitions(ZapIMEHostBaseline PRIVATE ZAP_BASELINE)
 add_executable(ZapIMEWindowsTests tests/NativeTests.cpp)
 target_compile_options(ZapIMEWindowsTests PRIVATE /W4 /utf-8 /EHsc)
 target_compile_definitions(ZapIMEWindowsTests PRIVATE UNICODE _UNICODE)
