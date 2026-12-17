@@ -11,7 +11,7 @@ const MAX_SUFFIX_KEYS: usize = 12;
 pub(super) struct WindowsCandidates {
     probe: Session,
     typed: String,
-    pub(super) suggestion: Option<(String, usize)>,
+    pub(super) suggestions: Vec<(String, usize)>,
 }
 
 impl WindowsCandidates {
@@ -22,12 +22,15 @@ impl WindowsCandidates {
         Ok(Self {
             probe,
             typed: String::new(),
-            suggestion: None,
+            suggestions: Vec::new(),
         })
     }
 
     pub(super) fn update(&mut self, view: &SessionSnapshot) {
-        self.suggestion = self.suggest(view);
+        self.suggestions.clear();
+        if let Some(item) = self.suggest(view) {
+            self.suggestions.push(item);
+        }
         if view.editing_text.is_empty() && !self.typed.is_empty() {
             self.probe.command(Command::Cancel);
             self.typed.clear();
@@ -47,6 +50,66 @@ impl WindowsCandidates {
         self.probe.snapshot()
     }
 
+    // Initials have many homophones. Keep the dictionary's first row;
+    // allow two alternate pairs with common individual readings.
+    fn initial_pairs(&mut self, raw: &str) -> Vec<String> {
+        let choices = self.query(raw);
+        let left = self.query(&raw[..1]);
+        let right = self.query(&raw[1..]);
+        let common = |view: &SessionSnapshot, c: char| {
+            complete_rows(view)
+                .filter(|row| row.word.chars().count() == 1)
+                .take(8)
+                .position(|row| row.word.starts_with(c))
+        };
+        let mut ranked: Vec<_> = complete_rows(&choices)
+            .filter(|row| row.word.chars().count() == 2)
+            .take(12)
+            .filter_map(|row| {
+                let mut chars = row.word.chars();
+                let a = common(&left, chars.next()?)?;
+                let b = common(&right, chars.next()?)?;
+                Some(((a + 1) * (b + 1), row.word.clone()))
+            })
+            .collect();
+        ranked.sort_by_key(|(score, _)| *score);
+        ranked.into_iter().map(|(_, word)| word).collect()
+    }
+
+    fn initials(&mut self, raw: &str, view: &SessionSnapshot) -> Option<(String, usize)> {
+        if raw.len() == 2 {
+            for pair in self.initial_pairs(raw).into_iter().take(2) {
+                if let Some(index) = view.candidates.iter().position(|row| row.word == pair) {
+                    if index >= 5 && view.candidate_answers_key.get(index) == Some(&true) {
+                        let slot = 2 + 2 * self.suggestions.len();
+                        self.suggestions.push((pair, slot));
+                    }
+                }
+            }
+            return None;
+        }
+        if !(4..=7).contains(&raw.len()) || view.candidate_answers_key.contains(&true) {
+            return None;
+        }
+        // Build one alternative from short dictionary-backed spans instead
+        // of enumerating the product of all single-character readings.
+        let mut phrase = String::new();
+        let mut start = 0;
+        while start < raw.len() - 2 {
+            let width = if start == 0 && raw.len() % 2 == 1 {
+                1
+            } else {
+                2
+            };
+            let span = self.query(&raw[start..start + width]);
+            let next = complete_rows(&span).find(|r| r.word.chars().count() == width)?;
+            phrase.push_str(&next.word);
+            start += width;
+        }
+        phrase.push_str(self.initial_pairs(&raw[start..]).first()?);
+        Some((phrase, 1))
+    }
+
     fn suggest(&mut self, view: &SessionSnapshot) -> Option<(String, usize)> {
         let raw = view.editing_text.as_str();
         if view.scheme != SchemeType::Quanpin
@@ -54,9 +117,17 @@ impl WindowsCandidates {
             || view.dedicated_english
             || !view.conversion.is_empty()
             || view.caret_position != raw.len()
-            || !(4..=MAX_KEYS).contains(&raw.len())
+            || !(2..=MAX_KEYS).contains(&raw.len())
             || !raw.bytes().all(|b| b.is_ascii_lowercase())
         {
+            return None;
+        }
+        if raw.bytes().all(|c| b"bcdfghjklmnpqrstvwxyz".contains(&c))
+            && !matches!(raw, "zh" | "ch" | "sh")
+        {
+            return self.initials(raw, view);
+        }
+        if raw.len() < 4 {
             return None;
         }
         let first = view.candidates.first();

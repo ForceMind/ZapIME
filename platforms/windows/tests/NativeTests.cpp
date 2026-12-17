@@ -100,8 +100,9 @@ int main(){
                 {"nh","你好"},{"nihso","你好"},{"beijign","北京"},{"zhongguoo","中国"},
                 {"zhongguorenm","中国人民"},{"wjtxy","我今天想要"},{"mingtianqubj","明天去北京"}}){
             auto position=rank(test.first,test.second);
-            if(std::string(test.first)=="nihso"||std::string(test.first)=="beijign"||std::string(test.first)=="zhongguoo")
-                require(position>0&&position<=5,"corrected candidate on first page");
+            require(position>0&&position<=5,"abbreviation or correction on first page");
+            auto answer=request(handle,{{"op","select"},{"index",position-1},{"generation",view.at("generation")}});
+            require(answer.at("commit")==test.second&&answer.at("preedit")=="","alternate consumes full spelling");
         }
         rank("nihso","你好");
         require(request(handle,{{"op","command"},{"name","CommitRaw"}}).at("commit")=="nihso","raw spelling preserved");

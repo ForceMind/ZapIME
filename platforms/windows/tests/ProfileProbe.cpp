@@ -539,13 +539,21 @@ static int editorTest(){
         require(popupText()==first&&candidateVisible(),"stale_click_after_refresh");
         mouse(32,WM_LBUTTONDOWN);key(VK_NEXT);mouse(32,WM_LBUTTONUP);
         require(popupText()==second,"stale_click_after_page");
+        auto selectionState=[&](const char *which){
+            const auto current=body();
+            std::cout<<"profile_probe "<<which<<" length="<<current.size()<<" popup="<<(popup()!=nullptr)
+                     <<" suffix="<<(current==L"UI你hao")<<" final="<<(current==L"UI你好")
+                     <<" correct_rest="<<(popupText().find(L"1 好  ")==0)<<"\n";
+        };
         auto commitPage=[&](WORD vk){
             auto stop=second.find(L"  ",2);require(stop!=std::wstring::npos&&stop>2,"page_label");
             auto prefix=L"UI"+second.substr(2,stop-2);
             key(vk);
+            selectionState("page_prefix");
             require(body().find(prefix)==0,"page_selected_prefix");
             // A single-character candidate can leave a second syllable.
             if(popup())key(VK_SPACE);
+            selectionState("page_final");
             require(body().find(prefix)==0&&!popup(),"page_committed");
             return body();
         };
@@ -553,8 +561,10 @@ static int editorTest(){
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
         compose();expand();
         mouse(32,WM_LBUTTONDOWN,67);mouse(32,WM_LBUTTONUP,67);
+        selectionState("mouse_prefix");
         require(body().find(L"UI"+second.substr(2,second.find(L"  ",2)-2))==0,"expanded_first_extra_prefix");
         if(popup())key(VK_SPACE);
+        selectionState("mouse_final");
         require(body()==selectedPage&&!popup(),"expanded_click_matches_next_page");
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
         compose();expand();key('2');require(body()==L"UI你好吗"&&!popup(),"expanded_digit_first_row");

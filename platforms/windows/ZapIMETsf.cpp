@@ -519,8 +519,10 @@ public:
             LONG moved=0;
             auto count=static_cast<LONG>(prefix.size());
             if(FAILED(range->ShiftStart(cookie,count,&moved,nullptr))||moved!=count)return failAfterWrite();
-            if(composition&&FAILED(composition->ShiftStart(cookie,range.Get()))){
-                // Some hosts only allow ending and restarting the suffix.
+            // Finish the old composition, then start one whose entire
+            // range is the suffix. A host may retain its old anchors
+            // after a ShiftStart during a mouse-triggered edit session.
+            if(composition){
                 ending=true;hr=composition->EndComposition(cookie);ending=false;
                 composition.Reset();
                 if(FAILED(hr))return failAfterWrite();

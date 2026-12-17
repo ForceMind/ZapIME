@@ -354,13 +354,21 @@ impl InputSession {
         }
         #[cfg(target_os = "windows")]
         if !self.nine_key {
-            if let Some((text, position)) = self
-                .windows_candidates
-                .as_ref()
-                .and_then(|candidates| candidates.suggestion.as_ref())
-            {
-                rows.retain(|row| &row.0 != text);
-                rows.insert((*position).min(rows.len()), (text.clone(), None));
+            if let Some(candidates) = &self.windows_candidates {
+                for (text, position) in &candidates.suggestions {
+                    let row = rows
+                        .iter()
+                        .find(|row| &row.0 == text)
+                        .cloned()
+                        .filter(|row| {
+                            row.1.is_some_and(|i| {
+                                snapshot.candidate_answers_key.get(i) == Some(&true)
+                            })
+                        })
+                        .unwrap_or_else(|| (text.clone(), None));
+                    rows.retain(|row| &row.0 != text);
+                    rows.insert((*position).min(rows.len()), row);
+                }
             }
         }
         rows.truncate(40);
