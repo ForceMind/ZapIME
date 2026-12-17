@@ -341,8 +341,19 @@ static int editorTest(bool personal){
         window.createFocusWindow(true);pumpFor(150);
         checked("editor_profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&profiles)));
         checked("editor_save",profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&previous));restore=true;
-        require(!activeZap(previous),"editor_distinct_starting_profile");
-        std::cout<<"profile_probe editor_start="<<guidText(previous.guidProfile)<<"\n";
+        // A preceding foreground manager can leave ZapIME selected on this
+        // disposable desktop. Save the original first, then explicitly establish
+        // and verify a different process-local source before testing activation.
+        auto starting=previous;
+        if(activeZap(starting)){
+            checked("editor_builtin",profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,
+                    PinyinClsid,PinyinProfile,nullptr,TF_IPPMF_FORPROCESS));
+            pumpFor(200);
+            checked("read_builtin",profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&starting));
+            require(starting.clsid==PinyinClsid&&starting.guidProfile==PinyinProfile,"editor_builtin_active");
+        }
+        require(!activeZap(starting),"editor_distinct_starting_profile");
+        std::cout<<"profile_probe editor_start="<<guidText(starting.guidProfile)<<"\n";
         require(SetPropW(window.focusEdit,L"ZapIME.ActivationProbe",reinterpret_cast<HANDLE>(1))!=FALSE,"probe_marker");
         checked("editor_switch",profiles->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,TF_IPPMF_FORPROCESS));
         pumpFor(300);

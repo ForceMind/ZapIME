@@ -37,6 +37,7 @@ struct Dialog {
     int other;
     bool dark;
     bool highContrast = false;
+    bool accepted = false;
     int proposed = 0;
     UINT dpi = 96;
     HWND hwnd = nullptr;
@@ -398,7 +399,7 @@ struct Dialog {
     INT_PTR message(UINT cmd,WPARAM arg,LPARAM data) {
         switch(cmd) {
         case WM_ACTIVATE:
-            if(isRecorder() && LOWORD(arg) == WA_INACTIVE)
+            if(isRecorder() && !accepted && LOWORD(arg) == WA_INACTIVE)
                 EndDialog(hwnd,IDCANCEL);
             break;
         case WM_CLOSE:
@@ -444,6 +445,9 @@ struct Dialog {
                     for(int i=0;i<static_cast<int>(shifts.size());++i)
                         if(IsDlgButtonChecked(hwnd,shiftFirst+i) == BST_CHECKED) proposed = i;
                 }
+                // Ending the modal window deactivates it synchronously. Do not
+                // let that notification turn a confirmed recording into Cancel.
+                accepted = true;
                 EndDialog(hwnd,IDOK);
                 return TRUE;
             }
