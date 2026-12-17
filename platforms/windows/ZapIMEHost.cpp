@@ -116,6 +116,9 @@ class Host {
     DWORD owner;
     zapset::Monitor &settings;
     zapset::Settings active;
+    // Only the engine thread owns this pointer. A queued render can be
+    // superseded by the next edit, never across a click, turn or index query.
+    std::shared_ptr<std::atomic<bool>> queuedFrame;
     PopupQueue ui;
     zaplib::LibraryWorker library; // joins before the UI thread
     zaplib::PersonalRows rows;
@@ -220,6 +223,11 @@ public:
     }
     Json dispatch(const Json &in){
         auto action=in.at("action").get<std::string>();
+        if(queuedFrame){
+            if(action=="engine"&&in.at("operation").at("op")=="key")
+                queuedFrame->store(false);
+            queuedFrame.reset();
+        }
         if(action=="take")return ui.query([](Popup &p){
             if(p.pending.empty())return Json(nullptr);
             auto event=std::move(p.pending.front());p.pending.pop_front();return event;
@@ -292,9 +300,13 @@ public:
             if(view.at("generation")!=in.at("generation"))throw std::runtime_error("stale view");
             for(auto &word:view.at("candidates"))words.push_back(widen(word.get<std::string>()));
         }
-        ui.post([window,rect,entries=std::move(words),hint=widen(mode),flags=rows.flags(),
+        if(mode.empty())queuedFrame=std::make_shared<std::atomic<bool>>(true);
+        ui.post([current=queuedFrame,window,rect,entries=std::move(words),hint=widen(mode),flags=rows.flags(),
                  prefs=mode.empty()?active:settings.snapshot(),
                  epoch=editorEpoch,version=in.at("generation").get<uint64_t>()](Popup &p)mutable{
+            // Keep the old frame visible and unclickable until its replacement
+            // is ready. The ordered edit, finish/hide and failure paths remain.
+            if(current&&!current->load())return;
             p.retire();p.editor=window;p.epoch=epoch;p.generation=version;
             p.bar.configure(prefs.theme,prefs.font,prefs.count,prefs.vertical);
             p.bar.show(GetModuleHandleW(nullptr),window,rect,std::move(entries),version,std::move(hint));

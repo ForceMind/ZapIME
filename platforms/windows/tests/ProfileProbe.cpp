@@ -388,10 +388,11 @@ static int editorTest(bool personal){
             DWORD worker=0;GetWindowThreadProcessId(popup(),&worker);
             auto fault=probeStage(L"ZapIME.ServiceFailure");
             std::cout<<"profile_probe composition_step length="<<body().size()<<" visible="<<(popup()!=nullptr)
+                     <<" drawn="<<exercise::prop(popup(),L"ZapIME.CandidateGeneration")
                      <<" elapsed="<<(GetTickCount64()-begin)<<" stage="<<probeStage(L"ZapIME.Stage")<<" worker="<<worker<<" fault="<<fault<<"\n";
         }
         pumpFor(250);
-        std::cout<<"profile_probe editor_preedit_length="<<body().size()<<" candidate="<<candidateVisible()<<"\n";
+        std::cout<<"profile_probe editor_preedit_length="<<body().size()<<" drawn="<<exercise::prop(popup(),L"ZapIME.CandidateGeneration")<<" candidate="<<candidateVisible()<<"\n";
         require(!body().empty()&&body()!=L"你好"&&candidateVisible(),"editor_composition_and_candidate");
         key('1');pumpFor(150);require(body()==L"你好"&&!candidateVisible(),"editor_selected_text");
         SetFocus(window.focusWindow);pumpFor(100);

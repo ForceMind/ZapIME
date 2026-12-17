@@ -562,6 +562,7 @@ private:
             else RemovePropW(hwnd,name);
         };
         const bool candidate=hint.empty()&&!pages.empty();
+        put(L"ZapIME.CandidateGeneration",candidate?generation:0);
         put(L"ZapIME.CandidateVertical",candidate&&vertical);
         put(L"ZapIME.CandidateDark",dark);
         put(L"ZapIME.CandidateFont",candidate?font:0);
