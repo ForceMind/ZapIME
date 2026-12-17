@@ -199,13 +199,37 @@ private:
         int x=pages[page].width-s(id==collapse?92:64);
         return {x,s(6+lineGrowth()/2),x+s(28),s(40+lineGrowth()/2)};
     }
-    bool enabled(int id)const{return id==collapse?expanded:(!expanded&&!more.empty());}
+    bool canExpand=false;
+    bool enabled(int id)const{return id==collapse?expanded:(!expanded&&canExpand);}
+    // Measure only visible rows on the typing path. Offscreen glyphs can
+    // trigger slow font fallback on a freshly provisioned desktop.
+    bool measureThrough(size_t end){
+        end=std::min(end,words.size());
+        if(widths.size()>=end)return true;
+        HDC dc=GetDC(hwnd);if(!dc)return false;
+        auto old=SelectObject(dc,word.value);
+        while(widths.size()<end){
+            const auto &str=words[widths.size()];
+            SIZE z{};
+            if(!GetTextExtentPoint32W(dc,str.c_str(),static_cast<int>(str.size()),&z))break;
+            widths.push_back(z.cx);
+        }
+        SelectObject(dc,old);ReleaseDC(hwnd,dc);
+        return widths.size()==end;
+    }
+    void paginateMeasured(){
+        const int available=work.right-work.left;
+        if(vertical)pages=paginateVertical(widths,available,sideSpace(),dpi,count,verticalRow());
+        else pages=paginate(widths,available,dpi,count,firstHeight());
+    }
     void arrangeRows(int width){
-        rows=0;more.clear();
+        rows=0;more.clear();canExpand=false;
         if(vertical||pages.empty()){expanded=false;return;}
         const auto &p=pages[page];
         size_t index=p.first+p.items.size();
         const int space=sideSpace();
+        canExpand=index<words.size()&&s(expandedTop())+s(expandedRow())<=space;
+        if(!expanded||!canExpand||!measureThrough(index+2*count)){expanded=false;return;}
         const int left=s(6),limit=width-s(93),cell=(limit-left)/count;
         while(index<words.size()&&rows<2&&s(expandedTop())+(rows+1)*s(expandedRow())<=space){
             int x=left,top=s(expandedTop())+rows*s(expandedRow());
@@ -624,16 +648,8 @@ private:
         if(hint.empty()){
             size_t first=pages.empty()?0:pages[page].first;
             widths.clear();widths.reserve(words.size());
-            HDC dc=GetDC(hwnd);if(!dc){hide();return;}
-            auto old=SelectObject(dc,word.value);
-            for(auto &str:words){
-                SIZE z{};GetTextExtentPoint32W(dc,str.c_str(),static_cast<int>(str.size()),&z);
-                widths.push_back(z.cx);
-            }
-            SelectObject(dc,old);ReleaseDC(hwnd,dc);
-            const int available=work.right-work.left;
-            if(vertical)pages=paginateVertical(widths,available,sideSpace(),dpi,count,verticalRow());
-            else pages=paginate(widths,available,dpi,count,firstHeight());
+            if(!measureThrough(first+count)){hide();return;}
+            paginateMeasured();
             page=0;while(page+1<pages.size()&&pages[page+1].first<=first)++page;
         }
         position();
@@ -808,7 +824,7 @@ public:
         if(menuView==MenuView::actions)dismissMenu();
         if(updating||pages.empty()||!focused())return;
         DpiScope scope;
-        if(down&&!vertical&&!expanded&&!more.empty())expanded=true;
+        if(down&&!vertical&&!expanded&&canExpand)expanded=true;
         else if(down){
             if(highlight+1<pages[page].items.size()+(expanded?more.size():0))++highlight;
         }else if(highlight)--highlight;
@@ -817,10 +833,17 @@ public:
     }
     void turn(bool forward){
         if(menuView==MenuView::actions)dismissMenu();
-        if(updating||pages.empty()||(forward?page+1>=pages.size():page==0))return;
+        if(updating||pages.empty()||(!forward&&page==0))return;
+        DpiScope scope;
+        if(forward){
+            const auto next=pages[page].first+pages[page].items.size();
+            if(next>=words.size()||!measureThrough(next+count))return;
+            paginateMeasured();
+            if(page+1>=pages.size())return;
+            ++page;
+        }else --page;
         highlight=0;
-        if(forward)++page;else --page;
-        DpiScope scope;position();
+        position();
     }
     void show(HINSTANCE dll,HWND focus,RECT rect,std::vector<std::wstring> entries,uint64_t version,std::wstring mode={}){
         if(!focus||rect.bottom<=rect.top||(entries.empty()&&mode.empty())){hide();return;}

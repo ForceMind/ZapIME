@@ -905,8 +905,10 @@ int main(int argc,char **argv){
             require(childVisible,"fresh_process_profile_and_category_visible");
             require(controlRestored,"control_selected_and_restored");
             require(queryFreshProcess(L"--verify"),"fresh_process_activation");
-            require(queryFreshProcess(L"--editor"),"independent_editor_typing");
-            require(queryFreshProcess(L"--personal-editor"),"independent_personal_library");
+            const bool typingPassed=queryFreshProcess(L"--editor");
+            const bool libraryPassed=queryFreshProcess(L"--personal-editor");
+            require(typingPassed,"independent_editor_typing");
+            require(libraryPassed,"independent_personal_library");
         }else{
             probe.beforeLayout=GetKeyboardLayout(0);require(probe.beforeLayout!=nullptr,"verify_layout");
             probe.focus.createFocusWindow();
