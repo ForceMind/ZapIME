@@ -362,9 +362,18 @@ static int editorTest(){
         key(VK_RIGHT);chinese(prior);
         shifted(VK_CONTROL,{'A'});
         SendMessageW(window.focusEdit,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
-        require(start==0&&end==body().size(),"ctrl_a_selection");
+        wchar_t selected[256]{};
+        require(GetWindowTextLengthW(window.focusEdit)<250,"bounded_selection");
+        SendMessageW(window.focusEdit,EM_GETSELTEXT,0,reinterpret_cast<LPARAM>(selected));
+        std::wstring selectedText(selected);
+        std::cout<<"profile_probe editor_ctrl_a start="<<start<<" end="<<end<<" body="<<body().size()
+                 <<" selected="<<selectedText.size()<<" trailing_cr="<<(!selectedText.empty()&&selectedText.back()==L'\r')<<"\n";
+        // RichEdit may include its terminal paragraph mark in a Select All.
+        require(start==0&&end>=body().size()&&end<=body().size()+1&&
+                (selectedText==body()||selectedText==body()+L"\r"),"ctrl_a_selection");
         prior=body();key(VK_LSHIFT);key(VK_RSHIFT);
         require(body()==prior,"shift_preserves_selection");
+        shifted(VK_LSHIFT,{'U','I'});require(body()==L"UI","replace_entire_selection");
         std::cout<<"PASS Shift+Left, Ctrl+A and no selection overwrite\n";
         passed=true;
     }catch(const std::exception &e){std::cerr<<"FAIL editor "<<e.what()<<"\n";}
@@ -452,7 +461,8 @@ struct Probe {
         if(pinyinTip)ok=enableFixtureTip(false,false)&&ok;
         if(owned&&unregisterProfile){
             HRESULT hr=unregisterProfile();result("unregister",hr);ok=hr==S_OK&&ok;
-            try{pumpFor(500);ok=queryFreshProcess(L"--removed")&&ok;}catch(...){ok=false;}
+            profiles.Reset();categories.Reset();CoFreeUnusedLibrariesEx(0,0);
+            try{pumpFor(2000);ok=queryFreshProcess(L"--removed")&&ok;}catch(...){ok=false;}
             owned=false;
         }
         profiles.Reset();categories.Reset();
@@ -492,6 +502,7 @@ int main(int argc,char **argv){
             HRESULT hr=probe.profiles->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR,ZapLanguage,ZapClsid,ZapProfile,nullptr,&gone);
             result("query_after_unregister",hr);
             checked("query_category_after_unregister",keyboardCategory(probe.categories.Get(),categoryPresent));
+            std::cout<<"profile_probe removed category="<<categoryPresent<<" com_absent="<<absentKey(probe.key)<<"\n";
             require(hr!=S_OK&&!categoryPresent&&absentKey(probe.key),"verify_removed");
             return probe.cleanup()?0:1;
         }

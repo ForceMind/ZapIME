@@ -47,6 +47,7 @@ def main():
             or "PASS left and right bare Shift switch English and Chinese" not in lines
             or "PASS mixed preedit, Shift+Space and shifted punctuation" not in lines
             or "PASS Escape, Enter raw, Backspace and Caps Lock passthrough" not in lines
+            or "PASS Shift+Left, Ctrl+A and no selection overwrite" not in lines
             or "PASS temporary Chinese user-language fixture restored and verified" not in result.stdout):
         raise SystemExit("TSF profile registration/activation/cleanup failed; inspect raw profile-probe.log")
     print("PASS disposable-runner profile guard, process activation, RichEdit typing and cleanup")
