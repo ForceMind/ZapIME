@@ -248,6 +248,7 @@ private:
     LRESULT handle(UINT msg,WPARAM wp,LPARAM lp){
         switch(msg){
         case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
+        case WM_APP+88:if(wp==static_cast<WPARAM>(expiry))dismissHint();return 0;
         case WM_NCHITTEST:if(!hint.empty())return HTTRANSPARENT;break;
         case WM_ERASEBKGND:return 1;
         case WM_PAINT:paint();return 0;
@@ -299,6 +300,9 @@ public:
         if(atom){UnregisterClassW(className.c_str(),instance);atom=0;}
     }
     void dismissHint(){if(!hint.empty())hide();}
+    void queueDismissHint(){
+        if(!hint.empty())PostMessageW(hwnd,WM_APP+88,static_cast<WPARAM>(expiry),0);
+    }
     size_t index(size_t local) const{
         if(pages.empty())return local<5?local:SIZE_MAX;
         const auto &p=pages[page];

@@ -92,6 +92,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(code==HC_ACTION&&s){
             if(!shiftKey(key)||shortcut()){
                 s->shiftFocus=nullptr;
+                if(!(flags&(1LL<<31)))s->bar.queueDismissHint();
             }else if(flags&(1LL<<31)){
                 HWND origin=s->shiftFocus;s->shiftFocus=nullptr;
                 if(origin&&origin==GetFocus()&&PostMessageW(s->signalWindow,tapMessage,0,0))
@@ -277,7 +278,7 @@ public:
     HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext *context,WPARAM key,LPARAM flags,BOOL *eaten) override {
         if(!eaten)return E_POINTER;*eaten=FALSE;
         try {
-            if(!shiftKey(key))shiftFocus=nullptr;
+            if(!shiftKey(key)){shiftFocus=nullptr;bar.dismissHint();}
             if(!allowed(context,key))return S_OK;
             if(key==VK_SPACE&&GetKeyState(VK_SHIFT)<0){
                 *eaten=(flags&(1LL<<30))||toggle(context);return S_OK;

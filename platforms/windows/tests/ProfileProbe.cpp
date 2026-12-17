@@ -354,7 +354,9 @@ static int editorTest(){
         std::cout<<"PASS held Shift UI and unchanged Chinese mode\n";
         key(VK_LSHIFT);
         require(popupText()==L"英","english_hint");
-        key('A');require(!popup(),"hint_dismissed");key('B');
+        key('A');
+        std::cout<<"profile_probe editor_hint_after_a="<<(popupText()==L"英")<<" popup="<<(popup()!=nullptr)<<"\n";
+        require(!popup(),"hint_dismissed");key('B');
         std::cout<<"profile_probe editor_after_shift_letters="<<(body()==L"你好UI你好ab")<<"\n";
         key(VK_SPACE);
         std::cout<<"profile_probe editor_after_shift_length="<<body().size()<<"\n";
@@ -423,11 +425,19 @@ static int editorTest(){
         click(-78);require(popupText()==first,"mouse_prev");
         mouse(32,WM_LBUTTONDOWN);key(VK_NEXT);mouse(32,WM_LBUTTONUP);
         require(popupText()==second,"stale_click_after_page");
-        key(VK_SPACE);
-        auto selectedPage=body();
-        require(selectedPage!=L"UI你好"&&selectedPage!=L"UI"&&!popup(),"page_space");
+        auto commitPage=[&](WORD vk){
+            auto stop=second.find(L"  ",2);require(stop!=std::wstring::npos&&stop>2,"page_label");
+            auto prefix=L"UI"+second.substr(2,stop-2);
+            key(vk);
+            require(body().find(prefix)==0,"page_selected_prefix");
+            // A single-character candidate can leave a second syllable.
+            if(popup())key(VK_SPACE);
+            require(body().find(prefix)==0&&!popup(),"page_committed");
+            return body();
+        };
+        auto selectedPage=commitPage(VK_SPACE);
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
-        compose();key(VK_NEXT);key('1');require(body()==selectedPage,"page_digit_matches_space");
+        compose();key(VK_NEXT);require(commitPage('1')==selectedPage,"page_digit_matches_space");
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
         compose();key('2');auto keyboard=body();require(keyboard==L"UI你好吗","second_candidate");
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
