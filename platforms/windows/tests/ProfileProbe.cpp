@@ -4,6 +4,8 @@
 #include <windows.h>
 #include "../CandidateBar.h"
 #include <richedit.h>
+#include <commctrl.h>
+#pragma comment(lib,"comctl32.lib")
 #include <msctf.h>
 #include <ctffunc.h>
 #include <shlobj.h>
@@ -268,6 +270,27 @@ static std::wstring popupText(){
     wchar_t label[1024]{};if(auto h=popup())GetWindowTextW(h,label,1024);return label;
 }
 static bool candidateVisible(){return popupText().find(L"1 你好  ")==0;}
+// Sampling after a key misses a hide followed by a show in the same edit.
+// Observe only our editor thread's own candidate window, including transient hides.
+struct VisibilityTrace {
+    HWND window;
+    unsigned hides=0;
+    static LRESULT CALLBACK message(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
+        auto &trace=*reinterpret_cast<VisibilityTrace*>(data);
+        if((msg==WM_SHOWWINDOW&&!wp)||
+           (msg==WM_WINDOWPOSCHANGED&&(reinterpret_cast<WINDOWPOS*>(lp)->flags&SWP_HIDEWINDOW)))
+            ++trace.hides;
+        if(msg==WM_NCDESTROY)trace.window=nullptr;
+        return DefSubclassProc(h,msg,wp,lp);
+    }
+    VisibilityTrace():window(popup()){
+        require(window&&SetWindowSubclass(window,message,1,reinterpret_cast<DWORD_PTR>(this)),"observe_candidate");
+    }
+    ~VisibilityTrace(){if(window)RemoveWindowSubclass(window,message,1);}
+    void check() const{
+        require(window&&popup()==window&&hides==0&&!popupText().empty(),"candidate_interrupted");
+    }
+};
 static void verifyGeometry(){
     using namespace zapui;
     require(px(18,144)==27&&px(14,144)==21&&px(46,144)==69,"dpi_metrics");
@@ -406,6 +429,17 @@ static int editorTest(){
             for(char k:std::string("NIHAO"))key(static_cast<WORD>(k));
             require(candidateVisible(),"candidate_initial");
         };
+        key('N');key('I');
+        {
+            VisibilityTrace trace;
+            for(WORD k:{WORD('H'),WORD('A'),WORD('O'),WORD(VK_BACK),WORD('O')}){
+                key(k);trace.check();
+            }
+            require(candidateVisible(),"candidate_refreshed");
+            key(VK_ESCAPE);
+            require(trace.hides>0&&!popup()&&body()==L"UI","candidate_trace_detects_cancel");
+        }
+        std::cout<<"PASS continuous candidate updates without hiding, including backspace and explicit dismissal\n";
         compose();auto first=popupText();
         require(first.find(L"5 ")!=std::wstring::npos&&first.find(L"6 ")==std::wstring::npos,"five_only");
         key(VK_PRIOR);require(popupText()==first,"no_wrap");
@@ -423,6 +457,8 @@ static int editorTest(){
         auto click=[&](int x){mouse(x,WM_LBUTTONDOWN);mouse(x,WM_LBUTTONUP);};
         click(-50);require(popupText()==second,"mouse_next");
         click(-78);require(popupText()==first,"mouse_prev");
+        mouse(32,WM_LBUTTONDOWN);key(VK_BACK);key('O');mouse(32,WM_LBUTTONUP);
+        require(popupText()==first&&candidateVisible(),"stale_click_after_refresh");
         mouse(32,WM_LBUTTONDOWN);key(VK_NEXT);mouse(32,WM_LBUTTONUP);
         require(popupText()==second,"stale_click_after_page");
         auto commitPage=[&](WORD vk){

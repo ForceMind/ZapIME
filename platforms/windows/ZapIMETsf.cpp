@@ -330,7 +330,7 @@ public:
         }
         if(activeContext.Get()!=context)return E_ABORT;
         if(op.at("op")=="select"&&op.at("generation")!=view.at("generation"))return E_ABORT;
-        bar.hide();
+        zapui::CandidateBar::Update update(bar);
         auto operation=op;
         operation.erase("suffix");
         auto next=request(handle,operation);if(next.contains("error"))return E_FAIL;
@@ -358,7 +358,9 @@ public:
         ComPtr<ITfRange> caret;hr=range->Clone(&caret);if(FAILED(hr))return hr;
         hr=caret->Collapse(cookie,TF_ANCHOR_END);if(FAILED(hr))return hr;
         TF_SELECTION selection{caret.Get(),{TF_AE_NONE,FALSE}};hr=context->SetSelection(cookie,1,&selection);if(FAILED(hr))return hr;
-        view=std::move(next);showCandidates(cookie,context,range.Get());return S_OK;
+        view=std::move(next);showCandidates(cookie,context,range.Get());
+        update.finished=true;
+        return S_OK;
     }
 };
 Edit::Edit(Service *service,ITfContext *ctx,Json op):owner(service),context(ctx),operation(std::move(op)){owner->AddRef();++objects;}

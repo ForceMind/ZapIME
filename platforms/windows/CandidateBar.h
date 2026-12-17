@@ -82,6 +82,8 @@ private:
     Font word,number;
     UINT dpi=0;
     bool dark=false,layingOut=false;
+    unsigned updating=0;
+    int clipWidth=0,clipHeight=0;
     int hover=-1,pressed=-1;
     RECT anchor{},origin{},work{};
     std::wstring hint;
@@ -204,11 +206,19 @@ private:
         }
         SetWindowTextW(hwnd,label.c_str());
         layingOut=true;
-        HRGN clip=CreateRoundRectRgn(0,0,width+1,height+1,s(20),s(20));
-        if(clip&&!SetWindowRgn(hwnd,clip,FALSE))DeleteObject(clip);
-        SetWindowPos(hwnd,HWND_TOPMOST,r.left,r.top,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        if(width!=clipWidth||height!=clipHeight){
+            HRGN clip=CreateRoundRectRgn(0,0,width+1,height+1,s(20),s(20));
+            if(clip){
+                if(SetWindowRgn(hwnd,clip,FALSE)){clipWidth=width;clipHeight=height;}
+                else DeleteObject(clip);
+            }
+        }
+        RECT current{};
+        bool visible=IsWindowVisible(hwnd)!=FALSE;
+        if(!visible||!GetWindowRect(hwnd,&current)||!EqualRect(&r,&current))
+            SetWindowPos(hwnd,HWND_TOPMOST,r.left,r.top,width,height,SWP_NOACTIVATE|(visible?0:SWP_SHOWWINDOW));
         layingOut=false;
-        InvalidateRect(hwnd,nullptr,FALSE);
+        RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_NOERASE);
     }
     void layout(){
         MONITORINFO mi{sizeof(mi)};
@@ -261,7 +271,7 @@ private:
         case WM_CANCELMODE:case WM_CAPTURECHANGED:cancelPress();return 0;
         case WM_MOUSELEAVE:cancelPress();InvalidateRect(hwnd,nullptr,FALSE);return 0;
         case WM_MOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:{
-            if(!IsWindowVisible(hwnd))return 0;
+            if(updating||!IsWindowVisible(hwnd))return 0;
             POINT pt{static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
             int id=hit(pt);
             if(msg==WM_MOUSEMOVE){
@@ -290,12 +300,22 @@ private:
 public:
     CandidateBar(void *obj,Pick fn):owner(obj),pick(fn){}
     ~CandidateBar(){close();}
+    // Keep the last frame visible during a synchronous TSF edit, never clickable.
+    // Early returns and exceptions must retire it just like an empty result.
+    struct Update {
+        CandidateBar &bar;
+        bool finished=false;
+        explicit Update(CandidateBar &b):bar(b){++bar.updating;bar.cancelPress();}
+        Update(const Update &)=delete;
+        ~Update(){if(!finished)bar.hide();--bar.updating;}
+    };
     void hide(){
         if(hwnd){KillTimer(hwnd,1);cancelPress();ShowWindow(hwnd,SW_HIDE);SetWindowTextW(hwnd,L"");}
         editor=nullptr;hint.clear();pages.clear();words.clear();page=0;
     }
     void close(){
         hide();
+        clipWidth=clipHeight=0;
         if(hwnd){auto w=hwnd;hwnd=nullptr;DestroyWindow(w);}
         if(atom){UnregisterClassW(className.c_str(),instance);atom=0;}
     }
