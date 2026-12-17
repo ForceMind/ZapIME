@@ -12,6 +12,7 @@
 #include <string>
 #include <nlohmann/json.hpp>
 #include "Identity.h"
+#include "CandidateBar.h"
 #include "../common/zapime.h"
 using Microsoft::WRL::ComPtr;
 using Json = nlohmann::json;
@@ -130,7 +131,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(signalWindow){DestroyWindow(signalWindow);signalWindow=nullptr;}
         shiftFocus=pendingFocus=nullptr;
     }
-    HWND candidate=nullptr;
+    zapui::CandidateBar bar{this,[](void *p,size_t index,uint64_t gen,const std::wstring &label){
+        auto self=static_cast<Service *>(p);
+        self->AddRef();
+        try{self->pick(index,gen,label);}catch(...){self->bar.hide();}
+        self->Release();
+    }};
     Json view=Json::object();
     bool composing() const {return view.contains("code") && !view["code"].get<std::string>().empty();}
     std::string typed(WPARAM key) const {
@@ -142,7 +148,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     void reset() {
         if(handle)view=request(handle,{{"op","reset"}});
-        if(candidate)ShowWindow(candidate,SW_HIDE);
+        bar.hide();
     }
     void cancelContext() {
         shiftFocus=pendingFocus=nullptr;
@@ -176,12 +182,14 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(rawLetter(key))return activeContext.Get()==context&&composing();
         if(GetKeyState(VK_SHIFT)<0)return false;
         // 旧文档的组字不能让新文档首个空格、数字或标点被误吞。
-        return (key>='A' && key<='Z') || (activeContext.Get()==context && composing() && (key==VK_SPACE || key==VK_RETURN || key==VK_BACK || key==VK_ESCAPE || !typed(key).empty()));
+        return (key>='A' && key<='Z') || (activeContext.Get()==context && composing() &&
+            (key==VK_SPACE || key==VK_RETURN || key==VK_BACK || key==VK_ESCAPE ||
+             key==VK_PRIOR || key==VK_NEXT || !typed(key).empty()));
     }
-    HRESULT editNow(ITfContext *context,Json op){
+    HRESULT editNow(ITfContext *context,Json op,DWORD access=TF_ES_READWRITE){
         auto edit=new(std::nothrow) Edit(this,context,std::move(op));if(!edit)return E_OUTOFMEMORY;
         HRESULT result=E_FAIL;
-        HRESULT hr=context->RequestEditSession(client,edit,TF_ES_SYNC|TF_ES_READWRITE,&result);
+        HRESULT hr=context->RequestEditSession(client,edit,TF_ES_SYNC|access,&result);
         edit->Release();
         return FAILED(hr)?hr:result;
     }
@@ -189,18 +197,29 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(activeContext.Get()==context&&composing()&&
            editNow(context,{{"op","command"},{"name","CommitRaw"}})!=S_OK)return false;
         english=!english;
+        editNow(context,{{"op","mode"}},TF_ES_READ);
         return true;
     }
-    void showCandidates(TfEditCookie cookie,ITfContext *context,ITfRange *range) {
-        if(!composing() || !view.contains("candidates") || view["candidates"].empty()){if(candidate)ShowWindow(candidate,SW_HIDE);return;}
-        std::wstring label;
-        for(size_t i=0;i<view["candidates"].size()&&i<9;i++)label+=std::to_wstring(i+1)+L" "+wide(view["candidates"][i].get<std::string>())+L"  ";
-        if(!candidate)candidate=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP|WS_BORDER|SS_LEFT,0,0,650,36,nullptr,nullptr,module,nullptr);
-        if(!candidate)return;
-        SetWindowTextW(candidate,label.c_str());
+    Json selection(size_t index) const {
+        return {{"op","select"},{"index",index},{"generation",view.at("generation")}};
+    }
+    void pick(size_t index,uint64_t gen,const std::wstring &label){
+        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
+        if(!manager||manager->GetFocus(&doc)!=S_OK||!doc||doc->GetTop(&ctx)!=S_OK||
+           ctx.Get()!=activeContext.Get()||!editable(ctx.Get())||!composition||!composing()||
+           view.at("generation")!=gen||index>=view.at("candidates").size()||
+           wide(view.at("candidates")[index].get<std::string>())!=label)return;
+        editNow(ctx.Get(),selection(index));
+    }
+    void showCandidates(TfEditCookie cookie,ITfContext *context,ITfRange *range,bool mode=false) {
+        if(!mode&&(!composing()||view.at("candidates").empty())){bar.hide();return;}
         ComPtr<ITfContextView> contextView;RECT rect{};BOOL clipped=FALSE;
-        if(SUCCEEDED(context->GetActiveView(&contextView)) && SUCCEEDED(contextView->GetTextExt(cookie,range,&rect,&clipped)))
-            SetWindowPos(candidate,HWND_TOPMOST,rect.left,rect.bottom,650,36,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        if(context->GetActiveView(&contextView)!=S_OK||!contextView||
+           contextView->GetTextExt(cookie,range,&rect,&clipped)!=S_OK||clipped){bar.hide();return;}
+        if(mode){bar.show(module,rect,{},0,english?L"英":L"中");return;}
+        std::vector<std::wstring> words;
+        for(auto &entry:view.at("candidates"))words.push_back(wide(entry.get<std::string>()));
+        bar.show(module,rect,std::move(words),view.at("generation").get<uint64_t>());
     }
 public:
     Service(){++objects;}
@@ -243,7 +262,7 @@ public:
         if(keys && client!=TF_CLIENTID_NULL)keys->UnadviseKeyEventSink(client);
         keys.Reset();manager.Reset();activeContext.Reset();composition.Reset();client=TF_CLIENTID_NULL;
         if(handle){zapime_close(handle);handle=0;}
-        view.clear();if(candidate){DestroyWindow(candidate);candidate=nullptr;}return S_OK;
+        view.clear();bar.close();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {try{if(!foreground)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
@@ -251,6 +270,7 @@ public:
         try{
             if(!shiftKey(key))shiftFocus=nullptr;
             if(pendingFocus)finishTap();
+            if(!shiftKey(key))bar.dismissHint();
             *eaten=allowed(context,key);return S_OK;
         }catch(...){shiftFocus=nullptr;return E_FAIL;}
     }
@@ -263,6 +283,7 @@ public:
                 *eaten=(flags&(1LL<<30))||toggle(context);return S_OK;
             }
             if(activeContext.Get()!=context){cancelContext();activeContext=context;}
+            if(key==VK_PRIOR||key==VK_NEXT){bar.turn(key==VK_NEXT);*eaten=TRUE;return S_OK;}
             Json op;
             if(rawLetter(key)){
                 auto text=typed(key);if(text.empty())return S_OK;
@@ -271,10 +292,12 @@ public:
             else if(key==VK_ESCAPE)op={{"op","reset"}};
             else if(key==VK_BACK)op={{"op","command"},{"name","Backspace"}};
             else if(key==VK_RETURN)op={{"op","command"},{"name","CommitRaw"}};
-            else if(key==VK_SPACE)op={{"op","command"},{"name","CommitCandidate"}};
-            else if(key>='1'&&key<='9'){
-                if(static_cast<size_t>(key-'1')>=view["candidates"].size()){*eaten=TRUE;return S_OK;}
-                op={{"op","select"},{"index",key-'1'},{"generation",view["generation"]}};
+            else if(key==VK_SPACE)op=view.at("candidates").empty()?
+                Json{{"op","command"},{"name","CommitRaw"}}:selection(bar.index(0));
+            else if(key>='0'&&key<='9'){
+                auto index=key=='0'?SIZE_MAX:bar.index(key-'1');
+                if(index<view.at("candidates").size())op=selection(index);
+                else op={{"op","command"},{"name","CommitRaw"},{"suffix",std::string(1,static_cast<char>(key))}};
             }else {auto text=typed(key);if(text.empty())return S_OK;op={{"op","key"},{"text",text}};}
             *eaten=editNow(context,std::move(op))==S_OK;
             return S_OK;
@@ -296,7 +319,17 @@ public:
     HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie,ITfComposition *) override {try{if(!ending){composition.Reset();reset();}return S_OK;}catch(...){return E_FAIL;}}
 
     HRESULT apply(TfEditCookie cookie,ITfContext *context,const Json &op) {
+        if(op.at("op")=="mode"){
+            TF_SELECTION selected{};ULONG fetched=0;
+            if(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selected,&fetched)!=S_OK||fetched!=1)return E_FAIL;
+            ComPtr<ITfRange> caret;caret.Attach(selected.range);
+            if(caret&&SUCCEEDED(caret->Collapse(cookie,selected.style.ase==TF_AE_START?TF_ANCHOR_START:TF_ANCHOR_END)))
+                showCandidates(cookie,context,caret.Get(),true);
+            return S_OK;
+        }
         if(activeContext.Get()!=context)return E_ABORT;
+        if(op.at("op")=="select"&&op.at("generation")!=view.at("generation"))return E_ABORT;
+        bar.hide();
         auto operation=op;
         operation.erase("suffix");
         auto next=request(handle,operation);if(next.contains("error"))return E_FAIL;

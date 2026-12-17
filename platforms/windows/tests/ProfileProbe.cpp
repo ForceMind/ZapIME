@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // System-profile probe ONLY for disposable GitHub-hosted Windows runners.
+#define NOMINMAX
 #include <windows.h>
+#include "../CandidateBar.h"
 #include <richedit.h>
 #include <msctf.h>
 #include <ctffunc.h>
@@ -253,15 +255,32 @@ static bool activeZap(const TF_INPUTPROCESSORPROFILE &p){
         &&p.langid==ZapLanguage&&(p.dwFlags&TF_IPP_FLAG_ACTIVE);
 }
 static BOOL CALLBACK findCandidate(HWND window,LPARAM param){
-    wchar_t name[32]{},label[256]{};
-    if(IsWindowVisible(window)&&GetClassNameW(window,name,32)&&lstrcmpiW(name,L"Static")==0
-        &&GetWindowTextW(window,label,256)&&wcsncmp(label,L"1 你好  ",6)==0){
-        *reinterpret_cast<bool*>(param)=true;return FALSE;
+    wchar_t name[96]{};
+    if(IsWindowVisible(window)&&GetClassNameW(window,name,96)&&wcsncmp(name,L"ZapIME.Candidates.",18)==0){
+        *reinterpret_cast<HWND*>(param)=window;return FALSE;
     }
     return TRUE;
 }
-static bool candidateVisible(){
-    bool found=false;EnumThreadWindows(GetCurrentThreadId(),findCandidate,reinterpret_cast<LPARAM>(&found));return found;
+static HWND popup(){
+    HWND found=nullptr;EnumThreadWindows(GetCurrentThreadId(),findCandidate,reinterpret_cast<LPARAM>(&found));return found;
+}
+static std::wstring popupText(){
+    wchar_t label[1024]{};if(auto h=popup())GetWindowTextW(h,label,1024);return label;
+}
+static bool candidateVisible(){return popupText().find(L"1 你好  ")==0;}
+static void verifyGeometry(){
+    using namespace zapui;
+    require(px(18,144)==27&&px(14,144)==21&&px(46,144)==69,"dpi_metrics");
+    auto r=place({3790,2080,3820,2100},{0,0,3840,2120},780,69,8);
+    require(r.right==3840&&r.bottom==2072&&r.top==2003,"edge_above_left");
+    auto left=place({-1900,100,-1840,130},{-1920,0,0,1080},680,46,5);
+    require(left.left==-1900&&left.top==135,"negative_monitor");
+    auto narrow=paginate({66,66,66,66,66,66},450,144);
+    require(narrow.size()>1&&narrow[0].items.size()<5,"narrow_window");
+    size_t seen=0;for(const auto &p:narrow){require(p.first==seen&&p.width<=450,"page_bounds");seen+=p.items.size();}
+    require(seen==6,"no_dropped_candidates");
+    require(colors(false).accent==RGB(35,102,203)&&colors(true).accent==RGB(153,191,255),"theme_palette");
+    std::cout<<"PASS candidate DPI 144, edge placement, narrow pages and palettes\n";
 }
 static int editorTest(){
     HRESULT init=OleInitialize(nullptr);if(FAILED(init))return 1;
@@ -271,6 +290,7 @@ static int editorTest(){
     bool active=false,restore=false,passed=false,clean=true;
     try{
         require(lib&&layout,"editor_dependencies");
+        verifyGeometry();
         checked("editor_threads",CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&threads)));
         TfClientId client=TF_CLIENTID_NULL;checked("editor_thread_activate",threads->Activate(&client));active=true;
         window.createFocusWindow(true);pumpFor(150);
@@ -332,12 +352,17 @@ static int editorTest(){
         };
         chinese(L"你好UI");
         std::cout<<"PASS held Shift UI and unchanged Chinese mode\n";
-        key(VK_LSHIFT);key('A');key('B');
+        key(VK_LSHIFT);
+        require(popupText()==L"英","english_hint");
+        key('A');require(!popup(),"hint_dismissed");key('B');
         std::cout<<"profile_probe editor_after_shift_letters="<<(body()==L"你好UI你好ab")<<"\n";
         key(VK_SPACE);
         std::cout<<"profile_probe editor_after_shift_length="<<body().size()<<"\n";
         require(body()==L"你好UI你好ab ","left_shift_english");
-        key(VK_RSHIFT);chinese(L"你好UI你好ab ");
+        key(VK_RSHIFT);require(popupText()==L"中","chinese_hint");
+        pumpFor(950);require(!popup(),"hint_timeout");
+        std::cout<<"PASS candidate mode hints, immediate dismissal and timeout\n";
+        chinese(L"你好UI你好ab ");
         std::cout<<"PASS left and right bare Shift switch English and Chinese\n";
         key('N');key('I');shifted(VK_RSHIFT,{'U','I'});
         require(body()==L"你好UI你好ab 你好niUI","mixed_preedit_shift");
@@ -375,6 +400,43 @@ static int editorTest(){
         require(body()==prior,"shift_preserves_selection");
         shifted(VK_LSHIFT,{'U','I'});require(body()==L"UI","replace_entire_selection");
         std::cout<<"PASS Shift+Left, Ctrl+A and no selection overwrite\n";
+        auto compose=[&]{
+            for(char k:std::string("NIHAO"))key(static_cast<WORD>(k));
+            require(candidateVisible(),"candidate_initial");
+        };
+        compose();auto first=popupText();
+        require(first.find(L"5 ")!=std::wstring::npos&&first.find(L"6 ")==std::wstring::npos,"five_only");
+        key(VK_PRIOR);require(popupText()==first,"no_wrap");
+        key(VK_NEXT);auto second=popupText();
+        require(second!=first&&second.find(L"1 ")==0&&body().find(L"UI")==0,"next_page");
+        key(VK_PRIOR);require(popupText()==first,"previous_page");
+        auto mouse=[&](int x,UINT msg){
+            HWND h=popup();require(h!=nullptr,"popup_mouse_target");
+            RECT r{};GetClientRect(h,&r);auto d=GetDpiForWindow(h);
+            require(r.bottom==zapui::px(46,d),"popup_height");
+            int at=x<0?r.right+zapui::px(x,d):zapui::px(x,d);
+            SendMessageW(h,msg,msg==WM_LBUTTONDOWN?MK_LBUTTON:0,MAKELPARAM(at,r.bottom/2));
+            pumpFor(50);verifyFocus();
+        };
+        auto click=[&](int x){mouse(x,WM_LBUTTONDOWN);mouse(x,WM_LBUTTONUP);};
+        click(-50);require(popupText()==second,"mouse_next");
+        click(-78);require(popupText()==first,"mouse_prev");
+        mouse(32,WM_LBUTTONDOWN);key(VK_NEXT);mouse(32,WM_LBUTTONUP);
+        require(popupText()==second,"stale_click_after_page");
+        key(VK_SPACE);
+        auto selectedPage=body();
+        require(selectedPage!=L"UI你好"&&selectedPage!=L"UI"&&!popup(),"page_space");
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
+        compose();key(VK_NEXT);key('1');require(body()==selectedPage,"page_digit_matches_space");
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
+        compose();key('2');auto keyboard=body();require(keyboard==L"UI你好吗","second_candidate");
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
+        compose();mouse(32,WM_LBUTTONDOWN);mouse(111,WM_MOUSEMOVE);mouse(111,WM_LBUTTONUP);
+        require(candidateVisible(),"drag_cancel");
+        click(111);require(body()==keyboard&&!popup(),"mouse_second_same_commit");
+        compose();key('6');require(body()==keyboard+L"nihao6"&&!popup(),"unlisted_digit_preserves_raw");
+        compose();SetFocus(window.focusWindow);pumpFor(200);require(!popup(),"popup_blur");
+        std::cout<<"PASS candidate keyboard and mouse pages, stale clicks, selection and blur\n";
         passed=true;
     }catch(const std::exception &e){std::cerr<<"FAIL editor "<<e.what()<<"\n";}
     if(restore){
