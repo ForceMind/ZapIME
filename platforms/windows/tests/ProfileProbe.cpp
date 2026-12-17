@@ -332,7 +332,10 @@ static int editorTest(){
         };
         chinese(L"你好UI");
         std::cout<<"PASS held Shift UI and unchanged Chinese mode\n";
-        key(VK_LSHIFT);key('A');key('B');key(VK_SPACE);
+        key(VK_LSHIFT);key('A');key('B');
+        std::cout<<"profile_probe editor_after_shift_letters="<<(body()==L"你好UI你好ab")<<"\n";
+        key(VK_SPACE);
+        std::cout<<"profile_probe editor_after_shift_length="<<body().size()<<"\n";
         require(body()==L"你好UI你好ab ","left_shift_english");
         key(VK_RSHIFT);chinese(L"你好UI你好ab ");
         std::cout<<"PASS left and right bare Shift switch English and Chinese\n";
@@ -352,6 +355,17 @@ static int editorTest(){
         require(body()==prior+L"uiUI"&&!(GetKeyState(VK_CAPITAL)&1),"caps_lock_direct");
         chinese(prior+L"uiUI");
         std::cout<<"PASS Escape, Enter raw, Backspace and Caps Lock passthrough\n";
+        prior=body();shifted(VK_LSHIFT,{VK_LEFT});
+        DWORD start=0,end=0;
+        SendMessageW(window.focusEdit,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
+        require(end==prior.size()&&start+1==end,"shift_left_selection");
+        key(VK_RIGHT);chinese(prior);
+        shifted(VK_CONTROL,{'A'});
+        SendMessageW(window.focusEdit,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
+        require(start==0&&end==body().size(),"ctrl_a_selection");
+        prior=body();key(VK_LSHIFT);key(VK_RSHIFT);
+        require(body()==prior,"shift_preserves_selection");
+        std::cout<<"PASS Shift+Left, Ctrl+A and no selection overwrite\n";
         passed=true;
     }catch(const std::exception &e){std::cerr<<"FAIL editor "<<e.what()<<"\n";}
     if(restore){

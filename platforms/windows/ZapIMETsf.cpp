@@ -76,7 +76,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     uint64_t handle=0;
     bool english=false, ending=false;
     ComPtr<ITfContext> shiftContext;
-    static bool shiftKey(WPARAM key){return key==VK_SHIFT||key==VK_LSHIFT||key==VK_RSHIFT;}
+    static bool shiftKey(WPARAM key){return LOWORD(key)==VK_SHIFT||LOWORD(key)==VK_LSHIFT||LOWORD(key)==VK_RSHIFT;}
     static bool shortcut(){
         return GetKeyState(VK_CONTROL)<0||GetKeyState(VK_MENU)<0||
                GetKeyState(VK_LWIN)<0||GetKeyState(VK_RWIN)<0;
@@ -238,17 +238,16 @@ public:
             return S_OK;
         }catch(...){return E_FAIL;}
     }
-    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
-        if(!eaten)return E_POINTER;
-        *eaten=shiftKey(key)&&context&&shiftContext.Get()==context&&!shortcut();
-        if(!*eaten)shiftContext.Reset();
-        return S_OK;
+    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext *context,WPARAM key,LPARAM flags,BOOL *eaten) override {
+        // Hosts may only test a modifier release. Consume the pending tap once
+        // but leave the physical modifier visible to the application.
+        return OnKeyUp(context,key,flags,eaten);
     }
     HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
         if(!eaten)return E_POINTER;*eaten=FALSE;
         bool tap=shiftKey(key)&&context&&shiftContext.Get()==context;
         shiftContext.Reset();
-        try{if(tap&&editable(context))*eaten=toggle(context);return S_OK;}catch(...){return E_FAIL;}
+        try{if(tap&&editable(context))toggle(context);return S_OK;}catch(...){return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext *,REFGUID,BOOL *eaten) override {if(!eaten)return E_POINTER;*eaten=FALSE;return S_OK;}
     HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr *) override{return S_OK;}
