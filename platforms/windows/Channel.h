@@ -9,7 +9,7 @@
 namespace zapipc {
 using Json=nlohmann::json;
 constexpr UINT picked=WM_APP+181;
-constexpr uint32_t protocol=1;
+constexpr uint32_t protocol=2;
 constexpr size_t capacity=256*1024;
 // Per activation, unnamed, no network endpoint. There is one in-flight request
 // per apartment. Events publish the request and reply, never WM_COPYDATA.

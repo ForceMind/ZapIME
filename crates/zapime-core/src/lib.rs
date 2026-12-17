@@ -171,6 +171,21 @@ impl InputSession {
                     self.engine.command(command)
                 }
             }
+            "caret" => {
+                let snapshot = self.engine.snapshot();
+                let Some(position) = request["position"]
+                    .as_u64()
+                    .and_then(|offset| usize::try_from(offset).ok())
+                    .filter(|&offset| snapshot.editing_text.is_char_boundary(offset))
+                else {
+                    return json!({"error":"invalid_caret"});
+                };
+                if self.nine_key {
+                    return json!({"error":"invalid_caret"});
+                }
+                self.engine.set_caret(Some(position));
+                KeyResult::handled()
+            }
             "select" => {
                 if request["generation"].as_u64() != Some(self.generation) {
                     return json!({"error":"stale_generation"});
@@ -342,6 +357,7 @@ impl InputSession {
             "handled": result.handled,
             "commit": result.commit,
             "preedit": snapshot.preedit,
+            "caret": snapshot.caret_position,
             "candidates": self.display_candidates().into_iter().map(|row|row.0).collect::<Vec<_>>(),
             "code": snapshot.editing_text,
             "private": self.private,

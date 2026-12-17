@@ -67,12 +67,14 @@ public:
         if(action=="hide"){selection=nullptr;finish();bar.hide();return true;}
         if(action=="dismiss"){bar.dismissHint();return true;}
         if(action=="turn"){selection=nullptr;bar.turn(in.at("forward").get<bool>());return true;}
+        if(action=="navigate"){selection=nullptr;bar.navigate(in.at("down").get<bool>());return true;}
+        if(action=="highlight")return bar.highlighted();
         if(action=="index")return bar.index(in.at("local").get<size_t>());
         if(action=="engine"){
             selection=nullptr;
             auto &op=in.at("operation");
             const auto &name=op.at("op");
-            if(name!="view"&&name!="reset"&&name!="key"&&name!="command"&&name!="select")
+            if(name!="view"&&name!="reset"&&name!="key"&&name!="command"&&name!="select"&&name!="caret")
                 throw std::runtime_error("unsupported operation");
             if(name=="view")return view;
             update=std::make_unique<zapui::CandidateBar::Update>(bar);
@@ -84,7 +86,7 @@ public:
             // The second service build sends only the TSF edit projection.
             // UI-only state remains local to the engine.
             Json result=Json::object();
-            for(auto key:{"code","generation","commit","preedit","candidates"})
+            for(auto key:{"code","generation","commit","preedit","candidates","caret"})
                 if(view.contains(key))result[key]=view.at(key);
             return result;
 #endif

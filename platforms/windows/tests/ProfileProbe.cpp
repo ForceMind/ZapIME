@@ -407,7 +407,7 @@ static int editorTest(){
         key('H');key('I');key(VK_LSHIFT);key('X');key(VK_SPACE);
         require(body()==L"你好UI你好ab 你好niUIhix ","bare_shift_preserves_preedit");
         shifted(VK_LSHIFT,{VK_SPACE});
-        shifted(VK_LSHIFT,{'1'});chinese(L"你好UI你好ab 你好niUIhix !");
+        shifted(VK_LSHIFT,{'1'});chinese(L"你好UI你好ab 你好niUIhix ！");
         std::cout<<"PASS mixed preedit, Shift+Space and shifted punctuation\n";
         auto prior=body();key('N');key('I');key(VK_ESCAPE);
         require(body()==prior,"escape_cancel");
@@ -442,6 +442,37 @@ static int editorTest(){
             for(char k:std::string("NIHAO"))key(static_cast<WORD>(k));
             require(candidateVisible(),"candidate_initial");
         };
+        auto typeCode=[&](const std::string &code){for(char ch:code)key(static_cast<WORD>(ch));};
+        auto cursor=[&]{
+            DWORD low=0,high=0;
+            SendMessageW(window.focusEdit,EM_GETSEL,reinterpret_cast<WPARAM>(&low),reinterpret_cast<LPARAM>(&high));
+            require(low==high,"collapsed_caret");return low;
+        };
+        key(VK_OEM_MINUS);key(VK_OEM_PLUS);shifted(VK_LSHIFT,{VK_OEM_PLUS});
+        require(body()==L"UI-=+","idle_operators");
+        key(VK_OEM_COMMA);key(VK_OEM_PERIOD);shifted(VK_LSHIFT,{VK_OEM_2,'1'});
+        require(body()==L"UI-=+，。？！","chinese_marks_idle");
+        prior=body();key('3');key(VK_OEM_PERIOD);key('1');key('4');
+        require(body()==prior+L"3.14","decimal_dot");
+        prior=body();shifted(VK_CONTROL,{VK_OEM_PERIOD});key(VK_OEM_COMMA);
+        shifted(VK_CONTROL,{VK_OEM_PERIOD});key(VK_OEM_COMMA);
+        require(body()==prior+L",，","toggle_mark_shortcut");
+        prior=body();key(VK_LSHIFT);key(VK_OEM_COMMA);shifted(VK_LSHIFT,{'1'});key(VK_LSHIFT);
+        require(body()==prior+L",!","english_marks");
+        prior=body();compose();key(VK_OEM_COMMA);
+        require(body()==prior+L"你好，"&&!popup(),"candidate_plus_mark");
+        std::cout<<"PASS W1 Chinese and English marks, decimal, operators and punctuation toggle\n";
+        prior=body();typeCode("NIHSO");key(VK_HOME);require(cursor()==prior.size(),"caret_home");
+        key(VK_END);key(VK_LEFT);key(VK_LEFT);require(cursor()==prior.size()+3,"move_to_typo");
+        key(VK_DELETE);key('A');
+        require(body()==prior+L"nihao"&&cursor()==prior.size()+4,"retain_tail_on_edit");
+        key(VK_RIGHT);require(candidateVisible(),"refresh_after_caret");key(VK_SPACE);
+        require(body()==prior+L"你好"&&!popup(),"commit_corrected_once");
+        prior=body();typeCode("NIHSO");key(VK_LEFT);key(VK_BACK);key('A');key(VK_END);key(VK_RETURN);
+        require(body()==prior+L"nihao","middle_backspace_raw");
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
+        require(body()==L"UI","restore_fixture_after_edit");
+        std::cout<<"PASS W2 move, delete, edit and preserve the trailing syllable\n";
         key('N');key('I');
         {
             VisibilityTrace trace;
@@ -459,6 +490,19 @@ static int editorTest(){
         key(VK_NEXT);auto second=popupText();
         require(second!=first&&second.find(L"1 ")==0&&body().find(L"UI")==0,"next_page");
         key(VK_PRIOR);require(popupText()==first,"previous_page");
+        key(VK_OEM_MINUS);require(popupText()==first,"minus_first_page");
+        key(VK_OEM_PLUS);require(popupText()==second,"equals_forward");
+        key(VK_OEM_MINUS);require(popupText()==first,"minus_back");
+        shifted(VK_LSHIFT,{VK_OEM_PLUS});require(popupText()==second,"plus_forward");
+        key(VK_SUBTRACT);require(popupText()==first,"numpad_subtract");
+        key(VK_ADD);require(popupText()==second,"numpad_add");
+        key(VK_OEM_MINUS);require(popupText()==first&&body()==L"UInihao","paging_preserves_code");
+        key(VK_DOWN);require(popupText().find(first+L"\n")==0,"keyboard_expand");
+        key(VK_UP);require(popupText()==first,"keyboard_collapse");
+        key(VK_DOWN);key(VK_DOWN);key(VK_SPACE);
+        require(body()==L"UI你好吗"&&!popup(),"space_uses_highlight");
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});compose();
+        std::cout<<"PASS W1 symbol paging, keypad and keyboard candidate navigation\n";
         auto mouse=[&](int x,UINT msg,int y=23){
             HWND h=popup();require(h!=nullptr,"popup_mouse_target");
             RECT r{};GetClientRect(h,&r);auto d=GetDpiForWindow(h);

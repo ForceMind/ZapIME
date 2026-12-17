@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 #include "Identity.h"
 #include "Session.h"
+#include "ChineseMarks.h"
 using Microsoft::WRL::ComPtr;
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -55,7 +56,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     ComPtr<ITfComposition> composition;
     TfClientId client=TF_CLIENTID_NULL;
     DWORD sourceCookie=TF_INVALID_COOKIE;
-    bool english=false, ending=false;
+    bool english=false, ending=false,chineseMarks=true;
     // Some editors omit standalone modifier events from the TSF key sink.
     // Observe only this TIP's UI thread. Never consume a host message.
     inline static thread_local Service *shiftOwner=nullptr;
@@ -191,8 +192,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         }
         reset();composition.Reset();activeContext.Reset();
     }
-    bool editable(ITfContext *context) {
-        if(!manager || !context || shortcut())return false;
+    bool editable(ITfContext *context,bool allowCtrlPeriod=false) {
+        if(!manager || !context || (shortcut()&&!allowCtrlPeriod))return false;
         ComPtr<ITfCompartmentMgr> compartments;
         if(FAILED(context->QueryInterface(IID_PPV_ARGS(&compartments))))return false;
         for(const GUID *id : {&GUID_COMPARTMENT_KEYBOARD_DISABLED,&GUID_COMPARTMENT_EMPTYCONTEXT}){
@@ -208,16 +209,73 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     bool rawLetter(WPARAM key) const {
         return key>='A'&&key<='Z'&&(GetKeyState(VK_SHIFT)<0||(GetKeyState(VK_CAPITAL)&1));
     }
+    static bool punctuationShortcut(WPARAM key){
+        return key==VK_OEM_PERIOD&&GetKeyState(VK_CONTROL)<0&&GetKeyState(VK_SHIFT)>=0&&
+               GetKeyState(VK_MENU)>=0&&GetKeyState(VK_LWIN)>=0&&GetKeyState(VK_RWIN)>=0;
+    }
+    static bool editKey(WPARAM key){
+        return key==VK_LEFT||key==VK_RIGHT||key==VK_HOME||key==VK_END||key==VK_DELETE;
+    }
+    static int pageStep(WPARAM key,const std::string &text){
+        if(key==VK_NEXT||key==VK_ADD||text=="+"||text=="=")return 1;
+        if(key==VK_PRIOR||key==VK_SUBTRACT||text=="-")return -1;
+        return 0;
+    }
+    bool hasCandidates()const{
+        return composing()&&view.contains("candidates")&&!view.at("candidates").empty();
+    }
     bool allowed(ITfContext *context,WPARAM key) {
-        if(!editable(context)||shiftKey(key))return false;
-        if(key==VK_SPACE && GetKeyState(VK_SHIFT)<0)return true;
+        const bool toggleMark=punctuationShortcut(key);
+        if(!editable(context,toggleMark)||shiftKey(key))return false;
+        const bool shift=GetKeyState(VK_SHIFT)<0;
+        if(key==VK_SPACE&&shift)return true;
         if(english)return false;
-        if(rawLetter(key))return activeContext.Get()==context&&composing();
-        if(GetKeyState(VK_SHIFT)<0)return false;
-        // 旧文档的组字不能让新文档首个空格、数字或标点被误吞。
-        return (key>='A' && key<='Z') || (activeContext.Get()==context && composing() &&
-            (key==VK_SPACE || key==VK_RETURN || key==VK_BACK || key==VK_ESCAPE ||
-             key==VK_PRIOR || key==VK_NEXT || !typed(key).empty()));
+        if(toggleMark)return true;
+        const bool active=activeContext.Get()==context&&composing();
+        if(rawLetter(key))return active;
+        const auto text=typed(key);
+        if(active&&hasCandidates()&&pageStep(key,text)&&(!shift||text=="+"))return true;
+        if(!text.empty()&&zapmarks::hasChineseForm(text[0])&&(active||chineseMarks))return true;
+        if(shift)return active&&text=="@";
+        if(key>='A'&&key<='Z')return true;
+        if(!active)return false;
+        if(key==VK_UP||key==VK_DOWN||key==VK_NEXT||key==VK_PRIOR)return hasCandidates();
+        return editKey(key)||key==VK_SPACE||key==VK_RETURN||key==VK_BACK||key==VK_ESCAPE||!text.empty();
+    }
+    // Only consult the immediate prefix inside the TSF edit lock. It never
+    // enters the service request, a cache, or a diagnostic.
+    static std::wstring beforeRange(TfEditCookie cookie,ITfRange *range){
+        ComPtr<ITfRange> left;
+        LONG moved=0;ULONG got=0;WCHAR buffer[128]{};
+        if(FAILED(range->Clone(&left))||FAILED(left->Collapse(cookie,TF_ANCHOR_START))||
+           FAILED(left->ShiftStart(cookie,-128,&moved,nullptr))||!moved||
+           FAILED(left->GetText(cookie,0,buffer,128,&got)))return {};
+        return {buffer,got};
+    }
+    // A click in the still-owned composition changes the host selection.
+    // Count only the verified ASCII pinyin prefix, never surrounding text.
+    int editorCaret(TfEditCookie cookie,ITfContext *context,ITfRange *range)const{
+        auto code=view.value("code",std::string());
+        if(code.empty()||code.size()>256||code!=view.value("preedit",""))return -1;
+        TF_SELECTION s{};ULONG n=0;
+        if(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&s,&n)!=S_OK||n!=1)return -1;
+        ComPtr<ITfRange> selected;selected.Attach(s.range);
+        BOOL empty=FALSE;LONG start=0,end=0;
+        if(!selected||FAILED(selected->IsEmpty(cookie,&empty))||!empty||
+           FAILED(selected->CompareStart(cookie,range,TF_ANCHOR_START,&start))||start<0||
+           FAILED(selected->CompareStart(cookie,range,TF_ANCHOR_END,&end))||end>0)return -1;
+        ComPtr<ITfRange> left;WCHAR buffer[256]{};
+        if(FAILED(range->Clone(&left))||FAILED(left->ShiftEndToRange(cookie,selected.Get(),TF_ANCHOR_START))||
+           FAILED(left->GetText(cookie,0,buffer,256,&n))||n>code.size()||
+           wide(code.substr(0,n))!=std::wstring(buffer,n))return -1;
+        return static_cast<int>(n);
+    }
+    Json highlighted(){
+        if(hasCandidates()){
+            auto id=call({{"action","highlight"}}).get<size_t>();
+            if(id<view.at("candidates").size())return selection(id);
+        }
+        return {{"op","command"},{"name","CommitRaw"}};
     }
     HRESULT editNow(ITfContext *context,Json op,DWORD access=TF_ES_READWRITE){
         auto edit=new(std::nothrow) Edit(this,context,std::move(op));if(!edit)return E_OUTOFMEMORY;
@@ -309,23 +367,47 @@ public:
             if(key==VK_SPACE&&GetKeyState(VK_SHIFT)<0){
                 *eaten=(flags&(1LL<<30))||toggle(context);return S_OK;
             }
+            if(punctuationShortcut(key)){
+                if(!(flags&(1LL<<30)))chineseMarks=!chineseMarks;
+                *eaten=TRUE;return S_OK;
+            }
             if(activeContext.Get()!=context){cancelContext();activeContext=context;}
-            if(key==VK_PRIOR||key==VK_NEXT){call({{"action","turn"},{"forward",key==VK_NEXT}});*eaten=TRUE;return S_OK;}
+            const auto text=typed(key);
+            if(hasCandidates()){
+                if(auto step=pageStep(key,text)){
+                    call({{"action","turn"},{"forward",step>0}});*eaten=TRUE;return S_OK;
+                }
+                if(key==VK_UP||key==VK_DOWN){
+                    call({{"action","navigate"},{"down",key==VK_DOWN}});*eaten=TRUE;return S_OK;
+                }
+            }
             Json op;
             if(rawLetter(key)){
-                auto text=typed(key);if(text.empty())return S_OK;
+                if(text.empty())return S_OK;
                 op={{"op","command"},{"name","CommitRaw"},{"suffix",text}};
-            }
-            else if(key==VK_ESCAPE)op={{"op","reset"}};
+            }else if(key==VK_ESCAPE)op={{"op","reset"}};
             else if(key==VK_BACK)op={{"op","command"},{"name","Backspace"}};
+            else if(editKey(key)){
+                auto command=key==VK_LEFT?"MoveLeft":key==VK_RIGHT?"MoveRight":
+                             key==VK_HOME?"MoveHome":key==VK_END?"MoveEnd":"DeleteForward";
+                op={{"op","command"},{"name",command}};
+            }
             else if(key==VK_RETURN)op={{"op","command"},{"name","CommitRaw"}};
-            else if(key==VK_SPACE)op=view.at("candidates").empty()?
-                Json{{"op","command"},{"name","CommitRaw"}}:selection(candidate(0));
-            else if(key>='0'&&key<='9'){
+            else if(key==VK_SPACE)op=highlighted();
+            else if(key>='0'&&key<='9'&&GetKeyState(VK_SHIFT)>=0){
                 auto index=key=='0'?SIZE_MAX:candidate(key-'1');
                 if(index<view.at("candidates").size())op=selection(index);
                 else op={{"op","command"},{"name","CommitRaw"},{"suffix",std::string(1,static_cast<char>(key))}};
-            }else {auto text=typed(key);if(text.empty())return S_OK;op={{"op","key"},{"text",text}};}
+            }else{
+                if(text.empty())return S_OK;
+                const auto code=view.value("code",std::string());
+                if(text=="@"||(text=="."&&code=="www")||(text==":"&&(code=="http"||code=="https"))){
+                    op={{"op","command"},{"name","CommitRaw"},{"suffix",text}};
+                }else if(zapmarks::hasChineseForm(text[0])&&!(text=="'"&&composing())){
+                    op=composing()?highlighted():Json{{"op","mark"}};
+                    op["mark"]=text;
+                }else op={{"op","key"},{"text",text}};
+            }
             *eaten=editNow(context,std::move(op))==S_OK;
             return S_OK;
         }catch(...){return E_FAIL;}
@@ -360,46 +442,112 @@ public:
            GetAncestor(GetFocus(),GA_ROOT)!=GetForegroundWindow()))return E_ABORT;
         struct Update{Service *s;bool finished=false;~Update(){if(!finished)s->hide();}} update{this};
         ++epoch;
+        ComPtr<ITfRange> range;
+        if(composition){
+            if(FAILED(composition->GetRange(&range)))return E_FAIL;
+        }else{
+            TF_SELECTION selected{};ULONG fetched=0;
+            if(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selected,&fetched)!=S_OK||fetched!=1)return E_FAIL;
+            range.Attach(selected.range);
+        }
+        if(!range)return E_FAIL;
         auto operation=op;
-        operation.erase("suffix");
-        operation.erase("epoch");operation.erase("editor");
+        for(auto field:{"mark","suffix","epoch","editor"})operation.erase(field);
+        const bool markOnly=op.at("op")=="mark";
+        std::wstring mark;
+        if(op.contains("mark")){
+            auto ascii=op.at("mark").get<std::string>().at(0);
+            if(chineseMarks){
+                const bool contextual=ascii=='.'||ascii=='"'||ascii=='\''||ascii==':'||ascii=='?'||ascii=='_';
+                auto before=contextual?beforeRange(cookie,range.Get()):std::wstring();
+                // A preceding digit belongs to the previous token if we're
+                // committing a Chinese word before the mark.
+                if(composition)before+=L" ";
+                mark=zapmarks::translate(ascii,before);
+            }
+            if(mark.empty())mark.push_back(static_cast<wchar_t>(ascii));
+        }
         Json next;
+        std::wstring prefix;
         try{
             if(op.at("op")=="disconnect")throw std::runtime_error("service exited");
-            next=engine(operation);
+            if(composition&&composing()&&(operation["op"]=="key"||operation["op"]=="command")&&
+               operation.value("name","")!="CommitRaw"){
+                auto moved=editorCaret(cookie,context,range.Get());
+                if(moved>=0&&static_cast<size_t>(moved)!=view.value("caret",SIZE_MAX)){
+                    auto positioned=engine({{"op","caret"},{"position",moved}});
+                    if(positioned.contains("error"))throw std::runtime_error("invalid caret");
+                    view=std::move(positioned);
+                }
+            }
+            next=markOnly?view:engine(operation);
+            if(next.contains("error"))return E_FAIL;
+            if(!markOnly&&next.contains("commit")&&next["commit"].is_string())
+                prefix=wide(next["commit"].get<std::string>());
+            if(op.contains("suffix")){
+                if(prefix.empty())return E_FAIL;
+                prefix+=wide(op.at("suffix").get<std::string>());
+            }
+            if(!mark.empty()){
+                // A mark ends the phrase. If a partial row was chosen,
+                // preserve any unconverted suffix rather than discarding it.
+                if(!markOnly&&!next.value("preedit","").empty()){
+                    auto rest=engine({{"op","command"},{"name","CommitRaw"}});
+                    if(!rest["commit"].is_string())throw std::runtime_error("unfinished phrase");
+                    prefix+=wide(rest.at("commit").get<std::string>());
+                    next=std::move(rest);
+                }
+                prefix+=mark;
+            }
         }catch(...){
             // Leave already displayed preedit as raw text, never replay a key.
             if(composition){ending=true;composition->EndComposition(cookie);ending=false;composition.Reset();}
             view.clear();session.reset();return E_FAIL;
         }
-        if(next.contains("error"))return E_FAIL;
-        const bool committed=next.contains("commit")&&next["commit"].is_string();
-        auto preedit=next.value("preedit",std::string());
-        // 空组字的中英切换不能对编辑器选区执行 SetText("")，否则会误删选中正文。
-        if(!composition&&!committed&&preedit.empty()){view=std::move(next);return S_OK;}
-        ComPtr<ITfRange> range;
-        HRESULT hr=S_OK;
-        if(composition)hr=composition->GetRange(&range);
-        else {
-            TF_SELECTION selection{};ULONG fetched=0;
-            hr=context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selection,&fetched);
-            if(SUCCEEDED(hr)&&fetched==1)range.Attach(selection.range);else return E_FAIL;
+        auto preedit=wide(next.value("preedit",std::string()));
+        if(!composition&&prefix.empty()&&preedit.empty()){view=std::move(next);return S_OK;}
+        const auto text=prefix+preedit;
+        HRESULT hr=range->SetText(cookie,0,text.data(),static_cast<LONG>(text.size()));
+        if(FAILED(hr)){reset();return hr;}
+        // After SetText the key belongs to us. Never let a range/paint
+        // failure replay it as a second character in the host application.
+        auto failAfterWrite=[&](){
+            if(composition){ending=true;composition->EndComposition(cookie);ending=false;composition.Reset();}
+            reset();return S_OK;
+        };
+        if(!prefix.empty()&&!preedit.empty()){
+            LONG moved=0;
+            auto count=static_cast<LONG>(prefix.size());
+            if(FAILED(range->ShiftStart(cookie,count,&moved,nullptr))||moved!=count)return failAfterWrite();
+            if(composition&&FAILED(composition->ShiftStart(cookie,range.Get()))){
+                // Some hosts only allow ending and restarting the suffix.
+                ending=true;hr=composition->EndComposition(cookie);ending=false;
+                composition.Reset();
+                if(FAILED(hr))return failAfterWrite();
+            }
         }
-        if(FAILED(hr))return hr;
-        auto text=wide(committed?next["commit"].get<std::string>():preedit);
-        if(op.contains("suffix")){
-            if(!committed)return E_FAIL;
-            text+=wide(op.at("suffix").get<std::string>());
+        if(preedit.empty()&&composition){
+            ending=true;hr=composition->EndComposition(cookie);ending=false;composition.Reset();
+            if(FAILED(hr))return failAfterWrite();
+        }else if(!preedit.empty()&&!composition){
+            ComPtr<ITfContextComposition> composer;
+            if(FAILED(context->QueryInterface(IID_PPV_ARGS(&composer)))||
+               FAILED(composer->StartComposition(cookie,range.Get(),this,&composition))||!composition)
+                return failAfterWrite();
         }
-        hr=range->SetText(cookie,0,text.data(),static_cast<LONG>(text.size()));if(FAILED(hr))return hr;
-        if((committed||preedit.empty())&&composition){ending=true;hr=composition->EndComposition(cookie);ending=false;composition.Reset();if(FAILED(hr))return hr;}
-        else if(!preedit.empty()&&!composition){ComPtr<ITfContextComposition> composer;hr=context->QueryInterface(IID_PPV_ARGS(&composer));if(SUCCEEDED(hr))hr=composer->StartComposition(cookie,range.Get(),this,&composition);if(FAILED(hr))return hr;}
-        ComPtr<ITfRange> caret;hr=range->Clone(&caret);if(FAILED(hr))return hr;
-        hr=caret->Collapse(cookie,TF_ANCHOR_END);if(FAILED(hr))return hr;
-        TF_SELECTION selection{caret.Get(),{TF_AE_NONE,FALSE}};hr=context->SetSelection(cookie,1,&selection);if(FAILED(hr))return hr;
+        ComPtr<ITfRange> caret;
+        if(FAILED(range->Clone(&caret)))return failAfterWrite();
+        if(!preedit.empty()){
+            const auto raw=next.value("code",std::string());
+            auto offset=std::min(next.value("caret",raw.size()),raw.size());
+            LONG requested=static_cast<LONG>(wide(raw.substr(0,offset)).size()),moved=0;
+            if(wide(raw)!=preedit)requested=static_cast<LONG>(preedit.size());
+            if(FAILED(caret->ShiftStart(cookie,requested,&moved,nullptr))||moved!=requested||
+               FAILED(caret->Collapse(cookie,TF_ANCHOR_START)))return failAfterWrite();
+        }else if(FAILED(caret->Collapse(cookie,TF_ANCHOR_END)))return failAfterWrite();
+        TF_SELECTION selection{caret.Get(),{TF_AE_NONE,FALSE}};
+        if(FAILED(context->SetSelection(cookie,1,&selection)))return failAfterWrite();
         view=std::move(next);
-        // The edit already succeeded. A presentation failure must never cause
-        // the host to insert the same physical key a second time.
         try{showCandidates(cookie,context,range.Get());}catch(...){hide();}
         update.finished=true;
         return S_OK;

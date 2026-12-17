@@ -98,7 +98,7 @@ private:
     std::vector<RECT> more;
     bool expanded=false;
     int rows=0;
-    size_t page=0;
+    size_t page=0,highlight=0;
     int s(int n)const{return px(n,dpi);}
     bool focused()const{
         GUITHREADINFO state{sizeof(state)};
@@ -182,22 +182,27 @@ private:
         const auto &p=pages[page];
         for(size_t i=0;i<p.items.size();++i){
             RECT box=p.items[i];
-            if(!i||static_cast<int>(i)==hover){
-                COLORREF bg=i?c.hover:c.accent;
+            const bool selected=i==highlight;
+            if(selected||static_cast<int>(i)==hover){
+                COLORREF bg=selected?c.accent:c.hover;
                 rounded(dc,box,s(13),bg,bg);
             }
             RECT digit=box;digit.left+=s(5);digit.right=box.left+s(24);
-            text(dc,digit,number.value,i?c.number:c.selected,std::to_wstring(i+1));
+            text(dc,digit,number.value,selected?c.selected:c.number,std::to_wstring(i+1));
             box.left+=s(26);box.right-=s(10);
-            text(dc,box,word.value,i?c.fg:c.selected,words[p.first+i]);
+            text(dc,box,word.value,selected?c.selected:c.fg,words[p.first+i]);
         }
         if(expanded){
             RECT separator{s(12),s(46),r.right-s(12),s(46)+1};
             auto rule=CreateSolidBrush(c.border);FillRect(dc,&separator,rule);DeleteObject(rule);
             for(size_t i=0;i<more.size();++i){
                 auto box=more[i];
-                if(hover==extra+static_cast<int>(i))rounded(dc,box,s(13),c.hover,c.hover);
-                text(dc,box,word.value,c.fg,words[p.first+p.items.size()+i]);
+                const bool selected=highlight==p.items.size()+i;
+                if(selected||hover==extra+static_cast<int>(i)){
+                    auto bg=selected?c.accent:c.hover;
+                    rounded(dc,box,s(13),bg,bg);
+                }
+                text(dc,box,word.value,selected?c.selected:c.fg,words[p.first+p.items.size()+i]);
             }
         }
         for(int id:{collapse,expand}){
@@ -241,6 +246,7 @@ private:
         if(hint.empty()&&pages.empty()){hide();return;}
         const int width=hint.empty()?pages[page].width:s(62);
         arrangeRows(width);
+        if(!pages.empty()&&highlight>=pages[page].items.size()+(expanded?more.size():0))highlight=0;
         const int height=expanded?s(50)+rows*s(40):s(hint.empty()?46:38);
         auto r=place(anchor,work,width,height,s(5));
         if(IsRectEmpty(&r)){hide();return;}
@@ -327,7 +333,7 @@ private:
                 const bool valid=id>=0&&id==pressed&&GetCapture()==hwnd&&focused();
                 cancelPress();
                 if(!valid)return 0;
-                if(id==collapse||id==expand){expanded=id==expand;DpiScope scope;position();}
+                if(id==collapse||id==expand){expanded=id==expand;highlight=0;DpiScope scope;position();}
                 else if(!pages.empty()){
                     const auto &p=pages[page];
                     const size_t index=p.first+(id>=extra?p.items.size()+id-extra:id);
@@ -366,7 +372,7 @@ public:
     };
     void hide(){
         if(hwnd){KillTimer(hwnd,1);cancelPress();ShowWindow(hwnd,SW_HIDE);SetWindowTextW(hwnd,L"");}
-        editor=nullptr;hint.clear();pages.clear();words.clear();more.clear();expanded=false;page=0;
+        editor=nullptr;hint.clear();pages.clear();words.clear();more.clear();expanded=false;page=0;highlight=0;
     }
     void close(){
         hide();
@@ -382,8 +388,20 @@ public:
         const auto &p=pages[page];
         return local<p.items.size()?p.first+local:SIZE_MAX;
     }
+    size_t highlighted()const{return pages.empty()?0:pages[page].first+highlight;}
+    void navigate(bool down){
+        if(updating||pages.empty()||!focused())return;
+        DpiScope scope;
+        if(down&&!expanded&&!more.empty())expanded=true;
+        else if(down){
+            if(highlight+1<pages[page].items.size()+(expanded?more.size():0))++highlight;
+        }else if(highlight)--highlight;
+        else expanded=false;
+        position();
+    }
     void turn(bool forward){
         if(updating||pages.empty()||(forward?page+1>=pages.size():page==0))return;
+        highlight=0;
         if(forward)++page;else --page;
         DpiScope scope;position();
     }
@@ -396,7 +414,7 @@ public:
         if(!focused()){hide();return;}
         DWORD pid=0;GetWindowThreadProcessId(editor,&pid);
         SetPropW(hwnd,L"ZapIME.EditorPID",reinterpret_cast<HANDLE>(static_cast<uintptr_t>(pid)));
-        pages.clear();page=0;expanded=false;dark=darkMode();expiry=GetTickCount64()+800;
+        pages.clear();page=0;highlight=0;expanded=false;dark=darkMode();expiry=GetTickCount64()+800;
         layout();
         if(editor)SetTimer(hwnd,1,80,nullptr);
     }
