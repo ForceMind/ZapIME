@@ -488,6 +488,13 @@ static int editorTest(){
         key(VK_DELETE);key('A');key(VK_END);
         require(body()==L"UInihao"&&popup(),"clicked_caret_correction");
         key(VK_SPACE);require(body()==L"UI你好"&&!popup(),"clicked_caret_commit");
+        typeCode("NIHSO");
+        SendMessageW(window.focusEdit,EM_POSFROMCHAR,reinterpret_cast<WPARAM>(&pos),1);
+        xy=MAKELPARAM(pos.x+1,pos.y+3);
+        SendMessageW(window.focusEdit,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+        SendMessageW(window.focusEdit,WM_LBUTTONUP,0,xy);
+        pumpFor(100);verifyFocus();
+        require(cursor()==1&&body()==L"UI你好nihso"&&!popup(),"outside_click_stays_in_app");
         std::cout<<"PASS W2 RichEdit click inside preedit and correct middle syllable\n";
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
         key('N');key('I');

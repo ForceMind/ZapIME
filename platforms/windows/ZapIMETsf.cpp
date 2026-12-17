@@ -4,6 +4,9 @@
 #include <windows.h>
 #include <msctf.h>
 #include <ctffunc.h>
+#include <commctrl.h>
+#include <richedit.h>
+#pragma comment(lib,"comctl32.lib")
 #include <shlobj.h>
 #include <wrl/client.h>
 #include <atomic>
@@ -95,13 +98,66 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(manager->GetFocus(&doc)==S_OK&&doc&&doc->GetTop(&context)==S_OK&&editable(context.Get()))
             toggle(context.Get());
     }
+    HWND richEdit=nullptr;
+    RECT richBounds{};
+    // RichEdit 5 can terminate the composition before dispatching a TSF
+    // mouse notification. Only intercept a plain press inside the active
+    // ASCII preedit in the focused control on this apartment.
+    bool richPress(HWND h,LPARAM location){
+        if(h!=richEdit||h!=GetFocus()||!composition||!composing()||shortcut()||!signalWindow)return false;
+        auto code=view.at("code").get<std::string>();
+        if(code!=view.at("preedit")||code.size()>256)return false;
+        auto caret=view.value("caret",code.size());
+        CHARRANGE sel{};SendMessageW(h,EM_EXGETSEL,0,reinterpret_cast<LPARAM>(&sel));
+        if(sel.cpMin!=sel.cpMax||caret>code.size()||sel.cpMin<static_cast<LONG>(caret))return false;
+        LONG start=sel.cpMin-static_cast<LONG>(caret);
+        POINTL pt{static_cast<short>(LOWORD(location)),static_cast<short>(HIWORD(location))};
+        if(pt.y<richBounds.top||pt.y>=richBounds.bottom)return false;
+        auto at=SendMessageW(h,EM_CHARFROMPOS,0,reinterpret_cast<LPARAM>(&pt));
+        if(at<start||at-start>static_cast<LRESULT>(code.size()))return false;
+        POINTL left{},right{};
+        SendMessageW(h,EM_POSFROMCHAR,reinterpret_cast<WPARAM>(&left),at);
+        if(pt.x<left.x&&at>start){
+            right=left;--at;
+            SendMessageW(h,EM_POSFROMCHAR,reinterpret_cast<WPARAM>(&left),at);
+        }else{
+            if(at-start==static_cast<LRESULT>(code.size()))return false;
+            SendMessageW(h,EM_POSFROMCHAR,reinterpret_cast<WPARAM>(&right),at+1);
+        }
+        if(left.y!=right.y||pt.y<left.y||pt.x<left.x||pt.x>=right.x)return false;
+        auto edge=at-start+(pt.x-left.x>=(right.x-left.x+1)/2?1:0);
+        return h==richEdit&&PostMessageW(signalWindow,caretMessage,static_cast<WPARAM>(edge),static_cast<LPARAM>(epoch));
+    }
+    static LRESULT CALLBACK richProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+        auto s=shiftOwner;
+        if(msg==WM_NCDESTROY){
+            RemoveWindowSubclass(h,richProc,id);
+            if(s&&reinterpret_cast<UINT_PTR>(s)==id&&s->richEdit==h)s->richEdit=nullptr;
+        }else if(msg==WM_LBUTTONDOWN&&w==MK_LBUTTON&&s&&reinterpret_cast<UINT_PTR>(s)==id){
+            s->AddRef();
+            bool handled=false;
+            try{handled=s->richPress(h,l);}catch(...){}
+            s->Release();
+            if(handled)return 0;
+        }
+        return DefSubclassProc(h,msg,w,l);
+    }
     void stopMouse(){
+        if(richEdit)RemoveWindowSubclass(richEdit,richProc,reinterpret_cast<UINT_PTR>(this));
+        richEdit=nullptr;richBounds={};
         mouseFocus=nullptr;
         auto tracker=std::move(mouseTracker);
         auto cookie=mouseCookie;mouseCookie=TF_INVALID_COOKIE;
         if(tracker)tracker->UnadviseMouseSink(cookie);
     }
     void trackMouse(ITfContext *context,ITfRange *range){
+        HWND focus=GetFocus();wchar_t name[64]{};
+        if(focus&&GetWindowThreadProcessId(focus,nullptr)==GetCurrentThreadId()&&
+           GetClassNameW(focus,name,64)&&_wcsicmp(name,MSFTEDIT_CLASS)==0&&
+           SetWindowSubclass(focus,richProc,reinterpret_cast<UINT_PTR>(this),0)){
+            richEdit=mouseFocus=focus;
+            return;
+        }
         ComPtr<ITfMouseTracker> tracker;
         DWORD token=TF_INVALID_COOKIE;
         if(context->QueryInterface(IID_PPV_ARGS(&tracker))==S_OK&&
@@ -113,7 +169,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     // left click on this exact range, after the host releases its TSF lock.
     void moveMouseCaret(WPARAM edge,LPARAM stamp){
         ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
-        if(!mouseTracker||!composition||!mouseFocus||mouseFocus!=GetFocus()||
+        if((!mouseTracker&&!richEdit)||!composition||!mouseFocus||mouseFocus!=GetFocus()||
            static_cast<LPARAM>(epoch)!=stamp||!manager||manager->GetFocus(&doc)!=S_OK||!doc||
            doc->GetTop(&ctx)!=S_OK||ctx.Get()!=activeContext.Get()||!editable(ctx.Get()))return;
         editNow(ctx.Get(),{{"op","caret"},{"position",edge},{"epoch",epoch},
@@ -331,6 +387,10 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         HWND focus=GetFocus();
         POINT a{rect.left,rect.top},b{rect.right,rect.bottom};
         if(!focus){hide();return;}
+        if(focus==richEdit&&!mode){
+            richBounds=rect;
+            MapWindowPoints(HWND_DESKTOP,focus,reinterpret_cast<POINT*>(&richBounds),2);
+        }
         LogicalToPhysicalPointForPerMonitorDPI(focus,&a);LogicalToPhysicalPointForPerMonitorDPI(focus,&b);
         hint=mode;
         call({{"action","show"},{"editor",reinterpret_cast<uintptr_t>(focus)},{"epoch",epoch},
@@ -493,6 +553,14 @@ public:
             range.Attach(selected.range);
         }
         if(!range)return E_FAIL;
+        if(op.at("op")=="caret"){
+            WCHAR buf[257]{};ULONG count=0;
+            if(!composition||range->GetText(cookie,0,buf,257,&count)!=S_OK||!count||count>256||
+               std::wstring(buf,count)!=wide(view.value("code",std::string()))){
+                if(composition){ending=true;composition->EndComposition(cookie);ending=false;composition.Reset();}
+                reset();return E_ABORT;
+            }
+        }
         auto operation=op;
         for(auto field:{"mark","suffix","epoch","editor"})operation.erase(field);
         const bool markOnly=op.at("op")=="mark";
@@ -549,7 +617,8 @@ public:
         auto preedit=wide(next.value("preedit",std::string()));
         if(!composition&&prefix.empty()&&preedit.empty()){view=std::move(next);return S_OK;}
         const auto text=prefix+preedit;
-        HRESULT hr=range->SetText(cookie,0,text.data(),static_cast<LONG>(text.size()));
+        // A mouse position is never permission to replace editor text.
+        HRESULT hr=op.at("op")=="caret"?S_OK:range->SetText(cookie,0,text.data(),static_cast<LONG>(text.size()));
         if(FAILED(hr)){reset();return hr;}
         // After SetText the key belongs to us. Never let a range/paint
         // failure replay it as a second character in the host application.
