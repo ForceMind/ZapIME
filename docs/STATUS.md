@@ -1,5 +1,7 @@
 # ZapIME 项目执行状态
 
+2026-12-17 · Windows #40 当前用户版本 `077d848`。W1 按键和标点、W2 组字编辑与接续、W3 离线整句和纠错通过 [Windows Actions 50047695333](https://github.com/ForceMind/ZapIME/actions/runs/50047695333) 与本机独立 RichEdit 实测。归档、接入 DLL 和运行服务均已核实，已恢复微软拼音。未签名开发包，协议 2，旧应用持有旧 DLL 时需要完整退出一次。未在 Codex 和记事本验收本版。[按键说明和实测证据](WINDOWS_NATIVE.md) · [W1–W8 排期及未通过记录](DEVELOPMENT_PLAN.md)。W4–W8 只排期。
+
 2026-12-17 · Windows #40 `699a72c` 已将解码器和候选窗迁至独立本地服务。[Actions 50019304361](https://github.com/ForceMind/ZapIME/actions/runs/50019304361) 验证同一编辑器双版本切换和无效版本回退后，已更新本机。旧记事本首次迁移时正常退出一次，之后 144 DPI 记事本保持同一进程和输入框，安装新版服务、切换输入法并再次选词上屏通过。适用于协议和资源兼容的服务更新。[更新命令、实测与限制](WINDOWS_NATIVE.md)
 
 2026-12-16 · Windows #40 `85ccd0e` 已实现[展开候选](design/windows-candidates-expanded.png)，下箭头展开最多三行，上箭头收起，PgUp / PgDn 翻页。Actions 49992348116 通过后已更新本机。144 DPI 记事本 11 次候选变化、98 次采样均未发现隐藏或首选蓝底消失，鼠标展开收起、键盘翻页与点击上屏通过。本机深色及跨屏未测。[开发包、验证与交接](WINDOWS_NATIVE.md)
