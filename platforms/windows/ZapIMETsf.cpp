@@ -284,6 +284,13 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         auto hr=property->GetValue(cookie,range,&value);
         struct Guard{VARIANT *v;~Guard(){VariantClear(v);}} guard{&value};
         if(SUCCEEDED(hr)&&value.vt==VT_EMPTY)return true;
+        // Stock RichEdit 5 returns E_FAIL + VT_EMPTY for an unset scope.
+        // Explicit scopes (including IS_PRIVATE) are VT_UNKNOWN objects.
+        // Do not infer this legacy default for arbitrary TSF providers.
+        if(hr==E_FAIL&&value.vt==VT_EMPTY){
+            wchar_t name[64]{};
+            return GetClassNameW(GetFocus(),name,64)>0&&!_wcsicmp(name,MSFTEDIT_CLASS);
+        }
         if(hr!=S_OK||value.vt!=VT_UNKNOWN||!value.punkVal)return false;
         ComPtr<ITfInputScope> scope;
         if(value.punkVal->QueryInterface(IID_PPV_ARGS(&scope))!=S_OK)return false;
@@ -326,6 +333,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(!range||range->IsEmpty(cookie,&empty)!=S_OK||!empty||!canUseLibrary(cookie,context,range.Get()))
             return E_ABORT;
         if(op.at("op")=="quickOpen"){
+            traceStage(11);
             ComPtr<ITfContextView> cv;BOOL clipped=FALSE;RECT r{};
             HWND editor=GetFocus();
             if(context->GetActiveView(&cv)!=S_OK||!cv||
@@ -337,10 +345,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
             POINT a{r.left,r.top},b{r.right,r.bottom};
             LogicalToPhysicalPointForPerMonitorDPI(editor,&a);LogicalToPhysicalPointForPerMonitorDPI(editor,&b);
             detachQuick();
+            traceStage(12);
             if(range->Clone(&origin)!=S_OK||context->QueryInterface(IID_PPV_ARGS(&observedEditor))!=S_OK||
                observedEditor->AdviseSink(IID_ITfTextEditSink,static_cast<ITfTextEditSink*>(this),&editorCookie)!=S_OK){
                 detachQuick();return E_ABORT;
             }
+            traceStage(13);
             quickAnchor={a.x,a.y,b.x,b.y};quickEditor=editor;quick=true;++epoch;
             try{call({{"action","quick"},{"editor",reinterpret_cast<uintptr_t>(editor)},{"epoch",epoch},
                       {"rect",{a.x,a.y,b.x,b.y}}});}

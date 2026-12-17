@@ -3,6 +3,7 @@
 #include "../Library.h"
 #include "../CandidateBar.h"
 #include <tlhelp32.h>
+#include <inputscope.h>
 #include <iostream>
 namespace exercise {
 using zaplib::Json;
@@ -52,7 +53,18 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     expect(zaplib::root().parent_path().filename()==L"isolated","scope_required");
     auto wait=[&](auto fn,const char *stage){
         auto end=GetTickCount64()+3000;
-        while(!fn()){expect(GetTickCount64()<end,stage);pump(25);}
+        while(!fn()){
+            if(GetTickCount64()>=end){
+                for(HWND h=nullptr;(h=FindWindowExW(HWND_MESSAGE,h,L"STATIC",nullptr));){
+                    DWORD pid=0;
+                    if(GetWindowThreadProcessId(h,&pid)==GetCurrentThreadId()&&pid==GetCurrentProcessId())
+                        std::cout<<"library_probe stage="<<prop(h,L"ZapIME.Stage")<<" fault="<<prop(h,L"ZapIME.ServiceFailure")<<"\n";
+                }
+                std::cout<<"library_probe candidate="<<(candidate()!=nullptr)<<" quick="<<(find(L"ZapIME.QuickClipboard")!=nullptr)<<"\n";
+                throw std::runtime_error(stage);
+            }
+            pump(25);
+        }
     };
     auto type=[&](std::string s){for(char ch:s)key(static_cast<WORD>(ch));};
     auto first=[&](const wchar_t *term){
@@ -70,9 +82,11 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     type("NIHAO");key('1');prefix+=L"你好";expect(body()==prefix,"learn_commit");
     wait([&]{auto r=words("nihao");return !r.empty()&&r[0].at("learned")==true;},"confirmed_learning");
     auto stamp=db({{"op","lookup"},{"code","nihao"}})["version"];
-    expect(SetPropW(edit,L"ZapIME.PrivateEdit",reinterpret_cast<HANDLE>(1))!=FALSE,"private_marker");
+    const auto scope=reinterpret_cast<HRESULT(WINAPI*)(HWND,InputScope)>(
+        GetProcAddress(GetModuleHandleW(L"msctf.dll"),"SetInputScope"));
+    expect(scope&&scope(edit,IS_PRIVATE)==S_OK,"private_scope");pump(100);
     type("CSY");expect(!first(L"闪电验收"),"private_candidate");key(VK_ESCAPE);
-    type("NIHAO");key('1');RemovePropW(edit,L"ZapIME.PrivateEdit");prefix+=L"你好";
+    type("NIHAO");key('1');expect(scope(edit,IS_DEFAULT)==S_OK,"restore_scope");pump(100);prefix+=L"你好";
     expect(body()==prefix&&db({{"op","lookup"},{"code","nihao"}})["version"]==stamp,"private_learning");
     std::cout<<"PASS W4 exact personal candidate, confirmed learning and private exclusion\n";
     auto menu=[](){return find(L"ZapIME.CandidateMenu");};

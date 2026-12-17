@@ -51,6 +51,8 @@ W1–W3 已完成本机独立编辑器验收。W4 个人词库和 W5 本地剪�
 
 - 本地资料库、学习回执、两个管理页与两种浮窗已接线。Rust 工作区测试、格式、Clippy 通过，MSVC 已分别编译。下一步用真实 RichEdit、隔离资料库和合成剪贴板核对实际行为。
 
+- `f6544ef` [50061971282](https://github.com/ForceMind/ZapIME/actions/runs/50061971282) 通过原有输入与服务切换，失败于 `manual_first`，未安装。独立空白 RichEdit 5 控件返回 `E_FAIL + VT_EMPTY`，显式设置 `IS_PRIVATE` 后返回 `S_OK + VT_UNKNOWN` 及私密范围。将空范围兼容限定到系统 RichEdit 5，验收改用系统私密标记。
+
 ### W3 合成输入对照
 
 | 输入 | 对照目标 |
