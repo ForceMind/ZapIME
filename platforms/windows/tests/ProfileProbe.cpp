@@ -600,8 +600,20 @@ static int editorTest(bool personal){
         click(-50);require(popupText()==unfolded,"already_expanded");
         click(-78);require(popupText()==first,"collapse_keeps_page");
         click(-78);require(popupText()==first,"already_collapsed");
-        expand();key(VK_NEXT);require(popupText().find(second)==0,"expanded_keyboard_next");
-        key(VK_PRIOR);require(popupText().find(first)==0,"expanded_keyboard_previous");
+        auto expandedTurn=[&](WORD vk,uintptr_t expected,const std::wstring &line,const char *check){
+            auto oldPage=exercise::prop(popup(),L"ZapIME.CandidatePage");
+            key(vk);
+            const auto deadline=GetTickCount64()+80;
+            while(popup()&&exercise::prop(popup(),L"ZapIME.CandidatePage")==oldPage&&GetTickCount64()<deadline)
+                pumpFor(10);
+            verifyFocus();
+            const auto actual=exercise::prop(popup(),L"ZapIME.CandidatePage");
+            std::cout<<"profile_probe expanded_turn from="<<oldPage<<" to="<<actual
+                     <<" expected="<<expected<<" matched="<<(popupText().find(line)==0)<<"\n";
+            require(actual==expected&&popupText().find(line)==0&&body()==L"UInihao",check);
+        };
+        expand();expandedTurn(VK_NEXT,2,second,"expanded_keyboard_next");
+        expandedTurn(VK_PRIOR,1,first,"expanded_keyboard_previous");
         if(popupText()!=first)click(-78);
         mouse(32,WM_LBUTTONDOWN);key(VK_BACK);key('O');mouse(32,WM_LBUTTONUP);
         require(popupText()==first&&candidateVisible(),"stale_click_after_refresh");

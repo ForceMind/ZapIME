@@ -208,10 +208,16 @@ private:
         if(widths.size()>=end)return true;
         HDC dc=GetDC(hwnd);if(!dc)return false;
         auto old=SelectObject(dc,word.value);
+        // Microsoft YaHei UI uses full-width cells for standard Han ideographs.
+        // Measure one cell at the current DPI. Mixed text still needs GDI shaping.
+        SIZE cell{};
+        GetTextExtentPoint32W(dc,L"中",1,&cell);
         while(widths.size()<end){
             const auto &str=words[widths.size()];
             SIZE z{};
-            if(!GetTextExtentPoint32W(dc,str.c_str(),static_cast<int>(str.size()),&z))break;
+            if(cell.cx>0&&std::all_of(str.begin(),str.end(),[](wchar_t c){return c>=0x4e00&&c<=0x9fff;}))
+                z.cx=cell.cx*static_cast<LONG>(str.size());
+            else if(!GetTextExtentPoint32W(dc,str.c_str(),static_cast<int>(str.size()),&z))break;
             widths.push_back(z.cx);
         }
         SelectObject(dc,old);ReleaseDC(hwnd,dc);
