@@ -1,0 +1,37 @@
+2026-12-17T03:17:32.4429559Z Microsoft Windows Server 2025
+2026-12-17T03:17:54.5669968Z e4e3e03e8c647e1433116a528f159b692056d782
+2026-12-17T03:19:50.8507007Z PASS: TSF COM lifecycle and native engine bridge (not registered-system typing)
+2026-12-17T03:19:51.1671759Z PASS actual executable refusal in self-hosted environment before registry access
+2026-12-17T03:19:52.8646102Z PASS actual language-fixture refusal in self-hosted environment before language settings access
+2026-12-17T03:20:14.6304725Z language_fixture chinese_basic_known=1 state=NotPresent
+2026-12-17T03:20:14.6305236Z language_fixture current_session_ctfmon_count=1
+2026-12-17T03:20:14.6305689Z language_fixture original_count=1 chinese_present=0
+2026-12-17T03:20:14.6307423Z language_fixture chinese_user_language_present=1; no language-pack installer invoked
+2026-12-17T03:20:14.6332139Z profile_probe control_pinyin_selected=1
+2026-12-17T03:20:14.6382096Z PASS process-local TSF profile registration and activation; NOT application typing
+2026-12-17T03:20:14.6383933Z profile_probe cleanup=PASS
+2026-12-17T03:20:14.6386206Z profile_probe editor_threads hr=0x0
+2026-12-17T03:20:14.6386506Z profile_probe editor_thread_activate hr=0x0
+2026-12-17T03:20:14.6387281Z profile_probe editor_profiles hr=0x0
+2026-12-17T03:20:14.6387592Z profile_probe editor_save hr=0x0
+2026-12-17T03:20:14.6388179Z profile_probe editor_start={FA550B04-5AD7-411F-A5AC-CA038EC515D7}
+2026-12-17T03:20:14.6388636Z profile_probe editor_switch hr=0x0
+2026-12-17T03:20:14.6389057Z profile_probe editor_active={042DCDBD-B1DC-4A0D-931C-567221A172E8}
+2026-12-17T03:20:14.6389550Z profile_probe editor_preedit_length=5 candidate=1
+2026-12-17T03:20:14.6390117Z PASS independent RichEdit TSF composition, candidate 1 and committed text after blur
+2026-12-17T03:20:14.6390696Z PASS held Shift UI and unchanged Chinese mode
+2026-12-17T03:20:14.6391060Z profile_probe editor_after_shift_letters=1
+2026-12-17T03:20:14.6391419Z profile_probe editor_after_shift_length=9
+2026-12-17T03:20:14.6391830Z PASS left and right bare Shift switch English and Chinese
+2026-12-17T03:20:14.6392302Z PASS mixed preedit, Shift+Space and shifted punctuation
+2026-12-17T03:20:14.6392796Z PASS Escape, Enter raw, Backspace and Caps Lock passthrough
+2026-12-17T03:20:14.6393378Z profile_probe editor_ctrl_a start=0 end=31 body=30 selected=30 trailing_cr=0
+2026-12-17T03:20:14.6393909Z PASS Shift+Left, Ctrl+A and no selection overwrite
+2026-12-17T03:20:14.6394309Z profile_probe editor_restore hr=0x0
+2026-12-17T03:20:14.6394632Z profile_probe editor_cleanup=PASS
+2026-12-17T03:20:14.6404659Z profile_probe cleanup=PASS
+2026-12-17T03:20:14.6405973Z profile_probe cleanup=PASS
+2026-12-17T03:20:14.6407202Z PASS temporary Chinese user-language fixture restored and verified
+2026-12-17T03:20:14.6407854Z PASS disposable-runner profile guard, process activation, RichEdit typing and cleanup
+2026-12-17T03:20:19.3742059Z SHA256 digest of uploaded artifact zip is 19e91c9744895a960b0abc44b7ffeb42a7508452710c56b067e7f3dd7f33edb3
+2026-12-17T03:20:19.7484606Z Artifact download URL: https://github.com/ForceMind/ZapIME/actions/runs/49966365130/artifacts/17077265345
