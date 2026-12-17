@@ -1,6 +1,6 @@
 # ZapIME 项目执行状态
 
-2026-12-16 · Windows #40 代码 `39db304` 按已确认线稿实现日夜候选窗、键鼠选词与翻页、中英提示和 DPI 定位。Actions 49976445920 通过 RichEdit 输入、鼠标消息和几何回归，本机记事本 144 DPI 指针翻页和选词通过，跨屏未测。逐键闪烁待修复，日夜候选窗[微调效果图](design/windows-candidates-polish.png)待确认。[开发包、绘制样本及日志](WINDOWS_NATIVE.md)
+2026-12-16 · Windows #40 `7acee25` 修正连续组字时隐藏候选窗的路径，Actions 49990327734 验证输入和退格无隐藏事件、取消正常收起、旧点击失效。本机仍为 `39db304`，此前记事本 144 DPI 指针翻页和选词通过，修复后的本机观感及跨屏未测。日夜微调效果图已确认，[连续输入](design/windows-candidates-continuity.png)和[翻页选词](design/windows-candidates-paging.png)线稿待确认。[版本、验证及交接](WINDOWS_NATIVE.md)
 
 2026-12-16 · Windows #40 在 GitHub 托管的 Windows Server 2025 x64 上通过系统输入验收。首次通过 `6067b42`，原工作流复验 `33887cb` 读回微软拼音切换至 ZapIME，独立 RichEdit 中 nihao → 1 → 你好，失焦仍保留。临时注册已清理，原用户语言列表已恢复。尚无个人电脑或正式安装包验收。[过程及证据](WINDOWS_NATIVE.md)
 
