@@ -75,11 +75,60 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     DWORD sourceCookie=TF_INVALID_COOKIE;
     uint64_t handle=0;
     bool english=false, ending=false;
-    ComPtr<ITfContext> shiftContext;
+    // Some editors omit standalone modifier events from the TSF key sink.
+    // Observe only this TIP's UI thread. Never consume a host message.
+    inline static thread_local Service *shiftOwner=nullptr;
+    HHOOK shiftObserver=nullptr;
+    HWND signalWindow=nullptr,shiftFocus=nullptr,pendingFocus=nullptr;
+    static constexpr UINT tapMessage=WM_APP+87;
     static bool shiftKey(WPARAM key){return LOWORD(key)==VK_SHIFT||LOWORD(key)==VK_LSHIFT||LOWORD(key)==VK_RSHIFT;}
     static bool shortcut(){
         return GetKeyState(VK_CONTROL)<0||GetKeyState(VK_MENU)<0||
                GetKeyState(VK_LWIN)<0||GetKeyState(VK_RWIN)<0;
+    }
+    static LRESULT CALLBACK observeShift(int code,WPARAM key,LPARAM flags){
+        Service *s=shiftOwner;
+        if(code==HC_ACTION&&s){
+            if(!shiftKey(key)||shortcut()){
+                s->shiftFocus=nullptr;
+            }else if(flags&(1LL<<31)){
+                HWND origin=s->shiftFocus;s->shiftFocus=nullptr;
+                if(origin&&origin==GetFocus()&&PostMessageW(s->signalWindow,tapMessage,0,0))
+                    s->pendingFocus=origin;
+            }else if(!(flags&(1LL<<30))){
+                s->shiftFocus=(GetKeyState(VK_LSHIFT)<0&&GetKeyState(VK_RSHIFT)<0)?nullptr:GetFocus();
+            }
+        }
+        return CallNextHookEx(nullptr,code,key,flags);
+    }
+    void finishTap(){
+        HWND focus=pendingFocus;pendingFocus=nullptr;
+        if(!focus||focus!=GetFocus()||!manager)return;
+        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> context;
+        if(manager->GetFocus(&doc)==S_OK&&doc&&doc->GetTop(&context)==S_OK&&editable(context.Get()))
+            toggle(context.Get());
+    }
+    static LRESULT CALLBACK signalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
+        auto s=shiftOwner;
+        if(s&&s->signalWindow==hwnd&&message==tapMessage){
+            s->AddRef();
+            try{s->finishTap();}catch(...){}
+            s->Release();return 0;
+        }
+        return DefWindowProcW(hwnd,message,w,l);
+    }
+    void startShiftObserver(){
+        if(shiftOwner)return;
+        signalWindow=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,module,nullptr);
+        if(!signalWindow||!SetWindowLongPtrW(signalWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(signalProc)))return;
+        shiftObserver=SetWindowsHookExW(WH_KEYBOARD,observeShift,nullptr,GetCurrentThreadId());
+        if(shiftObserver)shiftOwner=this;
+    }
+    void stopShiftObserver(){
+        if(shiftOwner==this)shiftOwner=nullptr;
+        if(shiftObserver){UnhookWindowsHookEx(shiftObserver);shiftObserver=nullptr;}
+        if(signalWindow){DestroyWindow(signalWindow);signalWindow=nullptr;}
+        shiftFocus=pendingFocus=nullptr;
     }
     HWND candidate=nullptr;
     Json view=Json::object();
@@ -96,7 +145,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(candidate)ShowWindow(candidate,SW_HIDE);
     }
     void cancelContext() {
-        shiftContext.Reset();
+        shiftFocus=pendingFocus=nullptr;
         if(activeContext && composition && client!=TF_CLIENTID_NULL){
             auto edit=new(std::nothrow) Edit(this,activeContext.Get(),{{"op","reset"}});
             if(edit){HRESULT result=E_FAIL;activeContext->RequestEditSession(client,edit,TF_ES_SYNC|TF_ES_READWRITE,&result);edit->Release();}
@@ -184,11 +233,11 @@ public:
             if(SUCCEEDED(hr))hr=m->QueryInterface(IID_PPV_ARGS(&source));
             if(SUCCEEDED(hr))hr=source->AdviseSink(IID_ITfThreadMgrEventSink,static_cast<ITfThreadMgrEventSink *>(this),&sourceCookie);
             if(FAILED(hr)){Deactivate();return hr;}
-            view=request(handle,{{"op","view"}});return S_OK;
+            view=request(handle,{{"op","view"}});startShiftObserver();return S_OK;
         }catch(...){Deactivate();return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
-        shiftContext.Reset();english=false;
+        stopShiftObserver();english=false;
         if(source && sourceCookie!=TF_INVALID_COOKIE)source->UnadviseSink(sourceCookie);
         sourceCookie=TF_INVALID_COOKIE;source.Reset();
         if(keys && client!=TF_CLIENTID_NULL)keys->UnadviseKeyEventSink(client);
@@ -197,25 +246,18 @@ public:
         view.clear();if(candidate){DestroyWindow(candidate);candidate=nullptr;}return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {try{if(!foreground)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
-    HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *context,WPARAM key,LPARAM flags,BOOL *eaten) override {
+    HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
         if(!eaten)return E_POINTER;*eaten=FALSE;
         try{
-            // Pass Shift through. TSF need not send OnKeyDown for a shortcut.
-            if(shiftKey(key)){
-                if(!(flags&(1LL<<30))){
-                    shiftContext.Reset();
-                    if(editable(context)&&!(GetKeyState(VK_LSHIFT)<0&&GetKeyState(VK_RSHIFT)<0))shiftContext=context;
-                }
-                return S_OK;
-            }
-            shiftContext.Reset();
+            if(!shiftKey(key))shiftFocus=nullptr;
+            if(pendingFocus)finishTap();
             *eaten=allowed(context,key);return S_OK;
-        }catch(...){shiftContext.Reset();return E_FAIL;}
+        }catch(...){shiftFocus=nullptr;return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext *context,WPARAM key,LPARAM flags,BOOL *eaten) override {
         if(!eaten)return E_POINTER;*eaten=FALSE;
         try {
-            if(!shiftKey(key))shiftContext.Reset();
+            if(!shiftKey(key))shiftFocus=nullptr;
             if(!allowed(context,key))return S_OK;
             if(key==VK_SPACE&&GetKeyState(VK_SHIFT)<0){
                 *eaten=(flags&(1LL<<30))||toggle(context);return S_OK;
@@ -239,22 +281,18 @@ public:
         }catch(...){return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext *context,WPARAM key,LPARAM flags,BOOL *eaten) override {
-        // Hosts may only test a modifier release. Consume the pending tap once
-        // but leave the physical modifier visible to the application.
         return OnKeyUp(context,key,flags,eaten);
     }
-    HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
+    HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext *,WPARAM,LPARAM,BOOL *eaten) override {
         if(!eaten)return E_POINTER;*eaten=FALSE;
-        bool tap=shiftKey(key)&&context&&shiftContext.Get()==context;
-        shiftContext.Reset();
-        try{if(tap&&editable(context))toggle(context);return S_OK;}catch(...){return E_FAIL;}
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext *,REFGUID,BOOL *eaten) override {if(!eaten)return E_POINTER;*eaten=FALSE;return S_OK;}
     HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr *) override{return S_OK;}
     HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr *) override{return S_OK;}
     HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr *,ITfDocumentMgr *) override {try{cancelContext();return S_OK;}catch(...){return E_FAIL;}}
     HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext *) override {return S_OK;}
-    HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext *context) override {try{shiftContext.Reset();if(activeContext.Get()==context)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
+    HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext *context) override {try{shiftFocus=pendingFocus=nullptr;if(activeContext.Get()==context)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
     HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie,ITfComposition *) override {try{if(!ending){composition.Reset();reset();}return S_OK;}catch(...){return E_FAIL;}}
 
     HRESULT apply(TfEditCookie cookie,ITfContext *context,const Json &op) {
