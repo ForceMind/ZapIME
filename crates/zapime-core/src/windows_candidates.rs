@@ -11,6 +11,7 @@ const MAX_SUFFIX_KEYS: usize = 12;
 pub(super) struct WindowsCandidates {
     probe: Session,
     typed: String,
+    suggested_for: String,
     pub(super) suggestions: Vec<(String, usize)>,
 }
 
@@ -22,13 +23,27 @@ impl WindowsCandidates {
         Ok(Self {
             probe,
             typed: String::new(),
+            suggested_for: String::new(),
             suggestions: Vec::new(),
         })
     }
 
     pub(super) fn update(&mut self, view: &SessionSnapshot) {
+        // Moving the caret alone must not drop a whole-spelling correction.
+        // Never reuse a row across changed input or a partial conversion.
+        if !self.suggestions.is_empty()
+            && self.suggested_for == view.editing_text
+            && view.conversion.is_empty()
+            && view.scheme == SchemeType::Quanpin
+            && view.local_mode == LocalInputMode::None
+            && !view.dedicated_english
+        {
+            return;
+        }
+        self.suggested_for.clear();
         self.suggestions.clear();
         if let Some(item) = self.suggest(view) {
+            self.suggested_for.push_str(&view.editing_text);
             self.suggestions.push(item);
         }
         if view.editing_text.is_empty() && !self.typed.is_empty() {

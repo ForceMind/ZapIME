@@ -105,6 +105,9 @@ int main(){
             require(answer.at("commit")==test.second&&answer.at("preedit")=="","alternate consumes full spelling");
         }
         rank("nihso","你好");
+        auto moved=request(handle,{{"op","caret"},{"position",3}});
+        require(moved.at("caret")==3&&moved.at("code")=="nihso"&&moved.at("candidates").at(0)=="你好"&&
+                moved.at("generation")!=view.at("generation"),"caret retains correction with a fresh generation");
         require(request(handle,{{"op","command"},{"name","CommitRaw"}}).at("commit")=="nihso","raw spelling preserved");
         std::cout<<"PASS W3 private mixed pinyin, full phrase, prefix continuation and corrections\n";
         require(request(handle,{{"op","personal_export"}})["error"]=="private_session","private boundary");
