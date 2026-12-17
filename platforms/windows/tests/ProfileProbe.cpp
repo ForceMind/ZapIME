@@ -342,18 +342,22 @@ static int editorTest(){
         };
         verifyFocus();require(body().empty(),"editor_initially_empty");
         std::cout<<"profile_probe editor_active="<<guidText(ZapProfile)<<"\n";
+        auto probeStage=[](const wchar_t *keyName){
+            uintptr_t value=0;
+            for(HWND sink=nullptr;(sink=FindWindowExW(HWND_MESSAGE,sink,L"STATIC",nullptr))!=nullptr;){
+                DWORD pid=0;
+                if(GetWindowThreadProcessId(sink,&pid)==GetCurrentThreadId()&&pid==GetCurrentProcessId())
+                    value=std::max(value,reinterpret_cast<uintptr_t>(GetPropW(sink,keyName)));
+            }
+            return value;
+        };
         for(char k:std::string("NIHAO")){
             auto begin=GetTickCount64();
             key(static_cast<WORD>(k));
             DWORD worker=0;GetWindowThreadProcessId(popup(),&worker);
-            uintptr_t fault=0;
-            for(HWND sink=nullptr;(sink=FindWindowExW(HWND_MESSAGE,sink,L"STATIC",nullptr))!=nullptr;){
-                DWORD pid=0;
-                if(GetWindowThreadProcessId(sink,&pid)==GetCurrentThreadId()&&pid==GetCurrentProcessId())
-                    fault=std::max(fault,reinterpret_cast<uintptr_t>(GetPropW(sink,L"ZapIME.ServiceFailure")));
-            }
+            auto fault=probeStage(L"ZapIME.ServiceFailure");
             std::cout<<"profile_probe composition_step length="<<body().size()<<" visible="<<(popup()!=nullptr)
-                     <<" elapsed="<<(GetTickCount64()-begin)<<" worker="<<worker<<" fault="<<fault<<"\n";
+                     <<" elapsed="<<(GetTickCount64()-begin)<<" stage="<<probeStage(L"ZapIME.Stage")<<" worker="<<worker<<" fault="<<fault<<"\n";
         }
         pumpFor(250);
         std::cout<<"profile_probe editor_preedit_length="<<body().size()<<" candidate="<<candidateVisible()<<"\n";
@@ -483,7 +487,7 @@ static int editorTest(){
         SendMessageW(window.focusEdit,WM_LBUTTONUP,0,xy);
         pumpFor(100);verifyFocus();
         std::cout<<"profile_probe clicked_caret offset="<<cursor()<<" active="<<(popup()!=nullptr)
-                 <<" unchanged="<<(body()==L"UInihso")<<"\n";
+                 <<" stage="<<probeStage(L"ZapIME.Stage")<<" unchanged="<<(body()==L"UInihso")<<"\n";
         require(cursor()==5&&candidateVisible()&&body()==L"UInihso","click_preserves_preedit");
         key(VK_DELETE);key('A');key(VK_END);
         require(body()==L"UInihao"&&popup(),"clicked_caret_correction");

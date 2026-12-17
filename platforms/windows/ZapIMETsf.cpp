@@ -112,6 +112,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(sel.cpMin!=sel.cpMax||caret>code.size()||sel.cpMin<static_cast<LONG>(caret))return false;
         LONG start=sel.cpMin-static_cast<LONG>(caret);
         POINTL pt{static_cast<short>(LOWORD(location)),static_cast<short>(HIWORD(location))};
+        traceStage(8);
         if(pt.y<richBounds.top||pt.y>=richBounds.bottom)return false;
         auto at=SendMessageW(h,EM_CHARFROMPOS,0,reinterpret_cast<LPARAM>(&pt));
         if(at<start||at-start>static_cast<LRESULT>(code.size()))return false;
@@ -126,6 +127,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         }
         if(left.y!=right.y||pt.y<left.y||pt.x<left.x||pt.x>=right.x)return false;
         auto edge=at-start+(pt.x-left.x>=(right.x-left.x+1)/2?1:0);
+        traceStage(9);
         return h==richEdit&&PostMessageW(signalWindow,caretMessage,static_cast<WPARAM>(edge),static_cast<LPARAM>(epoch));
     }
     static LRESULT CALLBACK richProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
@@ -172,6 +174,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if((!mouseTracker&&!richEdit)||!composition||!mouseFocus||mouseFocus!=GetFocus()||
            static_cast<LPARAM>(epoch)!=stamp||!manager||manager->GetFocus(&doc)!=S_OK||!doc||
            doc->GetTop(&ctx)!=S_OK||ctx.Get()!=activeContext.Get()||!editable(ctx.Get()))return;
+        traceStage(10);
         editNow(ctx.Get(),{{"op","caret"},{"position",edge},{"epoch",epoch},
                            {"editor",reinterpret_cast<uintptr_t>(mouseFocus)}});
     }
@@ -379,8 +382,13 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     Json selection(size_t index) const {
         return {{"op","select"},{"index",index},{"generation",view.at("generation")}};
     }
+    void traceStage(uintptr_t stage){
+        if(signalWindow)SetPropW(signalWindow,L"ZapIME.Stage",reinterpret_cast<HANDLE>(stage));
+    }
     void showCandidates(TfEditCookie cookie,ITfContext *context,ITfRange *range,bool mode=false) {
+        traceStage(3);
         if(!mode&&(!composing()||view.at("candidates").empty())){hide();return;}
+        traceStage(4);
         ComPtr<ITfContextView> contextView;RECT rect{};BOOL clipped=FALSE;
         if(context->GetActiveView(&contextView)!=S_OK||!contextView||
            contextView->GetTextExt(cookie,range,&rect,&clipped)!=S_OK||clipped){hide();return;}
@@ -392,10 +400,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
             MapWindowPoints(HWND_DESKTOP,focus,reinterpret_cast<POINT*>(&richBounds),2);
         }
         LogicalToPhysicalPointForPerMonitorDPI(focus,&a);LogicalToPhysicalPointForPerMonitorDPI(focus,&b);
+        traceStage(5);
         hint=mode;
         call({{"action","show"},{"editor",reinterpret_cast<uintptr_t>(focus)},{"epoch",epoch},
               {"rect",{a.x,a.y,b.x,b.y}},{"generation",view.at("generation")},
               {"mode",mode?(english?"英":"中"):""}});
+        traceStage(richEdit?7:6);
     }
 public:
     Service(){++objects;}
@@ -450,7 +460,9 @@ public:
         try {
             if(!shiftKey(key)){shiftFocus=nullptr;dismissHint();}
             if(!allowed(context,key))return S_OK;
+            traceStage(1);
             if(!composition&&!composing()&&!ensureSession())return S_OK;
+            traceStage(2);
             if(composition&&(!session||!session->alive())){
                 editNow(context,{{"op","disconnect"}});return S_OK;
             }

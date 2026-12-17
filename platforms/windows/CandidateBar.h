@@ -362,10 +362,14 @@ public:
         if(!ready)return false;
         // Exercise font fallback, the layered bitmap and
         // the compositor before accepting keys. The popup stays hidden.
-        panel={0,0,s(92),s(46)};
-        hint=L"中";
+        // Warm both fonts and the full candidate path (numbers, rounded
+        // selection and controls), not only the small language badge.
+        words={L"中",L"文",L"拼",L"音",L"字"};
+        pages=paginate(std::vector<int>(words.size(),s(18)),s(640),dpi);
+        if(pages.empty())return false;
+        panel={0,0,pages.front().width,s(46)};
         ready=present();
-        hint.clear();
+        words.clear();pages.clear();
         return ready&&!IsWindowVisible(hwnd);
     }
     // Keep the last frame visible during a synchronous TSF edit, never clickable.
