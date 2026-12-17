@@ -47,13 +47,17 @@ public:
 };
 
 class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
-                      public ITfThreadMgrEventSink, public ITfCompositionSink {
+                      public ITfThreadMgrEventSink, public ITfCompositionSink, public ITfMouseSink {
     long refs=1;
     ComPtr<ITfThreadMgr> manager;
     ComPtr<ITfKeystrokeMgr> keys;
     ComPtr<ITfSource> source;
     ComPtr<ITfContext> activeContext;
     ComPtr<ITfComposition> composition;
+    ComPtr<ITfMouseTracker> mouseTracker;
+    DWORD mouseCookie=TF_INVALID_COOKIE;
+    HWND mouseFocus=nullptr;
+    static constexpr UINT caretMessage=WM_APP+89;
     TfClientId client=TF_CLIENTID_NULL;
     DWORD sourceCookie=TF_INVALID_COOKIE;
     bool english=false, ending=false,chineseMarks=true;
@@ -91,13 +95,38 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(manager->GetFocus(&doc)==S_OK&&doc&&doc->GetTop(&context)==S_OK&&editable(context.Get()))
             toggle(context.Get());
     }
+    void stopMouse(){
+        mouseFocus=nullptr;
+        auto tracker=std::move(mouseTracker);
+        auto cookie=mouseCookie;mouseCookie=TF_INVALID_COOKIE;
+        if(tracker)tracker->UnadviseMouseSink(cookie);
+    }
+    void trackMouse(ITfContext *context,ITfRange *range){
+        ComPtr<ITfMouseTracker> tracker;
+        DWORD token=TF_INVALID_COOKIE;
+        if(context->QueryInterface(IID_PPV_ARGS(&tracker))==S_OK&&
+           tracker->AdviseMouseSink(range,this,&token)==S_OK){
+            mouseCookie=token;mouseTracker=std::move(tracker);mouseFocus=GetFocus();
+        }
+    }
+    // RichEdit normally ends the composition on a click. Handle only a
+    // left click on this exact range, after the host releases its TSF lock.
+    void moveMouseCaret(WPARAM edge,LPARAM stamp){
+        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
+        if(!mouseTracker||!composition||!mouseFocus||mouseFocus!=GetFocus()||
+           static_cast<LPARAM>(epoch)!=stamp||!manager||manager->GetFocus(&doc)!=S_OK||!doc||
+           doc->GetTop(&ctx)!=S_OK||ctx.Get()!=activeContext.Get()||!editable(ctx.Get()))return;
+        editNow(ctx.Get(),{{"op","caret"},{"position",edge},{"epoch",epoch},
+                           {"editor",reinterpret_cast<uintptr_t>(mouseFocus)}});
+    }
     static LRESULT CALLBACK signalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         auto s=shiftOwner;
-        if(s&&s->signalWindow==hwnd&&(message==tapMessage||message==zapipc::picked||message==WM_APP+88)){
+        if(s&&s->signalWindow==hwnd&&(message==tapMessage||message==caretMessage||message==zapipc::picked||message==WM_APP+88)){
             s->AddRef();
             try{
                 if(message==tapMessage)s->finishTap();
                 else if(message==zapipc::picked)s->takePick();
+                else if(message==caretMessage)s->moveMouseCaret(w,l);
                 else s->dismissHint();
             }catch(...){s->hide();}
             s->Release();return 0;
@@ -180,7 +209,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         return n==1&&chars[0]>=32&&chars[0]<127?std::string(1,static_cast<char>(chars[0])):std::string();
     }
     void reset() {
-        ++epoch;view.clear();
+        stopMouse();++epoch;view.clear();
         try{if(session)view=engine({{"op","reset"}});}catch(...){}
         hide();
     }
@@ -316,6 +345,7 @@ public:
         if(iid==IID_IUnknown || iid==IID_ITfTextInputProcessor || iid==IID_ITfTextInputProcessorEx)*out=static_cast<ITfTextInputProcessorEx *>(this);
         else if(iid==IID_ITfKeyEventSink)*out=static_cast<ITfKeyEventSink *>(this);
         else if(iid==IID_ITfThreadMgrEventSink)*out=static_cast<ITfThreadMgrEventSink *>(this);
+        else if(iid==IID_ITfMouseSink)*out=static_cast<ITfMouseSink *>(this);
         else if(iid==IID_ITfCompositionSink)*out=static_cast<ITfCompositionSink *>(this);
         else return E_NOINTERFACE;
         AddRef();return S_OK;
@@ -338,7 +368,7 @@ public:
         }catch(...){Deactivate();return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
-        stopShiftObserver();english=false;
+        stopMouse();stopShiftObserver();english=false;
         if(source && sourceCookie!=TF_INVALID_COOKIE)source->UnadviseSink(sourceCookie);
         sourceCookie=TF_INVALID_COOKIE;source.Reset();
         if(keys && client!=TF_CLIENTID_NULL)keys->UnadviseKeyEventSink(client);
@@ -425,6 +455,18 @@ public:
     HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr *,ITfDocumentMgr *) override {try{cancelContext();return S_OK;}catch(...){return E_FAIL;}}
     HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext *) override {return S_OK;}
     HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext *context) override {try{shiftFocus=pendingFocus=nullptr;if(activeContext.Get()==context)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
+    HRESULT STDMETHODCALLTYPE OnMouseEvent(ULONG edge,ULONG,DWORD buttons,BOOL *eaten) override {
+        if(!eaten)return E_POINTER;
+        *eaten=FALSE;
+        try{
+            if(buttons!=MK_LBUTTON||!mouseTracker||!composition||!mouseFocus||mouseFocus!=GetFocus()||
+               !signalWindow||shortcut()||!composing())return S_OK;
+            const auto code=view.at("code").get<std::string>();
+            if(edge<=code.size()&&code==view.at("preedit"))
+                *eaten=PostMessageW(signalWindow,caretMessage,edge,static_cast<LPARAM>(epoch));
+            return S_OK;
+        }catch(...){return E_FAIL;}
+    }
     HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie,ITfComposition *) override {try{if(!ending){composition.Reset();reset();}return S_OK;}catch(...){return E_FAIL;}}
 
     HRESULT apply(TfEditCookie cookie,ITfContext *context,const Json &op) {
@@ -441,7 +483,7 @@ public:
         if(op.contains("epoch")&&(op.at("epoch")!=epoch||op.at("editor")!=reinterpret_cast<uintptr_t>(GetFocus())||
            GetAncestor(GetFocus(),GA_ROOT)!=GetForegroundWindow()))return E_ABORT;
         struct Update{Service *s;bool finished=false;~Update(){if(!finished)s->hide();}} update{this};
-        ++epoch;
+        stopMouse();++epoch;
         ComPtr<ITfRange> range;
         if(composition){
             if(FAILED(composition->GetRange(&range)))return E_FAIL;
@@ -550,6 +592,7 @@ public:
         TF_SELECTION selection{caret.Get(),{TF_AE_NONE,FALSE}};
         if(FAILED(context->SetSelection(cookie,1,&selection)))return failAfterWrite();
         view=std::move(next);
+        if(composition&&!preedit.empty())trackMouse(context,range.Get());
         try{showCandidates(cookie,context,range.Get());}catch(...){hide();}
         update.finished=true;
         return S_OK;

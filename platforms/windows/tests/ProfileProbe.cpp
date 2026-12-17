@@ -473,6 +473,23 @@ static int editorTest(){
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
         require(body()==L"UI","restore_fixture_after_edit");
         std::cout<<"PASS W2 move, delete, edit and preserve the trailing syllable\n";
+        typeCode("NIHSO");
+        POINTL pos{};
+        SendMessageW(window.focusEdit,EM_POSFROMCHAR,reinterpret_cast<WPARAM>(&pos),5);
+        RECT area{};GetClientRect(window.focusEdit,&area);
+        require(PtInRect(&area,{pos.x+1,pos.y+3}),"click_in_own_edit");
+        auto xy=MAKELPARAM(pos.x+1,pos.y+3);
+        SendMessageW(window.focusEdit,WM_LBUTTONDOWN,MK_LBUTTON,xy);
+        SendMessageW(window.focusEdit,WM_LBUTTONUP,0,xy);
+        pumpFor(100);verifyFocus();
+        std::cout<<"profile_probe clicked_caret offset="<<cursor()<<" active="<<(popup()!=nullptr)
+                 <<" unchanged="<<(body()==L"UInihso")<<"\n";
+        require(cursor()==5&&candidateVisible()&&body()==L"UInihso","click_preserves_preedit");
+        key(VK_DELETE);key('A');key(VK_END);
+        require(body()==L"UInihao"&&popup(),"clicked_caret_correction");
+        key(VK_SPACE);require(body()==L"UI你好"&&!popup(),"clicked_caret_commit");
+        std::cout<<"PASS W2 RichEdit click inside preedit and correct middle syllable\n";
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
         key('N');key('I');
         {
             VisibilityTrace trace;
