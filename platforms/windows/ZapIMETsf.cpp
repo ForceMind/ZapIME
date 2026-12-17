@@ -397,7 +397,10 @@ public:
         ComPtr<ITfRange> caret;hr=range->Clone(&caret);if(FAILED(hr))return hr;
         hr=caret->Collapse(cookie,TF_ANCHOR_END);if(FAILED(hr))return hr;
         TF_SELECTION selection{caret.Get(),{TF_AE_NONE,FALSE}};hr=context->SetSelection(cookie,1,&selection);if(FAILED(hr))return hr;
-        view=std::move(next);showCandidates(cookie,context,range.Get());
+        view=std::move(next);
+        // The edit already succeeded. A presentation failure must never cause
+        // the host to insert the same physical key a second time.
+        try{showCandidates(cookie,context,range.Get());}catch(...){hide();}
         update.finished=true;
         return S_OK;
     }

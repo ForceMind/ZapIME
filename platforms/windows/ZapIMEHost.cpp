@@ -133,9 +133,18 @@ int wmain(int argc,wchar_t **argv){
             if(state==WAIT_OBJECT_0)return 0;
             if(state==WAIT_OBJECT_0+1){
                 if(frame.sequence!=++serial)return 4;
-                auto result=host.dispatch(frame.read());
-                frame.write(result);frame.sequence=serial;
-                if(!SetEvent(reply.h))return 4;
+                auto input=frame.read();
+                // Never wait in the editor for a popup to paint. Its first
+                // CreateWindow can itself require the editor to pump messages.
+                // Take a private copy before releasing the single request slot.
+                if(input.at("action")=="show"){
+                    frame.write(true);
+                    if(!SetEvent(reply.h))return 4;
+                    host.dispatch(input);
+                }else{
+                    frame.write(host.dispatch(input));
+                    if(!SetEvent(reply.h))return 4;
+                }
             }else if(state!=WAIT_OBJECT_0+2)return 4;
             MSG msg;
             for(unsigned i=0;i<32&&PeekMessageW(&msg,nullptr,0,0,PM_REMOVE);++i){

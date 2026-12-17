@@ -342,7 +342,12 @@ static int editorTest(){
         };
         verifyFocus();require(body().empty(),"editor_initially_empty");
         std::cout<<"profile_probe editor_active="<<guidText(ZapProfile)<<"\n";
-        for(char k:std::string("NIHAO"))key(static_cast<WORD>(k));
+        for(char k:std::string("NIHAO")){
+            auto begin=GetTickCount64();
+            key(static_cast<WORD>(k));
+            std::cout<<"profile_probe composition_step length="<<body().size()<<" visible="<<(popup()!=nullptr)
+                     <<" elapsed="<<(GetTickCount64()-begin)<<"\n";
+        }
         pumpFor(250);
         std::cout<<"profile_probe editor_preedit_length="<<body().size()<<" candidate="<<candidateVisible()<<"\n";
         require(!body().empty()&&body()!=L"你好"&&candidateVisible(),"editor_composition_and_candidate");
