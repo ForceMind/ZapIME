@@ -62,6 +62,14 @@ final class AccountDeviceController {
     }
     static List<Device> revoke(Context context,AccountLoginProtocol.Config config,SyncConsentStore.State state,
             AccountLoginProtocol.Exchange exchange,UUID target,SyncHttp.Cancellation cancel)throws IOException {
+        byte[] reply=SyncHttp.exchangeLogin(exchange,cancel);
+        try{
+            return revokeWithProof(context,config,state,AccountLoginExchange.accessToken(reply),target,cancel);
+        }finally{Arrays.fill(reply,(byte)0);}
+    }
+
+    static List<Device> revokeWithProof(Context context,AccountLoginProtocol.Config config,SyncConsentStore.State state,
+            String proof,UUID target,SyncHttp.Cancellation cancel)throws IOException {
         try(SyncConnection connection=SyncConnectionStore.load(context)){
             check(context,config,state,connection,cancel);
             if(state.device.equals(target))throw new IOException("device_identity");
@@ -69,18 +77,14 @@ final class AccountDeviceController {
             for(Device device:list(context,config,state,cancel))
                 if(device.id.equals(target)&&device.removable())allowed=true;
             if(!allowed)throw new IOException("device_identity");
-            byte[] result=SyncHttp.exchangeLogin(exchange,cancel);
+            check(context,config,state,connection,cancel);
+            byte[] response=connection.revoke(proof,target,cancel);
             try{
-                String proof=AccountLoginExchange.accessToken(result);
-                check(context,config,state,connection,cancel);
-                byte[] response=connection.revoke(proof,target,cancel);
-                try{
-                    if(!new JSONObject(new String(response,StandardCharsets.UTF_8)).optBoolean("revoked"))
-                        throw new IOException("device_response");
-                }catch(org.json.JSONException invalid){throw new IOException("device_response");}
-                finally{Arrays.fill(response,(byte)0);}
-                check(context,config,state,connection,cancel);
-            }finally{Arrays.fill(result,(byte)0);}
+                if(!new JSONObject(new String(response,StandardCharsets.UTF_8)).optBoolean("revoked"))
+                    throw new IOException("device_response");
+            }catch(org.json.JSONException invalid){throw new IOException("device_response");}
+            finally{Arrays.fill(response,(byte)0);}
+            check(context,config,state,connection,cancel);
         }
         return list(context,config,state,cancel);
     }

@@ -15,6 +15,7 @@ public final class PersonalDataActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
     private long handle;
+    private File workspace;
     private boolean closed;
     private Spinner type;
     private EditText code,text,position;
@@ -22,7 +23,7 @@ public final class PersonalDataActivity extends Activity {
     private LinearLayout rows;
     private JSONObject selected;
     @Override public void onCreate(Bundle state) {
-        super.onCreate(state);
+        super.onCreate(state);workspace=AccountWorkspace.activeRoot(this);
         LinearLayout page=Ui.page(this);
         TextView eyebrow=Ui.text(this,"ZAPIME  /  本机资料",12,Ui.BLUE);page.addView(eyebrow);TextView title=Ui.text(this,"你的常用，随手可用。",26,Ui.INK);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setPadding(0,Ui.dp(this,14),0,Ui.dp(this,12));page.addView(title);
         TextView note=Ui.text(this,"",13,Ui.MUTED);note.setText("保存在本机，离线可用。启用账户同步后按已选范围同步；收藏不受临时剪贴板过期影响。长按键盘候选可置顶。");page.addView(note);
@@ -37,10 +38,10 @@ public final class PersonalDataActivity extends Activity {
         Button restore=Ui.button(this,"",Ui.BG,false);restore.setText("从备份恢复（仅空资料库）");restore.setOnClickListener(v->{Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(intent,11);});Ui.addButton(backup,restore);
         rows=new LinearLayout(this);rows.setOrientation(1);page.addView(rows);
         Ui.showPage(this,page);
-        worker.execute(()->{try {ResourceInstaller.prepare(this);handle=NativeCore.open(new File(getFilesDir(),"zapime").getAbsolutePath(),false);if(handle==0)throw new IOException("open_failed");refresh();}catch(Exception|LinkageError error){message("资料打开失败，请重新进入。");}});
+        worker.execute(()->{try {ResourceInstaller.prepare(this,workspace);handle=NativeCore.open(workspace.getAbsolutePath(),false);if(handle==0)throw new IOException("open_failed");refresh();}catch(Exception|LinkageError error){message("资料打开失败，请重新进入。");}});
     }
     private void message(String value){main.post(()->{if(!closed)status.setText(value);});}
-    private JSONObject request(JSONObject input)throws Exception {if(handle==0)throw new IOException("not_ready");JSONObject result=new JSONObject(NativeCore.request(handle,input.toString()));if(result.has("error"))throw new IOException(result.optString("error"));if("personal_edit".equals(input.optString("op")))ForegroundSync.dataChanged();return result;}
+    private JSONObject request(JSONObject input)throws Exception {if(handle==0)throw new IOException("not_ready");if(!workspace.equals(AccountWorkspace.activeRoot(this)))throw new IOException("workspace_changed");JSONObject result=new JSONObject(NativeCore.request(handle,input.toString()));if(result.has("error"))throw new IOException(result.optString("error"));if("personal_edit".equals(input.optString("op")))ForegroundSync.dataChanged();return result;}
     private void refresh()throws Exception {
         JSONArray records=request(new JSONObject().put("op","personal_reload")).getJSONArray("records");
         main.post(()->{if(closed)return;rows.removeAllViews();status.setText("已保存 "+records.length()+" 条 · 本机数据");
@@ -71,6 +72,6 @@ public final class PersonalDataActivity extends Activity {
             if(operation==11){ByteArrayOutputStream bytes=new ByteArrayOutputStream();try(InputStream input=getContentResolver().openInputStream(uri)){if(input==null)throw new IOException("document_unavailable");byte[] buffer=new byte[8192];int count;while((count=input.read(buffer))!=-1){if(bytes.size()+count>32*1024*1024)throw new IOException("file_too_large");bytes.write(buffer,0,count);}}request(new JSONObject().put("op","personal_import").put("archive",new String(bytes.toByteArray(),StandardCharsets.UTF_8)));refresh();message("恢复完成，已验证归档内容。");}
         }catch(Exception error){message("文件操作未完成："+error.getMessage());}});
     }
-    @Override public void onResume(){super.onResume();worker.execute(()->{if(handle!=0&&!closed)try{refresh();}catch(Exception error){message("资料刷新未完成，请重新进入。");}});}
+    @Override public void onResume(){super.onResume();if(!workspace.equals(AccountWorkspace.activeRoot(this))){finish();return;}worker.execute(()->{if(handle!=0&&!closed)try{refresh();}catch(Exception error){message("资料刷新未完成，请重新进入。");}});}
     @Override public void onDestroy(){closed=true;worker.execute(()->{if(handle!=0)NativeCore.close(handle);});worker.shutdown();super.onDestroy();}
 }

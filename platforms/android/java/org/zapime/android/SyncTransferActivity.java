@@ -14,6 +14,7 @@ import java.io.IOException;
 
 /** Manual transfer with explicit consent for the displayed server and root. */
 public final class SyncTransferActivity extends Activity {
+    private android.content.Context workspace;
     private final Handler main=new Handler(Looper.getMainLooper());
     private TextView localStatus,result;
     private Button synchronize,cancel,inventory;
@@ -29,7 +30,7 @@ public final class SyncTransferActivity extends Activity {
         Outcome(SyncKeyRegistration.Selection selection,SyncRound.Result result){this.selection=selection;this.result=result;}
     }
     @Override public void onCreate(Bundle saved){
-        super.onCreate(saved);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        super.onCreate(saved);workspace=AccountWorkspace.scoped(this);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout page=Ui.page(this);page.addView(Ui.text(this,"手动同步个人资料",28,Ui.INK));
         page.addView(Ui.text(this,"默认只在本机保存。打开此页不会联网；每次明确确认后，才执行一次有上限的加密同步。",14,Ui.MUTED));
         LinearLayout local=Ui.card(page);local.addView(Ui.text(this,"本次连接与密钥",20,Ui.INK));localStatus=Ui.text(this,"正在读取本机状态…",14,Ui.INK);localStatus.setSaveEnabled(false);local.addView(localStatus);
@@ -41,8 +42,8 @@ public final class SyncTransferActivity extends Activity {
         page.addView(Ui.text(this,"同步范围：词库、候选规则、快捷短语、永久收藏和你保存的剪贴板，包括待同步的修改及删除。正文在本机加密；服务器仍可见类型、修订与设备等元数据。语音模型、录音、恢复码和根密钥不上传。\n\n本轮最多先读取2页、上传16个已冻结操作，再读取2页（每页最多100条）。没有后台轮询；达到上限可稍后再次手动继续。网络取消是协作式，阻塞IO可能稍后返回。\n\n发现不同密钥、资料冲突、无法解密或不一致确认时立即停止，保留未同步资料与冻结请求。冲突解决、旧历史迁移和完整新设备配对仍在开发。试用前请分别保留个人资料备份、密钥恢复文件与独立恢复码。",12,Ui.MUTED));
         Ui.showPage(this,page);availability();
     }
-    @Override public void onStart(){super.onStart();active=true;refreshOnResume=false;load();}
-    @Override public void onResume(){super.onResume();if(refreshOnResume){active=true;refreshOnResume=false;load();}}
+    @Override public void onStart(){super.onStart();if(!AccountWorkspace.current(workspace)){finish();return;}active=true;refreshOnResume=false;load();}
+    @Override public void onResume(){super.onResume();if(!AccountWorkspace.current(workspace)){finish();return;}if(refreshOnResume){active=true;refreshOnResume=false;load();}}
     @Override public void onPause(){invalidate();refreshOnResume=true;super.onPause();}
     @Override public void onStop(){invalidate();super.onStop();}
     private void invalidate(){active=false;++generation;if(cancellation!=null)cancellation.cancel();cancellation=null;if(confirmation!=null){confirmation.dismiss();confirmation=null;}selection=null;busy=false;availability();}
@@ -50,9 +51,9 @@ public final class SyncTransferActivity extends Activity {
     private void load(){
         selection=null;busy=false;availability();localStatus.setText("正在读取本机状态…");
         run("只读取本机状态；此次不联网…",request->{
-            try(SyncConnection connection=SyncConnectionStore.load(getApplicationContext())){
+            try(SyncConnection connection=SyncConnectionStore.load(workspace)){
                 if(connection==null)throw new IOException("sync_connection_missing");
-                SyncKeyRegistration.Descriptor local=SyncKeyRegistration.preparedLocal(getApplicationContext(),connection,request);
+                SyncKeyRegistration.Descriptor local=SyncKeyRegistration.preparedLocal(workspace,connection,request);
                 return new Outcome(new SyncKeyRegistration.Selection(connection.account,connection.device,connection.server,local),null);
             }
         });
@@ -61,7 +62,7 @@ public final class SyncTransferActivity extends Activity {
         if(!active||busy)return;final SyncHttp.Cancellation request=new SyncHttp.Cancellation();cancellation=request;final int ticket=++generation;busy=true;availability();result.setText(message);
         try{SyncWorker.EXECUTOR.execute(()->{
             Outcome outcome=null;Exception failure=null;
-            try{request.check();outcome=work.run(request);request.check();}catch(Exception error){failure=error;}catch(LinkageError unavailable){failure=new IOException("sync_transfer_unavailable");}
+            try{AccountWorkspace.requireCurrent(workspace);request.check();outcome=work.run(request);request.check();}catch(Exception error){failure=error;}catch(LinkageError unavailable){failure=new IOException("sync_transfer_unavailable");}
             final Outcome done=outcome;final Exception error=failure;
             main.post(()->{
                 if(!active||ticket!=generation)return;cancellation=null;busy=false;
@@ -80,7 +81,7 @@ public final class SyncTransferActivity extends Activity {
         if(!active||busy||selection==null)return;final SyncKeyRegistration.Selection selected=selection;final int ticket=generation;
         confirmation=new AlertDialog.Builder(this).setTitle("向这台服务器同步资料？")
                 .setMessage("服务器："+selected.server+"\n账号："+selected.account+"\n密钥编号："+selected.local.keyId+"\n设备："+selected.device+"\n材料摘要（SHA256）：\n"+selected.local.materialSha256+"\n\n将核对服务器密钥身份，下载并认证远端资料，并上传本机待同步的词库、候选规则、短语、收藏和已保存剪贴板的密文，包括删除记录。只执行本轮，不开启后台同步。\n\n如果连接或本机密钥发生变化，本轮会停止；冲突不自动覆盖。")
-                .setNegativeButton("取消",null).setPositiveButton("同步本轮",(dialog,which)->{confirmation=null;if(!active||busy||ticket!=generation||selected!=selection)return;run("正在核对密钥并执行本轮加密同步…",request->new Outcome(null,SyncTransfer.run(getApplicationContext(),selected,request)));}).create();
+                .setNegativeButton("取消",null).setPositiveButton("同步本轮",(dialog,which)->{confirmation=null;if(!active||busy||ticket!=generation||selected!=selection)return;run("正在核对密钥并执行本轮加密同步…",request->new Outcome(null,SyncTransfer.run(workspace,selected,request)));}).create();
         confirmation.setOnDismissListener(dialog->confirmation=null);confirmation.show();confirmation.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
     private static String describe(SyncRound.Result done){

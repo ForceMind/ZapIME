@@ -1,5 +1,28 @@
 # ZapIME（闪电输入法）产品目标与持续交付计划
 
+## S7 · 自定义服务器
+
+[Windows 效果图](design/s7-windows.png) · [Android 效果图](design/s7-android.png)
+
+在「账号与同步」填写 HTTPS 地址、检测连接、核对域名登录、查看同步范围或切换服务器。蓝色表示主要操作，绿色表示成功，橙色提示切换影响。图中账号和域名为示例，开关展示用户已选择的同步范围。切换服务器须重新登录，原资料留在本机，不自动上传至新服务器。
+
+视觉已确认。[双端交互线稿 PDF](design/s7-server-flow.pdf) 已确认，每页左侧 Windows、中间 Android、右侧操作与反馈。通用客户端接入 S7 内置账号，外部 OIDC 仍使用固定配置。
+
+| 流程 | 线稿与处理分支 |
+| --- | --- |
+| 配置 | [01 检测连接](design/s7-flow-01.png) · [02 证书、网络与兼容问题](design/s7-flow-02.png) |
+| 登录 | [03 账号登录](design/s7-flow-03.png) · [04 注册](design/s7-flow-04.png) · [13 找回密码](design/s7-flow-13.png) |
+| 同步 | [05 首次选择](design/s7-flow-05.png) · [06 同步状态](design/s7-flow-06.png) · [07 中断与重试](design/s7-flow-07.png) · [08 冲突](design/s7-flow-08.png) · [09 恢复密钥](design/s7-flow-09.png) · [14 撤销设备](design/s7-flow-14.png) |
+| 切换 | [10 检测新站](design/s7-flow-10.png) · [11 处理原站待发资料](design/s7-flow-11.png) · [12 成功、取消与失败](design/s7-flow-12.png) |
+
+首次登录仅在用户选择并确认后开启同步。切换前可先同步至原站，或把待发操作留在原账号下。新站登录及配置保存均成功才切换，按服务器和账号隔离资料。S7 由 `s7-native-accounts` 和 `windows-s7-native` 分别接续。上海实例由用户部署。
+
+| 步骤 | 状态和验收 |
+| --- | --- |
+| 服务协议 | 本地 PostgreSQL 专项和双架构服务 CI 通过。无凭据检测、内置注册登录、短时身份、限速与重置失效。 |
+| 双端接入 | 已接入，Windows 双站本机及系统 CI、Android API 28/35/36 原生输入通过。通用包可配置地址、选择同步、处理恢复与冲突。分站分账号隔离，切换前处理待发资料。 |
+| 联验与交付 | 双架构向导通过，固定入口及两个开发包已回读。Windows 工作线程双站通过，Android API 28/35/36 [双站、报告和清理](https://github.com/ForceMind/ZapIME/actions/runs/50378135601) 通过。API 35/36 真实临时 HTTPS 验证同名账号错误密码回退、短语同步、切回及浏览器登录和系统文件选择器。见[首装向导](SERVER_DEPLOY.md)。未部署上海服务器。 |
+
 ## 内置账号 S1–S6
 
 已确认[登录与注册](design/builtin-login-preview.png)和[后台与首次安装](design/builtin-admin-preview.png)两张效果图。[八页交互线稿 PDF](design/builtin-accounts-S1-S6.pdf) 已确认。S1–S6 已完成隔离联验，见[验收记录](STATUS.md)及[安装入口](SERVER_DEPLOY.md#内置账号首装)，服务以内置账号为默认入口，保留旧身份提供方。紫色标记主要操作，绿色表示正常，红色突出敏感操作。示例均为合成数据，验收页仅说明要检查的内容。

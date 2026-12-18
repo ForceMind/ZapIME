@@ -71,6 +71,75 @@ fn pull(
     apply_scoped_workspace_page(s, key, kind, after, &body).map(|(report, _)| report.cursor)
 }
 #[test]
+fn legacy_scoped_tables_upgrade_with_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = Material::generate(Uuid::new_v4()).unwrap();
+    let mut a = store(&dir, "a.sqlite3", &key);
+    let mut b = store(&dir, "b.sqlite3", &key);
+    add(&mut a, Uuid::new_v4(), 0, snippet("synthetic"));
+    let c = upload(&mut a, &key, 3, 1);
+    pull(&mut b, &key, 3, 0, &[c]).unwrap();
+    drop(b);
+    let path = dir.path().join("b.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    for name in ["sync_scoped_receipts", "sync_scoped_progress"] {
+        let ddl: String = db
+            .query_row("SELECT sql FROM sqlite_schema WHERE name=?1", [name], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        db.execute_batch(&format!("ALTER TABLE {name} RENAME TO tmp_old; {}; INSERT INTO {name} SELECT * FROM tmp_old; DROP TABLE tmp_old;",ddl.replace("1,3,4,5","1,3,4"))).unwrap();
+    }
+    drop(db);
+    let mut b = Store::open(&path).unwrap();
+    add(
+        &mut a,
+        Uuid::new_v4(),
+        0,
+        Content::Clipboard {
+            text: "test".into(),
+            expires_at_ms: 4_102_444_800_000,
+            pinned: false,
+        },
+    );
+    let c = upload(&mut a, &key, 5, 2);
+    assert_eq!(pull(&mut b, &key, 5, 0, &[c]).unwrap(), 1);
+    assert_eq!(
+        client::scoped_cursor(&mut b, key.profile, &key, 3).unwrap(),
+        1
+    );
+    assert_eq!(b.records(false).unwrap().len(), 2);
+}
+#[test]
+fn explicit_clipboard_roundtrip_is_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = Material::generate(Uuid::new_v4()).unwrap();
+    let mut a = store(&dir, "a.sqlite3", &key);
+    let mut b = store(&dir, "b.sqlite3", &key);
+    let id = Uuid::new_v4();
+    add(
+        &mut a,
+        id,
+        0,
+        Content::Clipboard {
+            text: "synthetic".into(),
+            expires_at_ms: 4_102_444_800_000,
+            pinned: true,
+        },
+    );
+    assert!(client::stage_next_scoped(&mut a, key.profile, &key, 4)
+        .unwrap()
+        .is_none());
+    let c = upload(&mut a, &key, 5, 1);
+    assert!(pull(&mut b, &key, 4, 0, std::slice::from_ref(&c)).is_err());
+    assert_eq!(pull(&mut b, &key, 5, 0, &[c]).unwrap(), 1);
+    assert_eq!(b.records(false).unwrap()[0].id, id);
+    assert_eq!(
+        client::scoped_cursor(&mut b, key.profile, &key, 4).unwrap(),
+        0
+    );
+}
+#[test]
 fn selected_categories_have_independent_authoritative_cursors_and_frozen_requests() {
     let dir = tempfile::tempdir().unwrap();
     let key = Material::generate(Uuid::new_v4()).unwrap();
@@ -91,13 +160,18 @@ fn selected_categories_have_independent_authoritative_cursors_and_frozen_request
         },
     );
     add(&mut a, short, 0, snippet("合成短语"));
+    assert_eq!(a.workspace_pending_count(0).unwrap(), 0);
+    assert_eq!(a.workspace_pending_count(1).unwrap(), 3);
+    assert_eq!(a.workspace_pending_count(2 | 8).unwrap(), 2);
+    assert_eq!(a.workspace_pending_count(32).unwrap(), 1);
+    assert!(a.workspace_pending_count(4).is_err());
     let w = upload(&mut a, &key, 1, 1);
     let s = upload(&mut a, &key, 3, 2);
     assert_eq!(a.pending_count().unwrap(), 1);
     assert!(client::stage_next_scoped(&mut a, key.profile, &key, 3)
         .unwrap()
         .is_none());
-    assert!(client::stage_next_scoped(&mut a, key.profile, &key, 5).is_err());
+    assert!(client::stage_next_scoped(&mut a, key.profile, &key, 2).is_err());
     assert!(pull(&mut b, &key, 3, 0, std::slice::from_ref(&w)).is_err());
     assert!(b.records(false).unwrap().is_empty());
     assert_eq!(

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Fresh CI emulator, disposable database and stock browser. No credential logging."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ from android_a3_modern_oidc import (
 from android_a3_oidc import open_sync_account
 
 
-def exercise(report, adb, api, folder):
+def exercise(report, adb, api, folder, pair=None):
     identity = guard(adb, api)
     require(not adb.shell("pm", "path", MAIN_PACKAGE, check=False), "existing_installation")
     marker = "/data/local/tmp/builtin-" + identity + ".xml"
@@ -27,7 +28,9 @@ def exercise(report, adb, api, folder):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     report["stage"] = "isolated_https"
-    with tunnel(folder, port, "builtin", report) as origin:
+    if pair:
+        port, assigned = pair[0]
+    with (nullcontext(assigned) if pair else tunnel(folder, port, "builtin", report)) as origin:
         apks, fingerprint = build_apks(folder, origin, origin, "zapime-native", builtin=True)
         master = folder / "master"
         master.write_bytes(secrets.token_bytes(32))
@@ -216,14 +219,14 @@ def exercise(report, adb, api, folder):
             report["cleanup"]["server"] = child.poll() is not None
 
 
-def main():
+def main(pair=None):
     api = int(sys.argv[1])
     report = {"status": "FAIL", "api": api, "cleanup": {}}
     try:
         require(api in (35, 36), "unsupported_emulator")
         with tempfile.TemporaryDirectory(prefix="builtin-private-") as tmp:
-            exercise(report, Adb([str(shutil.which("adb")), "-s", "emulator-5554"]), api, Path(tmp))
-        require(len(report["cleanup"]) == 4 and all(report["cleanup"].values()), "cleanup_incomplete")
+            exercise(report, Adb([str(shutil.which("adb")), "-s", "emulator-5554"]), api, Path(tmp), pair)
+        require(len(report["cleanup"]) == (2 if pair else 4) and all(report["cleanup"].values()), "cleanup_incomplete")
         report["status"] = "PASS"
     except Rejected as error:
         report["failure"] = str(error)

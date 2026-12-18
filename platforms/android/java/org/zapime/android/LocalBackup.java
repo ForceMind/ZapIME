@@ -8,7 +8,7 @@ import org.json.JSONObject;
 /** All KDF, snapshot and restore work stays off input/sync/UI workers. */
 final class LocalBackup {
     private static void worker()throws IOException{if(Looper.myLooper()==Looper.getMainLooper())throw new IOException("backup_requires_worker");}
-    private static String root(Context context){return new File(context.getFilesDir(),"zapime").getAbsolutePath();}
+    private static String root(Context context){return AccountWorkspace.activeRoot(context).getAbsolutePath();}
     static byte[] create(Context context,byte[] code)throws IOException {
         worker();if(code==null||code.length!=43)throw new IOException("backup_failed");
         byte[] encrypted=NativeCore.createLocalBackup(root(context),code);

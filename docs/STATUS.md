@@ -1,5 +1,23 @@
 # ZapIME 项目执行状态
 
+**2026-12-18 · S7** 视觉稿 `5dca528` 已确认。[14 页双端交互线稿](design/s7-server-flow.pdf) 已导出并回读渲染，见[流程索引](DEVELOPMENT_PLAN.md#s7--自定义服务器)。交互稿 `e97bdac` 已确认。内置原生登录、匿名能力检测、改密后身份失效、仅登录零登记与剪贴板分类隔离已通过本地 PostgreSQL 17.12 专项。服务端以 `c144779` 为产品基线，Windows 从 `1e19926` 接续。双端设置、原生登录、按站点和账号分区及切换已接入，Android 共享层 4 项测试和 Windows 8 项资料测试通过，含升级后回执及冻结请求。Windows 真实客户端工作线程与两套 Go HTTPS 服务在临时证书隔离测试中通过登录、三类资料、切换无串传及切回。Android `385eac6` x86_64 产品与签名测试包已编译，首次普通和异步重启测试提取的 Java 片段缺少资料区条件。已同步夹具并增加不同资料区不保留组字的断言，`b125e58` 两项重启检查通过。桌面 JVM 的回环登录测试在原生 POST 失败，单独允许该测试进程发送 Origin，仍严格断言值。Windows `f321d2a` 已更新本地候选归属测试，待系统验收。
+
+**S7 交付 · f3e44c5** [首装入口 d1cb0d2](SERVER_DEPLOY.md) 已从公开地址回读并比对，确认向导参数和摘要不符拒绝执行。 [API 28/35/36 账号](https://github.com/ForceMind/ZapIME/actions/runs/50378135601)、[amd64/arm64 向导](https://github.com/ForceMind/ZapIME/actions/runs/50378155123)及[重复安装和恢复](https://github.com/ForceMind/ZapIME/actions/runs/50378135221) 在网络故障后同提交重跑通过。API 35/36 公网使用原 Cloudflare Quick Tunnel，两个域名复用，保留默认 TLS。浏览器回跳、系统文件选择、内置账号短语上传、同包双站、切换失败保留和切回均通过，隧道清理完成。相较交付 APK c6888c2 仅修改验收、安装向导与文档，客户端及服务端业务源码未改。可用开发包见下方摘要，未在个人设备安装或发布。历史失败按时间保留。
+
+**S7 双站** [50245c3](https://github.com/ForceMind/ZapIME/actions/runs/50374685459) API 28 和 35 通过，35 两个真实临时域名覆盖 OIDC、系统文件选择、内置登录和自动上传、双站同名账号切换与回退。36 首轮 DNS 不可用。服务向导在 `Console [READY]` 和管理员登录检查之间重复出现退出，状态命令仍会触发数据库迁移检查。调整为核对管理员身份完成后才提示登录，保留会话和审计校验，待双架构复验。
+
+**S7 公网复验** [b89a965](https://github.com/ForceMind/ZapIME/actions/runs/50371689693) API 35 取得两个可解析的临时域名，浏览器 OIDC 及文件选择器实际通过。其后重新申请的内置登录及双站域名、API 36 域名均 DNS -2。API 28 双站和清理再次通过，另有离线切换检查失败。现代模拟器改为在同一轮复用两个域名，保留每个场景的独立服务和临时签名、全部验证和最终清理，总申请上限不变。
+
+**2026-12-18 · S7 交接** [417fd79 账号复验](https://github.com/ForceMind/ZapIME/actions/runs/50366303350) API 28 在同一个无预配地址的 x86_64 testOnly APK 通过两台独立 Go 服务、同名错密回退、首次未勾选且零登记、仅短语自动上传、B 库为空及切回 A。TLS 前后拒绝、证书、hosts、反向端口、测试应用清理通过。API 35/36 各轮 Quick Tunnel 随机域名三次均报 DNS -2，隧道进程停止，未完成公网登录、回跳和文件选择器。需可解析的临时 HTTPS 入口恢复验证，保留默认系统信任。交付的 c6888c2 APK [原生输入](https://github.com/ForceMind/ZapIME/actions/runs/50353746300) 和[专项](https://github.com/ForceMind/ZapIME/actions/runs/50353746256) 通过。后续 417fd79 只变动 A3 测试及文档，重复作业的 API 35 输入和 API 36 同步准备在 adb root 失败，Apple 宿主任务取消。非全绿，未发布。
+
+[8733fee 账号验收](https://github.com/ForceMind/ZapIME/actions/runs/50358566429) API 28 双站操作、TLS 前后拒绝和清理已通过，报告读取不存在的 OIDC 状态导致作业失败。分离报告逻辑后待复验。35/36 临时域名均报 gaierror -2，36 另在 emulator shutdown 超时。增加有界 DNS 就绪检查，沿用系统解析和证书。Android c6888c2 API 28/35/36 原生和 VoiceKey 全过。共享核心 [8733fee](https://github.com/ForceMind/ZapIME/actions/runs/50358566539) 跨平台通过。
+
+本地开发包已核对 Actions 摘要。Windows 076c4be（合并测试构建 3d23ff0）ZIP SHA256 `1a5c44e81d4b456ff22dfb3d07cdb2118fde2d95d7e1b7c854e7cf8718de612b`，387 条清单逐项回读，安装器 `bb71e2bfabb3fedc821147d1da18d660e37e9a64de1516e3e46ef18b9c934d55`，清单 `255deb39ea2285944ec4cbdd2aa1b1035c4f58b3e79f87e09ff9f22606ed5a59`。Android c6888c2 arm64 APK SHA256 `6e602bab59d9e383d838362d31d2afae230fe1f216f7e791df35051105426995`。未安装到个人设备，未部署上海服务器。
+
+Windows [076c4be](https://github.com/ForceMind/ZapIME/actions/runs/50353813691) 首轮 Chrome 未激活，同提交重跑全过，通用包 389 项。Android [c6888c2](https://github.com/ForceMind/ZapIME/actions/runs/50353746300) arm64 APK 签名、双 ABI 构建及 API 28 原生输入通过，两个通用包已下载并比对 Actions 摘要。服务端同名跨站拒绝、全套数据库和灾备通过。[账号验收](https://github.com/ForceMind/ZapIME/actions/runs/50353746203) API 28 旧登录通过，35/36 临时域名 HTTP 状态为 0，未进入新登录。增加无凭据网络分类，并在原有 API 28 两个测试域名和临时证书范围内增加独立双站测试，保留原验收。
+
+服务端 `8c0b272` [双架构安装](https://github.com/ForceMind/ZapIME/actions/runs/50343059275) 使用隔离测试域名与 MinIO，amd64 首轮通过，arm64 首轮签名包向导未完成后台核对，同提交单独重跑成功，原因未定。在线入口本地已核对脚本摘要、参数和篡改拒绝。固定入口 `c5571ed` 已在线回读并验证篡改拒绝。Android `586764b` 回环登录及双 ABI 构建已通过。API 28 旧测试反射已移除的 alias(UUID) 失败，改为精确核对未绑定资料库原有的随机测试密钥别名及不可导出性，未改变产品密钥处理。`6e3bb17` API 28 已通过该检查，随后独立资料库的跨账号保护失败。AccountWorkspace 只解开自身 Scoped，保留传入的数据库和偏好配置目录，避免切为全局应用目录。已授权双站 CI，服务端增加同名同密码的跨站短时身份拒绝，本地 PostgreSQL 专项通过。
+
 ## 2026-12-18 · S1–S6 交付
 
 [安装向导与操作步骤](SERVER_DEPLOY.md#内置账号首装)固定在 `303ccb9`，实际构建 [c308489](https://github.com/ForceMind/ZapIME/actions/runs/50309676546)。公开入口与安装脚本均已比对 Git 原件，验证向导参数和摘要不符拒绝执行。此后只改了验证脚本和文档。上海服务器由用户自行部署，未连接真实 R2 或生产邮件。

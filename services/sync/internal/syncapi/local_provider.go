@@ -206,7 +206,11 @@ func (api *API) tokenNative(ctx context.Context, w http.ResponseWriter, r *http.
 		write(w, 400, map[string]string{"error": "invalid_grant"})
 		return
 	}
-	token, e := api.local.signer.Issue(f.subject, f.epoch, f.auth)
+	api.writeNativeIdentity(w, f.subject, f.epoch, f.auth)
+}
+
+func (api *API) writeNativeIdentity(w http.ResponseWriter, subject string, epoch int64, auth time.Time) {
+	token, e := api.local.signer.Issue(subject, epoch, auth)
 	if e != nil {
 		failure(w, e)
 		return

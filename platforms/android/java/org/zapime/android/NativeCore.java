@@ -6,6 +6,8 @@ final class NativeCore {
     static native String request(long handle, String json);
     static native String queryPersonal(String root, String json);
     static native String syncProfile(String root);
+    static native String workspacePending(String root, int scopes);
+    static native String ensureWorkspace(String root);
     // Stateless sync-worker operations; never borrow a keyboard InputSession.
     static native byte[] newSyncMaterial(String account);
     static native String syncMaterialInfo(String account, byte[] material);

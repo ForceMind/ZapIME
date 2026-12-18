@@ -23,13 +23,14 @@ public final class BackupActivity extends Activity {
     private EditText confirmCode,restoreCode;
     private Button create,choose,restore,confirm,copyCode,clearClipboard;
     private byte[] copiedDigest;private String copiedLabel;
+    private android.content.Context workspace;
     private boolean active,busy;private int generation,pendingOperation;
     private Uri pendingUri,restoreUri,lastExportUri;
     private String exportName;
     private byte[] expectedCode;
     private AtomicBoolean cancelled=new AtomicBoolean();
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        super.onCreate(state);workspace=AccountWorkspace.scoped(this);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout page=Ui.page(this);page.addView(Ui.text(this,"加密备份与恢复",27,Ui.INK));
         page.addView(Ui.text(this,"备份个人词库、候选规则、短语、收藏、剪贴板及逻辑删除记录。全程在本机处理；恢复仅接受没有资料、账号绑定和同步历史的空库。",14,Ui.MUTED));
         page.addView(Ui.text(this,"本文件不含设备授权、云同步密钥与历史、失败页、语音模型或系统设置。它不是云账号恢复包。初版资料归档上限4 MiB，加密文件上限6 MiB。",13,Ui.MUTED));
@@ -55,13 +56,13 @@ public final class BackupActivity extends Activity {
     private static byte[] code(EditText input)throws IOException {if(input.length()!=43)throw new IOException("backup_code_format");byte[] bytes=new byte[43];for(int n=0;n<43;n++){char c=input.getText().charAt(n);if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-')){Arrays.fill(bytes,(byte)0);throw new IOException("backup_code_format");}bytes[n]=(byte)c;}return bytes;}
     private void picker(String action,int request,String name){Intent intent=new Intent(action).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE);if(name!=null)intent.putExtra(Intent.EXTRA_TITLE,name);intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,DocumentsContract.buildDocumentUri("com.android.externalstorage.documents","primary:Download"));startActivityForResult(intent,request);}
     @Override protected void onActivityResult(int operation,int result,Intent intent){super.onActivityResult(operation,result,intent);if(result!=RESULT_OK||intent==null||intent.getData()==null)return;pendingOperation=operation;pendingUri=intent.getData();if(active)pending();}
-    @Override public void onResume(){super.onResume();active=true;pending();}
+    @Override public void onResume(){super.onResume();if(!AccountWorkspace.current(workspace)){finish();return;}active=true;pending();}
     private void pending(){if(pendingUri==null)return;Uri uri=pendingUri;int op=pendingOperation;pendingUri=null;if(op==10){lastExportUri=uri;export(uri);}else if(op==11){restoreUri=uri;status.setText("已选择文件。请输入对应恢复码，再显式恢复。");}}
     private void busy(boolean value){busy=value;for(Button b:new Button[]{create,choose,restore})b.setEnabled(!value);confirm.setEnabled(!value&&expectedCode!=null);copyCode.setEnabled(!value&&expectedCode!=null);confirmCode.setEnabled(!value);restoreCode.setEnabled(!value);}
     private void export(Uri uri){
         final int ticket=++generation;final AtomicBoolean stop=new AtomicBoolean();cancelled=stop;busy(true);status.setText("正在创建并写后校验加密备份…");
         try{BackupWorker.EXECUTOR.execute(()->{byte[] code=new byte[43],encrypted=null;boolean handed=false;
-            try{BackupFiles.check(stop::get);encrypted=LocalBackup.create(getApplicationContext(),code);BackupFiles.check(stop::get);
+            try{AccountWorkspace.requireCurrent(workspace);BackupFiles.check(stop::get);encrypted=LocalBackup.create(workspace,code);BackupFiles.check(stop::get);
                 BackupFiles.writeVerified(new BackupFiles.Document(){public OutputStream write()throws IOException{return getContentResolver().openOutputStream(uri,"wt");}public InputStream read()throws IOException{return getContentResolver().openInputStream(uri);}},encrypted,stop::get);
                 final byte[] shown=code;main.post(()->{if(!active||ticket!=generation){Arrays.fill(shown,(byte)0);return;}expectedCode=shown;recovery.setText(new String(shown,StandardCharsets.US_ASCII));busy(false);status.setText("加密文件已写入并读回校验。请抄写或显式复制恢复码；可在离开前输入核对。");});handed=true;
             }catch(Exception|LinkageError failure){reply(ticket,message(failure));}
@@ -70,7 +71,7 @@ public final class BackupActivity extends Activity {
     }
     private void restore(){
         byte[] entered;try{entered=code(restoreCode);}catch(IOException invalid){status.setText("恢复码须为43个英文、数字、下划线或短横线字符。");return;}restoreCode.setText("");final Uri uri=restoreUri;final int ticket=++generation;final AtomicBoolean stop=new AtomicBoolean();cancelled=stop;busy(true);status.setText("正在认证并恢复资料…");
-        try{BackupWorker.EXECUTOR.execute(()->{byte[] encrypted=null;try{BackupFiles.check(stop::get);try(InputStream in=getContentResolver().openInputStream(uri)){encrypted=BackupFiles.read(in,stop::get);}BackupFiles.check(stop::get);int count=LocalBackup.restore(getApplicationContext(),entered,encrypted);main.post(()->{if(!active||ticket!=generation)return;busy(false);setResult(RESULT_OK);status.setText("已恢复 "+count+" 条本机资料；未启用云同步。");});}catch(Exception|LinkageError failure){reply(ticket,message(failure));}finally{Arrays.fill(entered,(byte)0);if(encrypted!=null)Arrays.fill(encrypted,(byte)0);}});}catch(RejectedExecutionException full){Arrays.fill(entered,(byte)0);reply(ticket,"备份任务仍在处理，请稍后重试。");}
+        try{BackupWorker.EXECUTOR.execute(()->{byte[] encrypted=null;try{AccountWorkspace.requireCurrent(workspace);BackupFiles.check(stop::get);try(InputStream in=getContentResolver().openInputStream(uri)){encrypted=BackupFiles.read(in,stop::get);}BackupFiles.check(stop::get);int count=LocalBackup.restore(workspace,entered,encrypted);main.post(()->{if(!active||ticket!=generation)return;busy(false);setResult(RESULT_OK);status.setText("已恢复 "+count+" 条本机资料；未启用云同步。");});}catch(Exception|LinkageError failure){reply(ticket,message(failure));}finally{Arrays.fill(entered,(byte)0);if(encrypted!=null)Arrays.fill(encrypted,(byte)0);}});}catch(RejectedExecutionException full){Arrays.fill(entered,(byte)0);reply(ticket,"备份任务仍在处理，请稍后重试。");}
     }
     private void reply(int ticket,String text){main.post(()->{if(active&&ticket==generation){busy(false);status.setText(text);}});}
     private static String message(Throwable error){String code=error.getMessage();if("restore_requires_fresh_local_profile".equals(code))return "未导入：资料库已有资料、账号绑定或历史。请在全新空资料库恢复，现有内容保持不变。";if("invalid_or_unauthenticated_backup".equals(code)||"local_backup_invalid_archive".equals(code))return "恢复码不正确、文件损坏或格式不支持，未导入资料。";if("backup_cancelled".equals(code))return "操作已停止，请重新选择文件。";if("backup_readback_failed".equals(code))return "写后校验失败，未完成备份；请换位置重新创建。";if("backup_snapshot_unavailable".equals(code)||"local_profile_unavailable".equals(code))return "无法读取本机资料，或归档超过4 MiB。请返回资料页完成初始化并检查资料。";return "文件操作未完成。原资料未被自动清空；请检查文件位置和格式后重试。";}

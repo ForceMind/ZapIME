@@ -11,7 +11,10 @@ final class ResourceInstaller {
             name->context.getAssets().open(CandidateModelCatalog.ASSET_DIRECTORY+"/"+name));
     }
     static synchronized void prepare(Context context) throws IOException {
-        File root=new File(context.getFilesDir(),"zapime/resources");
+        prepare(context,AccountWorkspace.activeRoot(context));
+    }
+    static synchronized void prepare(Context context,File workspace) throws IOException {
+        File root=new File(workspace,"resources");
         if(!root.isDirectory() && !root.mkdirs())throw new IOException("resource_directory");
         for(String name:context.getAssets().list("dictionary")) {
             File output=new File(root,name);if(output.isFile() && output.length()>0)continue;

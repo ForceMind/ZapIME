@@ -587,9 +587,11 @@ if (( wizard )); then
     echo 'Console [PENDING] 后台或会话入口未就绪。请检查公开路由后重试。' >&2
     exit 2
   fi
-  printf 'Console [READY]\n用户中心 %s\n管理后台 %s\n' "$user_url" "$admin_url" >&3
+  # Resolve the bootstrap identity before inviting a login. The status command
+  # also runs schema checks and must finish before the interactive handoff.
   admin_account=$("${compose[@]}" run --rm --no-deps -T sync local-admin-status |
     python3 -I -c 'import json,sys,uuid; data=json.load(sys.stdin); assert data.get("ready") is True; print(uuid.UUID(data["account_id"]))')
+  printf 'Console [READY]\n用户中心 %s\n管理后台 %s\n' "$user_url" "$admin_url" >&3
   admin_session_ready() {
     local result
     result=$("${compose[@]}" exec -T db psql -X -U zapime -d zapime -Atq -v ON_ERROR_STOP=1 -c "

@@ -329,7 +329,7 @@ pub fn apply_scoped_workspace_page(
     bytes: &[u8],
 ) -> Result<(ApplyReport, u64), Error> {
     let binding = material.binding();
-    if bytes.len() > MAX_PAGE || ![1, 3, 4].contains(&kind) || binding.profile_id.is_nil() {
+    if bytes.len() > MAX_PAGE || ![1, 3, 4, 5].contains(&kind) || binding.profile_id.is_nil() {
         return Err(Error::Invalid);
     }
     let page: ScopedPage = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;

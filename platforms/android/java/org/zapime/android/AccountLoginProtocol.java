@@ -55,6 +55,13 @@ final class AccountLoginProtocol {
 
         boolean builtin() { return BUILTIN_CLIENT.equals(clientId); }
 
+        static Config nativeConfig(String server) throws SyncHttp.Failure {
+            String base = SyncHttp.origin(server).toString();
+            return new Config(base + "/account", base + "/console/auth/authorize",
+                    base + "/console/auth/token", base + "/account-login/callback", base, base, BUILTIN_CLIENT);
+        }
+
+
         private static URI https(String value) throws SyncHttp.Failure {
             if (!visible(value, 1024)) throw new SyncHttp.Failure("login_config");
             try {
