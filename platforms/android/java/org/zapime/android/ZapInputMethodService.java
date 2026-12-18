@@ -491,9 +491,9 @@ public final class ZapInputMethodService extends InputMethodService {
         static String rankingBefore(EditorInfo info){CharSequence before=info.getInitialTextBeforeCursor(CandidateRankingContext.MAX_INITIAL_UNITS,0);return before==null||before.length()>CandidateRankingContext.MAX_INITIAL_UNITS?null:before.toString();}
     }
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
+        final int startingLifecycle=++inputLifecycle;
         final File workspace=AccountWorkspace.activeRoot(this);
         final boolean retain=restarting&&workspace.equals(editorWorkspace);
-        final int startingLifecycle=++inputLifecycle;
         final InputConnection startingConnection=getCurrentInputConnection();
         final String trustedBefore=configurationContext==null?rankingContext.text():configurationContext;
         traceComposition(restarting?CompositionTrace.Event.INPUT_RESTART:CompositionTrace.Event.INPUT_NEW);

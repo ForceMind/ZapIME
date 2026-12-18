@@ -116,6 +116,7 @@ public final class PendingRestartHarness extends PendingRestartBase {
     }
 ''' + same_editor + methods + r'''
     void duplicate(boolean restarting,boolean invalidFrame){
+        final boolean retain=restarting; // This fixture keeps the same workspace.
         EditorInfo info=currentInfo;
         final int startingLifecycle=++inputLifecycle;
         final Object startingConnection=getCurrentInputConnection();
