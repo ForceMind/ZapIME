@@ -26,6 +26,38 @@ namespace ZapIME
             Require(Directory.Exists(Program.Home) == installed, "installation directory");
             Require(Installation.RegisteredPath() == (installed ? Path.Combine(Program.Home,"ZapIMETsf.dll") : null), "COM registration");
         }
+        static void ManagedUpgrade(string dir, string data)
+        {
+            string old = Installation.PrepareManagedFixture();
+            string dll = Path.Combine(old, "ZapIMETsf.dll");
+            string manifest = Path.Combine(old, "payload.txt");
+            byte[] original = File.ReadAllBytes(manifest);
+            bool refused = false;
+            try
+            {
+                File.AppendAllText(manifest, "invalid");
+                Installation.Install(true, delegate { }, () => false);
+            }
+            catch (System.Security.Cryptography.CryptographicException) { refused = true; }
+            finally { File.WriteAllBytes(manifest, original); }
+            Require(refused && Installation.RegisteredPath() == dll && !Directory.Exists(dir), "old manifest guard");
+            Directory.CreateDirectory(data);
+            string db = Path.Combine(data, "library.sqlite3");
+            File.WriteAllText(db, "synthetic");
+            bool cancelled = false;
+            int progress = 0;
+            try { Installation.Install(true, (n, text) => progress = n, () => progress >= 98); }
+            catch (OperationCanceledException) { cancelled = true; }
+            Require(cancelled && Installation.RegisteredPath() == dll && !Directory.Exists(dir), "upgrade rollback");
+            // Retry also verifies all restored maintenance values, types and old files.
+            Require(Installation.Install(true, delegate { }, () => false) == dir, "managed upgrade");
+            CheckMaintenance(true);
+            Require(File.Exists(dll) && File.ReadAllText(db) == "synthetic", "upgrade retention");
+            foreach (string model in new[] { "msime-bigram.bin", "msime-trigram.bin",
+                        "sentence-model.safetensors", "sentence-model-desktop.safetensors" })
+                Require(File.Exists(Path.Combine(dir, "EngineResources", "Ranking", model)), "installed model");
+            Console.WriteLine("PASS W7 managed upgrade, old manifest guard, rollback, retention and four ranking models");
+        }
         static void Exercise(string dir)
         {
             var u = new Updates(dir);
@@ -101,6 +133,7 @@ namespace ZapIME
                 CheckMaintenance(true);
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "installed version");
                 Console.WriteLine("PASS W7 per-user registration and repeated setup");
+                ManagedUpgrade(dir, data);
                 Exercise(dir);
                 Console.WriteLine("PASS W7 published service, replay rejection and recovery");
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "reopen after rollback");

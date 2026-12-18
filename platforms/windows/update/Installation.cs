@@ -27,6 +27,7 @@ namespace ZapIME
         private const string Manifest = "payload.txt";
         private const string PriorId = "b4d8aea";
         private const string PriorHash = "2ffa36ddd288c9b057eeab8b2df2471ea24bdedd380358f88b338eeb0744475e";
+        private const string PriorW7 = "b6f685c";
         private static readonly Regex Digest = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
         private static readonly Regex Id = new Regex(@"\A[0-9a-f]{7}\z", RegexOptions.CultureInvariant);
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -126,7 +127,7 @@ namespace ZapIME
         }
 
         // The digest of this exact manifest is compiled into the installer.
-        private static Dictionary<string, string> ReadPayload(string dir)
+        private static Dictionary<string, string> ReadPayload(string dir, string expectedHash = null)
         {
             string path = Path.Combine(dir, Manifest);
             SafePath(path);
@@ -145,7 +146,7 @@ namespace ZapIME
                 }
             }
             using (var hash = SHA256.Create())
-                if (Hex(hash.ComputeHash(raw)) != Build.PayloadHash)
+                if (Hex(hash.ComputeHash(raw)) != (expectedHash ?? Build.PayloadHash))
                     throw new CryptographicException("安装包清单无法验证，请重新下载安装包。");
 
             string content = Utf8.GetString(raw);
@@ -415,6 +416,77 @@ namespace ZapIME
                 throw new IOException("无法确认更新和卸载入口已注册。");
         }
 
+        // Transfer only the five version-specific values. Every write is
+        // conditional on the previous type and value, including rollback.
+        private static void MaintenanceValue(string path, string name, object expected, object next,
+                                             Stack<Action> undo)
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(path, next != null))
+            {
+                var kind = expected is int ? RegistryValueKind.DWord : RegistryValueKind.String;
+                if (key == null || !Object.Equals(key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames), expected)
+                    || key.GetValueKind(name) != kind)
+                    throw new IOException("原版本维护入口已经变化，已停止升级。");
+                if (next == null) return;
+                if (undo != null)
+                    undo.Push(delegate {
+                        if (ReadRegistry(Registry.CurrentUser, path, name) == (string)expected)
+                            MaintenanceValue(path, name, expected, null, null);
+                        else MaintenanceValue(path, name, next, expected, null);
+                    });
+                key.SetValue(name, next, kind);
+                key.Flush();
+                if (!Object.Equals(key.GetValue(name), next) || key.GetValueKind(name) != kind)
+                    throw new IOException("无法确认维护入口。");
+            }
+        }
+
+        private static void TransferMaintenance(string old, string target, Stack<Action> undo)
+        {
+            CheckMaintenanceOwnership(old, true);
+            MaintenanceValue(Removal, "DisplayName", "闪电输入法 ZapIME", null, null);
+            MaintenanceValue(Removal, "NoModify", 1, null, null);
+            MaintenanceValue(Removal, "NoRepair", 1, null, null);
+            MaintenanceValue(Run, RunName, WatchCommand(old), target == null ? null : WatchCommand(target), undo);
+            MaintenanceValue(Removal, "DisplayVersion", "开发版 " + PriorW7, target == null ? null : Build.Version, undo);
+            MaintenanceValue(Removal, "DisplayIcon", Path.Combine(old, Setup), target == null ? null : Path.Combine(target, Setup), undo);
+            MaintenanceValue(Removal, "UninstallString", UninstallCommand(old), target == null ? null : UninstallCommand(target), undo);
+            MaintenanceValue(Removal, "InstallLocation", old, target, undo);
+        }
+
+        private static void VerifyPreviousW7(string dir)
+        {
+            // CI uses the current verified distribution as an isolated stand-in.
+            // The shipping installer accepts only the archived W7 release.
+#if W7_TEST
+            string manifestHash = Build.PayloadHash, setupHash = Sha(SetupPath());
+#else
+            const string manifestHash = "9461654b25b77de226c201caca2a79ca5f2a52219053564a938f5ec185c36723";
+            const string setupHash = "1b17b6ee008939e4cd67f18a3a534109faacadbf9c7a2a6c5d07b0a025312e82";
+#endif
+            var files = ReadPayload(dir, manifestHash);
+            if (Sha(Path.Combine(dir, Setup)) != setupHash ||
+                Sha(Path.Combine(dir, "ZapIMETsf.dll")) != files["ZapIMETsf.dll"] ||
+                Sha(Path.Combine(dir, "current.txt")) != files["current.txt"])
+                throw new CryptographicException("原 W7 安装文件已经变化，无法升级。");
+            ValidateCurrent(dir);
+            TransferMaintenance(dir, null, null);
+        }
+
+#if W7_TEST
+        internal static string PrepareManagedFixture()
+        {
+            string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorW7);
+            Directory.Move(dir, old);
+            SetRegistrationPath(Path.Combine(dir, "ZapIMETsf.dll"), Path.Combine(old, "ZapIMETsf.dll"));
+            RegisterMaintenance(old);
+            using (var key = Registry.CurrentUser.OpenSubKey(Removal, true))
+                key.SetValue("DisplayVersion", "开发版 " + PriorW7, RegistryValueKind.String);
+            VerifyPreviousW7(old);
+            return old;
+        }
+#endif
+
         private static bool OwnsRemoval(string dir)
         {
             return SamePath(ReadRegistry(Registry.CurrentUser, Removal, "InstallLocation"), dir) &&
@@ -493,7 +565,10 @@ namespace ZapIME
             }
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
-            if (migrating && (!SamePath(prior, old) || Sha(old) != PriorHash))
+            string previous = Path.Combine(BaseDirectory(), PriorW7);
+            bool managed = SamePath(prior, Path.Combine(previous, "ZapIMETsf.dll"));
+            if (managed) VerifyPreviousW7(previous);
+            else if (migrating && (!SamePath(prior, old) || Sha(old) != PriorHash))
                 throw new IOException("已安装其他版本，请从已安装版本的更新入口操作。");
             if (!migrating && HasProfile(Registry.CurrentUser))
                 throw new IOException("发现旧输入法配置，请先修复或使用原卸载程序。");
@@ -503,7 +578,8 @@ namespace ZapIME
                 throw new IOException("安装目录已存在且无法验证，请使用原安装程序恢复。");
             if (File.Exists(target)) throw new IOException("安装目录已被其他文件占用。");
             if (resume) ValidateCurrent(target);
-            CheckMaintenanceOwnership(target, false);
+            if (!managed) CheckMaintenanceOwnership(target, false);
+            var undo = new Stack<Action>();
             string stage = Path.Combine(BaseDirectory(), ".stage-" + Build.Id + "-" + Guid.NewGuid().ToString("N"));
             bool published = resume;
             bool registrationAttempted = false;
@@ -543,6 +619,7 @@ namespace ZapIME
                 progress(76, "正在登记当前用户的输入法");
                 if (migrating)
                 {
+                    if (managed) VerifyPreviousW7(previous);
                     registrationAttempted = true;
                     SetRegistrationPath(prior, dll);
                 }
@@ -560,8 +637,18 @@ namespace ZapIME
                     VerifyRegistrationScope();
                 }
                 CheckCancel(cancelled);
-                maintenanceAttempted = true;
-                RegisterMaintenance(target);
+                if (managed)
+                {
+                    TransferMaintenance(previous, target, undo);
+                    if (!OwnsRemoval(target) || ReadRegistry(Registry.CurrentUser, Run, RunName) != WatchCommand(target)
+                        || !SamePath(RegisteredPath(), dll))
+                        throw new IOException("无法确认升级后的安装入口。");
+                }
+                else
+                {
+                    maintenanceAttempted = true;
+                    RegisterMaintenance(target);
+                }
                 progress(98, "正在完成安装");
                 CheckCancel(cancelled);
                 progress(100, "安装完成");
@@ -569,6 +656,27 @@ namespace ZapIME
             }
             catch (Exception problem)
             {
+                if (managed)
+                {
+                    var errors = new List<Exception> { problem };
+                    if (registrationAttempted)
+                    {
+                        try
+                        {
+                            if (SamePath(RegisteredPath(), dll)) SetRegistrationPath(dll, prior);
+                            if (!SamePath(RegisteredPath(), prior)) throw new IOException("无法恢复原 W7 注册。");
+                        }
+                        catch (Exception error) { errors.Add(error); }
+                    }
+                    while (undo.Count > 0)
+                    {
+                        try { undo.Pop()(); }
+                        catch (Exception error) { errors.Add(error); }
+                    }
+                    if (errors.Count > 1)
+                        throw new IOException("原 W7 入口未完全恢复，已保留安装目录。", new AggregateException(errors));
+                    registrationAttempted = false;
+                }
                 // Preserve the old registration and the user's data even if cleanup fails.
                 try
                 {
