@@ -279,10 +279,10 @@ fn pending_row(db: &Connection, id: Uuid) -> Result<Option<Pending>> {
         .optional()?;
     row.map(|(kind, revision, deleted, content)| {
         let content: Content = serde_json::from_str(&content)?;
-        if !KINDS.contains(&kind) || content.kind()!=kind || revision==0 {
+        if !KINDS.contains(&kind) || content.kind() != kind || revision == 0 {
             return Err(Error::History);
         }
-        content.validate().map_err(|_|Error::Invalid)?;
+        content.validate().map_err(|_| Error::Invalid)?;
         Ok(Pending {
             id,
             kind,
@@ -397,25 +397,52 @@ struct Frozen {
     superseded: Option<u64>,
 }
 fn frozen_by(db: &Connection, operation_id: Uuid) -> Result<Option<Frozen>> {
-    type StagedRow = (Vec<u8>, String, String, Option<u64>, Option<u64>, String, u8, u64);
+    type StagedRow = (
+        Vec<u8>,
+        String,
+        String,
+        Option<u64>,
+        Option<u64>,
+        String,
+        u8,
+        u64,
+    );
     let row: Option<StagedRow> = db.query_row(
         "SELECT wire,snapshot,device_id,ack_revision,superseded_revision,record_id,kind,local_revision
          FROM w8_staged WHERE operation_id=?1", [id_string(operation_id)],
         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,sql_optional_u64(r,3)?,sql_optional_u64(r,4)?,
             r.get(5)?,r.get(6)?,sql_u64(r,7)?))).optional()?;
-    row.map(|(wire, body, device, ack, superseded, id, kind, revision)| {
-        let operation: UploadOperation = serde_json::from_slice(&wire)?;
-        let snapshot:Record=serde_json::from_str(&body)?;
-        let device=Uuid::parse_str(&device).map_err(|_|Error::History)?;
-        if device.is_nil() || !KINDS.contains(&kind) || operation.operation_id != operation_id ||
-            operation.record_id.to_string()!=id || operation.kind!=kind || operation.to_wire()? != wire ||
-            snapshot.id!=operation.record_id || snapshot.content.kind()!=kind || snapshot.deleted!=operation.deleted ||
-            snapshot.device_id!=device || snapshot.revision!=revision || revision==0 {
-            return Err(Error::History);
-        }
-        snapshot.content.validate().map_err(|_|Error::History)?;
-        Ok(Frozen { operation, snapshot, wire, device, ack, superseded })
-    })
+    row.map(
+        |(wire, body, device, ack, superseded, id, kind, revision)| {
+            let operation: UploadOperation = serde_json::from_slice(&wire)?;
+            let snapshot: Record = serde_json::from_str(&body)?;
+            let device = Uuid::parse_str(&device).map_err(|_| Error::History)?;
+            if device.is_nil()
+                || !KINDS.contains(&kind)
+                || operation.operation_id != operation_id
+                || operation.record_id.to_string() != id
+                || operation.kind != kind
+                || operation.to_wire()? != wire
+                || snapshot.id != operation.record_id
+                || snapshot.content.kind() != kind
+                || snapshot.deleted != operation.deleted
+                || snapshot.device_id != device
+                || snapshot.revision != revision
+                || revision == 0
+            {
+                return Err(Error::History);
+            }
+            snapshot.content.validate().map_err(|_| Error::History)?;
+            Ok(Frozen {
+                operation,
+                snapshot,
+                wire,
+                device,
+                ack,
+                superseded,
+            })
+        },
+    )
     .transpose()
 }
 fn active(db: &Connection, kind: u8) -> Result<Option<Frozen>> {
@@ -852,7 +879,7 @@ fn pull(
     material: &Material,
     kind: u8,
     after: u64,
-    verified: (u64,u64,Vec<RemoteRecord>),
+    verified: (u64, u64, Vec<RemoteRecord>),
 ) -> Result<Value> {
     let (next, head, records) = verified;
     let (cursor, mut last): (u64, u64) = db.query_row(
@@ -1229,9 +1256,17 @@ pub fn handle(
             Err(Error::Binding)
         };
     }
-    let verified = if op=="pull" {
-        Some(verified_page(account,material,kind_value(request)?,integer(request,"after")?,body)?)
-    } else { None };
+    let verified = if op == "pull" {
+        Some(verified_page(
+            account,
+            material,
+            kind_value(request)?,
+            integer(request, "after")?,
+            body,
+        )?)
+    } else {
+        None
+    };
     let mut db = zapime_data::windows::open_library(&path, Duration::from_millis(200))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let result = if op == "bind" {
