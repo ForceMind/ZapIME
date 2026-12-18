@@ -26,8 +26,9 @@ static void testBrowserAnchor(){
     auto missing=[](RECT &,BOOL &){return TF_E_NOLAYOUT;};
     auto seed=[&]{
         rect=valid;
+        bool retried=false;
         require(anchor.locate(a,bounds,10,1000,S_OK,FALSE,rect,
-            [](RECT &,BOOL &)->HRESULT{throw std::runtime_error("unnecessary second read");}),"measured");
+            [&](RECT &,BOOL &){retried=true;return E_FAIL;})&&!retried,"measured without second read");
         rect={};
     };
     require(!anchor.locate(a,bounds,1,5,TF_E_NOLAYOUT,FALSE,rect,missing),"no initial layout");

@@ -36,7 +36,11 @@ def main():
         result = subprocess.run(fixture_command, cwd=directory, capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=120)
     except subprocess.TimeoutExpired as error:
-        (directory / "profile-probe.log").write_bytes((error.stdout or b"") + (error.stderr or b""))
+        # Windows can return decoded output and an absent stream on timeout.
+        def captured(stream):
+            return stream.encode("utf-8") if isinstance(stream, str) else (stream or b"")
+
+        (directory / "profile-probe.log").write_bytes(captured(error.stdout) + captured(error.stderr))
         raise SystemExit("TSF language/profile fixture timed out; cleanup and language restoration are NOT verified")
     (directory / "profile-probe.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
