@@ -52,11 +52,14 @@ if [[ -f $root/upgrade.pending && -z $verified_runtime ]]; then
   echo 'A signed upgrade is pending. Retry it with the same verified release.' >&2; exit 1
 fi
 [[ -z $restore || ( $restore == /* && -f $restore && -f $restore.objects.tar ) ]] || { echo 'Restore requires both backup files at an absolute path' >&2; exit 1; }
-if [[ -n $oidc_config || -n $oidc_jwks || -n $oidc_subject || -n $oidc_account || -n $android_signer ]]; then
+if [[ -n $oidc_config || -n $oidc_jwks || -n $oidc_subject || -n $oidc_account || ( $wizard == 0 && -n $android_signer ) ]]; then
   [[ -f $oidc_config && -f $oidc_jwks && -f $oidc_subject ]] || { echo 'OIDC requires configuration, public JWKS, and verified issuer subject files' >&2; exit 1; }
   if [[ ( -e $root/current || -n $restore ) && ! -f $root/oidc/binding.json && -z $oidc_account ]]; then
     echo 'Select the existing ZapIME account UUID when enabling OIDC for an existing database.' >&2; exit 1
   fi
+fi
+if [[ -n $android_signer && ! ${android_signer//:/} =~ ^[0-9a-fA-F]{64}$ ]]; then
+  echo 'Android APK signing fingerprint is invalid.' >&2; exit 1
 fi
 # Never silently adopt an unrelated directory, symlink, or existing database.
 [[ ! -L $root ]] || { echo 'Install directory cannot be a symlink' >&2; exit 1; }
@@ -274,6 +277,7 @@ if [[ ! -f $root/config.env ]]; then
   unset secret access password
 fi
 if [[ $wizard == 0 && -n $verified_runtime && ! -e $root/current && ! -f $root/oidc/binding.json && -z $oidc_config ]] &&
+  ! grep -Fxq 'ZAPIME_BUILTIN_ACCOUNTS=1' "$root/config.env" &&
   { exec 3<>/dev/tty; } 2>/dev/null; then
   echo 'Android sign-in requires a compatible OIDC provider.' >&3
   read -r -p 'Configure Android sign-in now? [y/N]: ' choose_oidc <&3
@@ -358,10 +362,10 @@ if [[ -n $oidc_config ]]; then
   python3 "$release/deploy/oidc_setup.py" "$root" "$oidc_config" "$oidc_jwks" "$oidc_subject" "${oidc_args[@]}"
 fi
 if (( wizard )); then
-  printf '\n[3/5] 配置身份提供方、管理员和后台托管密钥\n' >&3
+  printf '\n[3/5] 配置内置账号与后台托管密钥\n' >&3
   console_args=()
   [[ -z $android_signer ]] || console_args+=(--android-signer "$android_signer")
-  python3 -I "$release/deploy/console_setup.py" "$root" "${console_args[@]}" <&3 >&3
+  python3 -I "$release/deploy/console_setup.py" "$root" --builtin-prepare "${console_args[@]}" <&3 >&3
   printf '\n[4/5] 安装并启动同步服务\n' >&3
 fi
 if [[ $proxy == caddy && ! -e $root/current && -z $("${compose[@]}" ps --status running -q https) ]]; then
@@ -376,6 +380,10 @@ if [[ -n $verified_runtime ]]; then
 fi
 "${compose[@]}" up -d --wait db
 if [[ -n $restore ]]; then bash "$release/services/sync/restore.sh" "$restore"; fi
+if (( wizard )); then
+  printf '\n创建首位本地管理员。外部 OIDC 可选。\n' >&3
+  python3 -I "$release/deploy/console_setup.py" "$root" --bootstrap-admin "$release/services/sync/compose.yml" "${console_args[@]}" <&3 >&3
+fi
 if [[ -f $root/oidc/binding.json ]]; then
   case $(cat "$root/oidc/binding-mode") in
     bootstrap) bind=bootstrap-oidc-account ;;
@@ -396,7 +404,7 @@ for attempt in {1..20}; do
   sleep 1
 done
 [[ $local_sync_ready == 1 ]] || { echo 'The sync container is running but its HTTP health check never became ready.' >&2; exit 1; }
-if [[ ! -f $root/owner.json && ! -f $root/oidc/binding.json && -z $restore ]]; then
+if [[ ! -f $root/owner.json && ! -f $root/oidc/binding.json && -z $restore ]] && ! grep -Fxq 'ZAPIME_BUILTIN_ACCOUNTS=1' "$root/config.env"; then
   owner=$(mktemp "$root/owner.json.incoming.XXXXXX")
   "${compose[@]}" exec -T sync zapime-sync provision 'Server owner' > "$owner"
   ln "$owner" "$root/owner.json"; rm -f "$owner"
@@ -412,11 +420,15 @@ verify_public_https() {
     python3 -c 'import json,sys; body, status = sys.stdin.read(8200).rsplit("\n", 1); v=json.loads(body); sys.exit(not (status == "200" and v.get("status")=="ready" and v.get("protocol")==1))' 2>/dev/null
 }
 verify_public_app_link() {
-  [[ -f $root/oidc/assetlinks.json && $https_verified == 1 ]] || return 1
+  local assetlinks
+  [[ $https_verified == 1 ]] || return 1
+  assetlinks=$(sed -n 's/^ZAPIME_ASSETLINKS=//p' "$root/config.env")
+  if [[ $assetlinks == \'*\' ]]; then assetlinks=${assetlinks:1:${#assetlinks}-2}; fi
+  [[ $assetlinks == "$root/"* && -f $assetlinks ]] || return 1
   curl --connect-timeout 3 --max-time 5 --fail --silent --max-filesize 8192 -w '\n%{http_code}' \
     "https://$domain/.well-known/assetlinks.json" |
     python3 -c 'import json,sys; body, status = sys.stdin.read(8200).rsplit("\n",1); sys.exit(status != "200" or json.loads(body) != json.load(open(sys.argv[1])))' \
-      "$root/oidc/assetlinks.json" 2>/dev/null
+      "$assetlinks" 2>/dev/null
 }
 if [[ $proxy == caddy ]]; then
   "${compose[@]}" --profile https up -d --wait
@@ -477,7 +489,15 @@ printf '\nZapIME installed: %s\nStatus: sudo zapime status\nStorage check: sudo 
 if [[ -f $root/owner.json ]]; then echo 'Access credentials: /opt/zapime/owner.json (root only; E2EE keys are client-owned)'; fi
 if [[ $https_verified == 1 ]]; then printf 'HTTPS [PASS] https://%s\n' "$domain"
 else echo 'HTTPS [PENDING] Configure existing reverse proxy upstream 127.0.0.1:8787.'; fi
-if [[ -f $root/oidc/binding.json ]]; then
+if grep -Fxq 'ZAPIME_BUILTIN_ACCOUNTS=1' "$root/config.env"; then
+  echo 'Local accounts [CONFIGURED] Public client configuration: /opt/zapime/builtin/android.json and /opt/zapime/builtin/windows.json'
+  if [[ $app_link_verified == 1 ]]; then
+    echo 'App Link [PASS] Public association matches the selected APK certificate.'
+  else
+    echo 'App Link [PENDING] Set the candidate APK certificate fingerprint to verify public association.'
+  fi
+  if [[ -f $root/oidc/binding.json ]]; then echo 'External OIDC [CONFIGURED]'; else echo 'External OIDC [OPTIONAL / NOT CONFIGURED]'; fi
+elif [[ -f $root/oidc/binding.json ]]; then
   echo 'OIDC [CONFIGURED] Account binding persisted. Validate actual browser login with the candidate APK.'
   echo 'Android deployment JSON: /opt/zapime/oidc/android.json'
   if [[ $app_link_verified == 1 ]]; then
@@ -564,12 +584,13 @@ if (( wizard )); then
   admin_url="https://$domain/console/admin/"
   user_url="https://$domain/console/"
   if [[ $(curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "$admin_url") != 200 ||
-        $(curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "https://$domain/console/auth/login?return_to=admin") != 302 ]]; then
-    echo 'Console [PENDING] 后台或 OIDC 跳转未就绪。请检查公开路由后重试。' >&2
+        $(curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "https://$domain/console/api/session") != 401 ]]; then
+    echo 'Console [PENDING] 后台或会话入口未就绪。请检查公开路由后重试。' >&2
     exit 2
   fi
   printf 'Console [READY]\n用户中心 %s\n管理后台 %s\n' "$user_url" "$admin_url" >&3
-  admin_account=$(python3 -I -c 'import json,sys,uuid; print(uuid.UUID(json.load(open(sys.argv[1]))["account"]))' "$root/oidc/binding.json")
+  admin_account=$("${compose[@]}" run --rm --no-deps -T sync local-admin-status |
+    python3 -I -c 'import json,sys,uuid; data=json.load(sys.stdin); assert data.get("ready") is True; print(uuid.UUID(data["account_id"]))')
   admin_session_ready() {
     local result
     result=$("${compose[@]}" exec -T db psql -X -U zapime -d zapime -Atq -v ON_ERROR_STOP=1 -c "

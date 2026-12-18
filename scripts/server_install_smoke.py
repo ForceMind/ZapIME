@@ -36,7 +36,7 @@ def save_preview(delivery, metadata, output):
     # Only transfer the already-tested package. The enclosing directory also
     # contains private keys, TLS material and synthetic user data.
     subprocess.run(['tar', '-C', str(delivery), '-czf', str(platform_archive),
-                    'bootstrap.sh', 'INSTALL.txt', 'images.tar', 'runtime/release-public.pem',
+                    'bootstrap.sh', 'INSTALL.txt', 'UPGRADE.txt', 'images.tar', 'runtime/release-public.pem',
                     'runtime/zapime-runtime.zip', 'runtime/zapime-runtime.sig'], check=True)
     with platform_archive.open('rb') as archive:
         metadata['delivery_sha256'] = file_digest(archive, 'sha256').hexdigest()
@@ -46,7 +46,8 @@ def save_preview(delivery, metadata, output):
         'ZapIME temporary server preview. Use a fresh disposable Linux instance.\n'
         'This per-job signing key is temporary. Install future production releases on a fresh instance.\n'
         'Verify the delivery SHA-256 against the independently published value before extracting.\n'
-        'Extract the tar.gz, enter its directory, and run the command in INSTALL.txt.\n'
+        'Extract the tar.gz, enter its directory, and run the command in INSTALL.txt for first-time account setup.\n'
+        'UPGRADE.txt is the signature-checked upgrade path for an existing installation with the matching release trust.\n'
     )
     output.chmod(0o755)
     for name in (platform_archive.name, 'preview.json', 'README.txt'):
@@ -234,7 +235,10 @@ def main():
             image_args = [argument for name, reference in images.items() for argument in ('--' + name, reference)]
             pin = sha256((bundle / 'release-public.pem').read_bytes()).hexdigest()
             install_line = (delivery / 'INSTALL.txt').read_text()
-            assert pin in install_line and sha256(launcher.read_bytes()).hexdigest() in install_line
+            upgrade_line = (delivery / 'UPGRADE.txt').read_text()
+            for line in (install_line, upgrade_line):
+                assert pin in line and sha256(launcher.read_bytes()).hexdigest() in line
+            assert '--wizard' in install_line and '--wizard' not in upgrade_line
             altered = work / 'altered launcher'
             altered.mkdir()
             (altered / 'bootstrap.sh').write_text('touch launcher-ran\n')
@@ -323,7 +327,7 @@ def main():
                 'zapime_install_wizard_fixture', ROOT / 'scripts/fixtures/install_wizard_fixture.py')
             wizard_fixture = importlib.util.module_from_spec(wizard_spec)
             wizard_spec.loader.exec_module(wizard_fixture)
-            wizard_fixture.exercise(ROOT, INSTALL, work, env, command, cleanup)
+            wizard_fixture.exercise(ROOT, INSTALL, work, env, command, cleanup, delivery)
 
             # The previous draft's actual production binary used schema 4.
             # Start it with a separate DB and bucket before upgrading.
@@ -339,8 +343,8 @@ def main():
             command(str(probe), 'descriptor', legacy_owner['account_id'], str(legacy_key), str(legacy_descriptor))
             api('PUT', '/v1/key-descriptor', legacy_owner['token'], json.loads(legacy_descriptor.read_text()))
             legacy_first = api('POST', '/v1/changes', legacy_owner['token'], json.loads(legacy_packet.read_text()))
-            command('bash', '-c', install_line, cwd=delivery)
-            assert 'Database schema: 7' in command('/usr/local/bin/zapime', 'status', capture=True)
+            command('bash', '-c', upgrade_line, cwd=delivery)
+            assert 'Database schema: 8' in command('/usr/local/bin/zapime', 'status', capture=True)
             migrated = api('GET', '/v1/changes?after=0', legacy_owner['token'])
             assert migrated['changes'] == [legacy_first]
             page.write_text(json.dumps(legacy_first))
@@ -350,7 +354,7 @@ def main():
                            'sync', 'verify-objects']
             assert command(*old_command, check=False).returncode != 0
             assert api('GET', '/v1/changes?after=0', legacy_owner['token'])['head'] == 1
-            print('PASS packaged one-line install: launcher digest enforced; schema4 to schema7 migrated original encrypted record; downgrade rejected', flush=True)
+            print('PASS packaged one-line upgrade: launcher digest enforced; schema4 to schema8 migrated original encrypted record; downgrade rejected', flush=True)
             if preview_output is not None:
                 cleanup()
                 save_preview(delivery, {

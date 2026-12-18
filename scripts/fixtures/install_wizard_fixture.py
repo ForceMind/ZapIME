@@ -7,7 +7,7 @@ replaces entered synthetic R2 settings with the job's existing MinIO backend;
 the generated production configuration is checked before that substitution.
 It is not evidence of a live Cloudflare R2 account or Tunnel connector.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 from http.cookiejar import CookieJar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +25,7 @@ import shlex
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -32,6 +33,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from zipfile import ZipFile
 
 
 def require_ci(install):
@@ -95,7 +97,7 @@ def browser_request(opener, url, data=None, headers=None):
         return reply.status, reply.headers, body
 
 
-def admin_login(cert, issuer, origin, expected_account):
+def admin_login(cert, issuer, origin, expected_account, expected_accounts):
     opener = browser(cert)
     url = origin + '/console/auth/login?return_to=admin'
     authorization = token_callback = False
@@ -144,12 +146,141 @@ def admin_login(cert, issuer, origin, expected_account):
     status, _, body = browser_request(opener, origin + '/console/api/admin/accounts',
         headers={'X-Console-Account-ID': expected_account})
     accounts = json.loads(body)
-    assert status == 200 and len(accounts['accounts']) == 1
-    assert accounts['accounts'][0]['account_id'] == expected_account
+    assert status == 200 and {account['account_id'] for account in accounts['accounts']} == expected_accounts
     return opener
 
 
-def run_pty(command, env, prompts, ready, timeout=600):
+LOCAL_USERNAME = 'synthetic-admin'
+LOCAL_PASSWORD = 'WizardSynthetic-Password123!'
+APK_SIGNER = '12' * 32
+
+
+def local_admin_login(cert, origin, expected_account, expected_accounts, external):
+    opener = browser(cert)
+    status, _, _ = browser_request(opener, origin + '/console/')
+    assert status == 200
+    status, _, body = browser_request(opener, origin + '/console/api/local/config')
+    config = json.loads(body)
+    assert status == 200 and config['enabled'] and config['registration_open']
+    assert config['oidc_available'] is external and config['oidc_enabled'] is external
+    status, headers, body = browser_request(opener, origin + '/console/api/local/login',
+        json.dumps({'login': LOCAL_USERNAME, 'password': LOCAL_PASSWORD}).encode(),
+        {'Origin': origin, 'Content-Type': 'application/json'})
+    assert status == 200 and json.loads(body)['ok'] is True
+    assert any('HttpOnly' in cookie and 'Secure' in cookie for cookie in headers.get_all('Set-Cookie', []))
+    status, _, body = browser_request(opener, origin + '/console/api/session')
+    session = json.loads(body)
+    assert status == 200 and session['account_id'] == expected_account and session['admin'] is True
+    status, _, body = browser_request(opener, origin + '/console/api/admin/accounts',
+        headers={'X-Console-Account-ID': expected_account})
+    accounts = json.loads(body)
+    assert status == 200 and {account['account_id'] for account in accounts['accounts']} == expected_accounts
+    return opener
+
+
+def copy_private_state(source, destination):
+    """Copy only the installer's config/key/identity state for synthetic restore."""
+    def copy_item(path, target):
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            target.mkdir(mode=info.st_mode & 0o777)
+            for child in path.iterdir():
+                copy_item(child, target/child.name)
+        elif stat.S_ISREG(info.st_mode):
+            shutil.copy2(path, target)
+        else:
+            raise AssertionError('unexpected private installation state type')
+        os.chown(target, info.st_uid, info.st_gid)
+        os.chmod(target, info.st_mode & 0o777)
+    destination.mkdir(mode=0o700)
+    for name in ('installation-v1', 'config.env', 'console-key.json', 'console-secrets', 'builtin', 'external-login.choice'):
+        copy_item(source/name, destination/name)
+
+
+def stage_local_restore(install, work, command, query, opener, origin):
+    require_ci(install)
+    status, _, body = browser_request(opener, origin+'/console/api/session')
+    actor = json.loads(body)
+    assert status == 200 and actor['admin'] is True
+    status, _, body = browser_request(opener, origin+'/console/api/local/create',
+        json.dumps({'username': 'synthetic-pending', 'password': LOCAL_PASSWORD}).encode(),
+        {'Origin': origin, 'Content-Type': 'application/json', 'X-Console-Account-ID': actor['account_id'],
+         'X-CSRF-Token': actor['csrf_token']})
+    result = json.loads(body)
+    prefix = origin+'/console/#reset='
+    assert status == 200 and result.get('reset_url', '').startswith(prefix)
+    token = result['reset_url'][len(prefix):]
+    assert re.fullmatch(r'[A-Za-z0-9_-]{43}', token)
+    pending = query("SELECT account_id FROM zapime_local_accounts WHERE username='synthetic-pending'")
+    assert re.fullmatch(r'[0-9a-f-]{36}', pending)
+    assert query('SELECT count(*) FROM zapime_local_tokens') == '1'
+    password_digest = query("SELECT md5(password_hash) FROM zapime_local_accounts WHERE username='synthetic-admin'")
+    assert re.fullmatch('[0-9a-f]{32}', password_digest)
+    backup = work/'local-account.dump'
+    command('/usr/local/bin/zapime', 'backup', str(backup))
+    assert backup.is_file() and backup.with_suffix('.dump.objects.tar').is_file()
+    state = work/'restore-state'
+    copy_private_state(install, state)
+    return backup, state, actor['account_id'], pending, password_digest, token
+
+
+def restore_local_preview(install, work, delivery, command, cleanup, env, cert, key, ca_bundle, opener, staged):
+    require_ci(install)
+    backup, state, account, pending, password_digest, token = staged
+    cleanup()
+    assert not install.exists() and not Path('/usr/local/bin/zapime').exists()
+    assert subprocess.run(['docker','network','inspect','zapime_default'], env=env, capture_output=True).returncode != 0
+    copy_private_state(state, install)
+    # Restore the genuine database dump into a new volume and a new MinIO
+    # bucket. Only the installer's externally managed private state is copied.
+    bucket = 'zapime-ci-restored-local-' + os.urandom(6).hex()
+    config = install/'config.env'
+    lines = config.read_text().splitlines()
+    lines = [line for line in lines if not line.startswith('ZAPIME_S3_BUCKET=')]
+    config.write_text('\n'.join(lines) + '\nZAPIME_S3_BUCKET=' + bucket + '\n')
+    command('docker', 'network', 'create', '--label', 'com.docker.compose.project=zapime',
+            '--label', 'com.docker.compose.network=default', 'zapime_default')
+    command('docker', 'network', 'connect', 'zapime_default', 'zapime-object-test')
+    network = json.loads(command('docker', 'network', 'inspect', 'zapime_default', capture=True))[0]
+    gateways = [item['Gateway'] for item in network['IPAM']['Config'] if item.get('Gateway')]
+    assert len(gateways) == 1
+    create_bucket(bucket)
+    with ZipFile(delivery/'runtime/zapime-runtime.zip') as package:
+        manifest = json.loads(package.read('manifest.json'))
+    pin = sha256((delivery/'runtime/release-public.pem').read_bytes()).hexdigest()
+    args = ['bash', str(delivery/'bootstrap.sh'), '--install', '--bundle', str(delivery/'runtime'),
+            '--version', manifest['version'], '--key-sha256', pin, '--', '--existing-proxy',
+            '--image-archive', str(delivery/'images.tar'), '--restore', str(backup)]
+    restore_env = dict(env, CURL_CA_BUNDLE=str(ca_bundle), SSL_CERT_FILE=str(ca_bundle),
+                       NO_PROXY='127.0.0.1', no_proxy='127.0.0.1')
+    origin = 'https://127.0.0.1'
+    with proxy(cert, key, 'unused.example.test', None, {}, gateways[0]):
+        installed = subprocess.run(args, env=restore_env, stdin=subprocess.DEVNULL, capture_output=True,
+                                   check=True, timeout=600)
+        assert b'HTTPS [PASS]' in installed.stdout and b'App Link [PASS]' in installed.stdout
+        assert not (install/'owner.json').exists()
+        assert (install/'builtin/admin.json').read_bytes() == (state/'builtin/admin.json').read_bytes()
+        assert (install/'console-secrets/master.key').read_bytes() == (state/'console-secrets/master.key').read_bytes()
+        def query(sql):
+            return command('docker','compose','--env-file',str(install/'config.env'),'-f',
+                           str(install/'current/services/sync/compose.yml'),'exec','-T','db','psql','-U','zapime','-Atc',sql,capture=True).strip()
+        assert query('SELECT count(*) FROM zapime_console_sessions') == '0'
+        assert query('SELECT count(*) FROM zapime_local_tokens') == '0'
+        assert query('SELECT count(*) FROM zapime_devices WHERE revoked_at IS NOT NULL') == '1'
+        assert query('SELECT bootstrap_account FROM zapime_local_settings WHERE id=1') == account
+        assert query("SELECT md5(password_hash) FROM zapime_local_accounts WHERE username='synthetic-admin'") == password_digest
+        status, _, _ = browser_request(opener, origin+'/console/api/session')
+        assert status == 401
+        status, _, _ = browser_request(browser(cert), origin+'/console/api/local/reset',
+            json.dumps({'token': token, 'password': 'SyntheticReplacement-password123'}).encode(),
+            {'Origin': origin, 'Content-Type': 'application/json'})
+        assert status in (400, 401, 403, 409)
+        local_admin_login(cert, origin, account, {account, pending}, False)
+        assert query('SELECT count(*) FROM zapime_console_sessions') == '1'
+    print('PASS signed local account backup/restore: fresh database and bucket, same account UUID/password/key, browser cookie revoked and pending reset token unusable', flush=True)
+
+
+def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
     """One controlling terminal; transcript stays bounded/private, never printed."""
     import pty
     import termios
@@ -171,6 +302,7 @@ def run_pty(command, env, prompts, ready, timeout=600):
                 except OSError:
                     chunk = b''
                 buffer = (buffer + chunk)[-128 * 1024:]
+                assert all(value.encode() not in buffer for value in hidden_values), 'secret appeared in terminal transcript'
             for index, (prompt, answer) in enumerate(prompts):
                 if index not in observed and prompt.encode() in buffer:
                     observed.add(index)
@@ -240,9 +372,9 @@ def proxy(cert, key, issuer_host, oidc_port, release_files, gateway):
                 self.end_headers()
                 self.wfile.write(release_files[self.path])
                 return
-            if host == issuer_host:
+            if host == issuer_host and oidc_port:
                 target = f'http://127.0.0.1:{oidc_port}'
-            elif self.path.startswith(('/console/', '/.well-known/zapime-deploy/')) or self.path == '/healthz':
+            elif self.path.startswith(('/console/', '/.well-known/zapime-deploy/')) or self.path in ('/healthz','/.well-known/assetlinks.json'):
                 target = 'http://127.0.0.1:8787'
             else:
                 self.send_error(404)
@@ -355,24 +487,26 @@ os.execv(settings['docker'],[settings['docker'],*arguments])
 '''
 
 
-def _exercise(root, install, parent_work, env, command, cleanup):
+def _exercise(root, install, parent_work, env, command, cleanup, external, delivery=None):
     require_ci(install)
     assert not install.exists() and not Path('/usr/local/bin/zapime').exists()
     from sync_service_smoke import oidc_restore_probe
-    work = parent_work / 'wizard'
+    work = parent_work / ('wizard-signed' if delivery is not None else 'wizard-external' if external else 'wizard-builtin')
     work.mkdir(mode=0o700)
-    oidc = oidc_restore_probe('prepare', work, transport='loopback-https')
-    issuer_host = urllib.parse.urlsplit(oidc['issuer']).hostname
     origin = 'https://127.0.0.1'
-    selected = dict(oidc, origin=origin)
-    selected_file = work / 'selected.json'
-    selected_file.write_text(json.dumps(selected))
-    oidc_folder = work / 'provider'
-    oidc_folder.mkdir()
-    for name in ('package.json', 'package-lock.json', 'issuer.mjs', 'install-wizard-issuer.mjs'):
-        shutil.copy2(root / 'scripts/fixtures/a3-oidc' / name, oidc_folder / name)
-    subprocess.run(['npm', 'ci', '--prefix', str(oidc_folder), '--ignore-scripts', '--no-audit', '--no-fund'],
-                   check=True, stdout=subprocess.DEVNULL)
+    issuer_host = 'unused.example.test'
+    if external:
+        oidc = oidc_restore_probe('prepare', work, transport='loopback-https')
+        issuer_host = urllib.parse.urlsplit(oidc['issuer']).hostname
+        selected = dict(oidc, origin=origin)
+        selected_file = work / 'selected.json'
+        selected_file.write_text(json.dumps(selected))
+        oidc_folder = work / 'provider'
+        oidc_folder.mkdir()
+        for name in ('package.json', 'package-lock.json', 'issuer.mjs', 'install-wizard-issuer.mjs'):
+            shutil.copy2(root / 'scripts/fixtures/a3-oidc' / name, oidc_folder / name)
+        subprocess.run(['npm', 'ci', '--prefix', str(oidc_folder), '--ignore-scripts', '--no-audit', '--no-fund'],
+                       check=True, stdout=subprocess.DEVNULL)
     cert, key, ca_bundle = [work / name for name in ('proxy-cert.pem', 'proxy-key.pem', 'test-ca-bundle.pem')]
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
                     '-subj', '/CN=ZapIME isolated wizard', '-addext',
@@ -434,6 +568,12 @@ def _exercise(root, install, parent_work, env, command, cleanup):
         'printf "%s  %s\\n" "$2" "$t" | sha256sum -c - >/dev/null; '
         'bash "$t" --wizard --ref "$1"', 'zapime-ci-wizard', source, bootstrap_sha]
     one_line = shlex.join(invocation)
+    if delivery is not None:
+        with ZipFile(delivery / 'runtime/zapime-runtime.zip') as package:
+            manifest = json.loads(package.read('manifest.json'))
+        assert manifest['source'] == checkout and not external
+        source = checkout
+        one_line = 'cd -- ' + shlex.quote(str(delivery)) + ' && ' + (delivery / 'INSTALL.txt').read_text()
     prompts = [
         ('HTTPS domain (hostname only): ', '127.0.0.1'),
         ('HTTPS mode [caddy/tunnel] (tunnel): ', ''),
@@ -442,6 +582,14 @@ def _exercise(root, install, parent_work, env, command, cleanup):
         ('R2 jurisdiction [default/eu/us/fedramp] (default): ', ''),
         ('R2 Access Key ID: ', '2' * 32),
         ('R2 Secret Access Key: ', '3' * 64),
+        ('Administrator username: ', LOCAL_USERNAME),
+        ('Administrator password: ', LOCAL_PASSWORD),
+        ('Confirm administrator password: ', LOCAL_PASSWORD),
+        ('Open user registration? [y/N]: ', 'y'),
+        ('Enable external sign-in (OIDC)? [y/N]: ', 'y' if external else ''),
+    ]
+    if external:
+        prompts.extend([
         ('OIDC issuer HTTPS URL: ', oidc['issuer']),
         ('OIDC authorization HTTPS endpoint: ', oidc['issuer'] + '/auth'),
         ('OIDC token HTTPS endpoint: ', oidc['issuer'] + '/token'),
@@ -451,25 +599,52 @@ def _exercise(root, install, parent_work, env, command, cleanup):
         ('Verified administrator subject: ', oidc['subject']),
         ('OIDC client secret (Enter for public PKCE client): ', ''),
         ('Configure password reset adapter? [y/N]: ', ''),
-    ]
-    provider = subprocess.Popen(['node', str(oidc_folder / 'install-wizard-issuer.mjs'), str(work), str(selected_file)],
-                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ])
+    prompts.append(('Android APK certificate SHA-256 (Enter if not signed yet): ', APK_SIGNER))
+    provider = None
     try:
-        deadline = time.monotonic() + 20
-        while not (work / 'provider-status.json').exists():
-            assert provider.poll() is None and time.monotonic() < deadline, 'synthetic provider startup failed'
-            time.sleep(0.05)
-        provider_status = json.loads((work / 'provider-status.json').read_text())
-        with private_dns(install, issuer_host), proxy(cert, key, issuer_host, provider_status['port'], {}, gateway):
+        provider_port = None
+        if external:
+            provider = subprocess.Popen(['node', str(oidc_folder / 'install-wizard-issuer.mjs'), str(work), str(selected_file)],
+                                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 20
+            while not (work / 'provider-status.json').exists():
+                assert provider.poll() is None and time.monotonic() < deadline, 'synthetic provider startup failed'
+                time.sleep(0.05)
+            provider_port = json.loads((work / 'provider-status.json').read_text())['port']
+        with (private_dns(install, issuer_host) if external else nullcontext()), proxy(cert, key, issuer_host, provider_port, {}, gateway):
             opened = []
+            def query(sql):
+                return command('docker', 'compose', '--env-file', str(install / 'config.env'), '-f',
+                    str(install / 'current/services/sync/compose.yml'), 'exec', '-T', 'db', 'psql', '-U', 'zapime',
+                    '-Atc', sql, capture=True).strip()
             def ready():
-                binding = json.loads((install / 'oidc/binding.json').read_text())
-                opened.append(admin_login(cert, oidc['issuer'], origin, binding['account']))
-            observed = run_pty(one_line, test_env, prompts, ready)
+                local = query('SELECT bootstrap_account FROM zapime_local_settings WHERE id=1')
+                assert re.fullmatch(r'[0-9a-f-]{36}', local)
+                accounts = {local}
+                if external:
+                    binding = json.loads((install / 'oidc/binding.json').read_text())
+                    assert binding['account'] != local
+                    accounts.add(binding['account'])
+                    opened.append(admin_login(cert, oidc['issuer'], origin, binding['account'], accounts))
+                else:
+                    assert not (install / 'oidc/binding.json').exists()
+                opened.append(local_admin_login(cert, origin, local, accounts, external))
+                status, _, body = browser_request(browser(cert), origin+'/.well-known/assetlinks.json')
+                links = json.loads(body)
+                fingerprint = ':'.join(APK_SIGNER[i:i+2].upper() for i in range(0,64,2))
+                assert status == 200 and len(links) == 1 and links[0]['target']['package_name'] == 'org.zapime.android'
+                assert links[0]['target']['sha256_cert_fingerprints'] == [fingerprint]
+            observed = run_pty(one_line, test_env, prompts, ready, hidden_values=(LOCAL_PASSWORD,))
             assert all(index in observed for index in range(len(prompts)))
             assert (work / 'storage-adapter.json').is_file() and opened
-            preserved = [install / name for name in ('config.env', 'oidc/binding.json', 'oidc/android.json',
-                                                    'console-key.json')]
+            preserved = [install / name for name in ('config.env', 'builtin/android.json', 'builtin/windows.json', 'builtin/admin.json',
+                                                    'console-key.json', 'external-login.choice')]
+            if external:
+                preserved += [install / name for name in ('oidc/binding.json', 'oidc/android.json')]
+            assert json.loads((install/'external-login.choice').read_text()) == {'enabled': external}
+            assert json.loads((install/'builtin/android.json').read_text())['authorization'] == origin+'/console/auth/authorize'
+            assert json.loads((install/'builtin/windows.json').read_text())['token_endpoint'] == origin+'/console/auth/token'
             # The actual key filenames are taken from the generated protected
             # configuration below, never guessed or copied into the transcript.
             receipt = json.loads((install / 'console-key.json').read_text())
@@ -480,39 +655,58 @@ def _exercise(root, install, parent_work, env, command, cleanup):
             master = secret_dir / Path(receipt['file']).name
             assert sha256(master.read_bytes()).hexdigest() == receipt['sha256']
             original = {str(path): sha256(path.read_bytes()).hexdigest() for path in preserved}
-            installed_source = command('git', '-C', str(install / 'current'), 'rev-parse', 'HEAD', capture=True).strip()
+            assert all(LOCAL_PASSWORD.encode() not in path.read_bytes() for path in preserved)
+            if delivery is not None:
+                installed_source = json.loads((install/'current/manifest.json').read_text())['source']
+            else:
+                installed_source = command('git', '-C', str(install / 'current'), 'rev-parse', 'HEAD', capture=True).strip()
             assert installed_source == source
             def database_identity():
-                return command('docker', 'compose', '--env-file', str(install / 'config.env'), '-f',
-                    str(install / 'current/services/sync/compose.yml'), 'exec', '-T', 'db', 'psql', '-U', 'zapime',
-                    '-Atc', 'SELECT (SELECT count(*) FROM zapime_accounts),'
+                return query('SELECT (SELECT count(*) FROM zapime_accounts),'
                     '(SELECT count(*) FROM zapime_oidc_subjects),'
                     '(SELECT count(*) FROM zapime_console_sessions),'
-                    '(SELECT count(*) FROM zapime_devices)', capture=True).strip()
+                    '(SELECT count(*) FROM zapime_devices),'
+                    '(SELECT count(*) FROM zapime_local_accounts),'
+                    '(SELECT registration_enabled FROM zapime_local_settings WHERE id=1),'
+                    '(SELECT oidc_enabled FROM zapime_local_settings WHERE id=1),'
+                    "(SELECT md5(password_hash) FROM zapime_local_accounts WHERE username='synthetic-admin')")
             identities = database_identity()
-            assert identities == '1|1|1|1'
+            prefix = '2|2|2|2|1|t|t|' if external else '1|1|1|1|1|t|f|'
+            assert identities.startswith(prefix) and re.fullmatch('[0-9a-f]{32}', identities[len(prefix):])
+            assert query("SELECT count(*) FROM zapime_local_accounts WHERE password_hash LIKE '$argon2id$%' AND is_admin") == '1'
             repeated = run_pty(one_line, test_env, [], lambda: None)
             assert 'ready' in repeated and 'login' not in repeated
             assert all(sha256(Path(path).read_bytes()).hexdigest() == digest for path, digest in original.items())
             assert database_identity() == identities
             config_names = [line.split('=', 1)[0] for line in (install / 'config.env').read_text().splitlines() if '=' in line]
             assert len(config_names) == len(set(config_names))
-            status = json.loads((work / 'provider-status.json').read_text())
-            assert not status['failed'] and all(status[name] >= 1 for name in ('authorization', 'login', 'consent', 'token'))
+            if external:
+                status = json.loads((work / 'provider-status.json').read_text())
+                assert not status['failed'] and all(status[name] >= 1 for name in ('authorization', 'login', 'consent', 'token'))
             print(f'PASS wizard source: {source}; installer SHA256 {bootstrap_sha}; checked-out source {checkout}', flush=True)
-            print('PASS wizard: empty configuration, one actual raw.githubusercontent.com digest-checked source command in PTY, real OAuth S256/code/token/callback/admin HTTP, stable key/config/account on repeat', flush=True)
+            if external:
+                print('PASS wizard: optional external OAuth S256/code/token/callback/admin HTTP alongside independent local accounts', flush=True)
+            elif delivery is not None:
+                print('PASS signed package INSTALL.txt: local password admin HTTP, no external OIDC, stable key/config/account/password on repeat, exact App Link', flush=True)
+            else:
+                print('PASS wizard: empty configuration, one actual raw.githubusercontent.com digest-checked source command in PTY, local password admin HTTP without configured OIDC, stable key/config/account/password on repeat, exact App Link', flush=True)
             print('SCOPE wizard fixture: synthetic R2 inputs verified before protected MinIO adapter; local CA and private Docker-gateway HTTPS only; no Cloudflare R2/Tunnel account tested', flush=True)
+            if delivery is not None:
+                staged = stage_local_restore(install, work, command, query, opened[-1], origin)
+        if delivery is not None:
+            restore_local_preview(install, work, delivery, command, cleanup, env, cert, key, ca_bundle, opened[-1], staged)
     finally:
-        provider.terminate()
-        try:
-            provider.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            provider.kill()
-            provider.wait(timeout=5)
+        if provider:
+            provider.terminate()
+            try:
+                provider.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                provider.kill()
+                provider.wait(timeout=5)
         cleanup()
 
 
-def exercise(root, install, parent_work, env, command, cleanup):
+def exercise_one(root, install, parent_work, env, command, cleanup, external, delivery=None):
     require_ci(install)
     inspect = ['docker', 'network', 'inspect', 'zapime_default']
     before = subprocess.run(inspect, env=env, capture_output=True)
@@ -520,7 +714,7 @@ def exercise(root, install, parent_work, env, command, cleanup):
         raise RuntimeError('wizard requires its own absent Compose network')
     failure = None
     try:
-        return _exercise(root, install, parent_work, env, command, cleanup)
+        return _exercise(root, install, parent_work, env, command, cleanup, external, delivery)
     except BaseException as problem:
         failure = problem
         raise
@@ -541,3 +735,9 @@ def exercise(root, install, parent_work, env, command, cleanup):
             if failure is None:
                 raise
             failure.add_note('The isolated wizard resource cleanup also failed; original error retained.')
+
+
+def exercise(root, install, parent_work, env, command, cleanup, delivery):
+    exercise_one(root, install, parent_work, env, command, cleanup, external=False)
+    exercise_one(root, install, parent_work, env, command, cleanup, external=True)
+    exercise_one(root, install, parent_work, env, command, cleanup, external=False, delivery=delivery)

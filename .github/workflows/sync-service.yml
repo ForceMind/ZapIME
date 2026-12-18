@@ -66,6 +66,10 @@ jobs:
           test -z "$(gofmt -l .)"
           go test -race -count=1 -v ./... | tee ../../sync-service-tests.log
           go vet ./...
+      - name: Check console authentication and installation wizard
+        run: |
+          node --test services/sync/internal/syncapi/consoleweb/app.test.cjs
+          sudo python3 -B -m unittest discover -s scripts -p test_console_setup.py -v
       - name: Verify container build
         run: docker build -t zapime-sync:ci services/sync
       - name: Known Go vulnerability gate

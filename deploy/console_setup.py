@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Configure account login and Console from the installer's private terminal.
+"""Configure local account login and the optional external identity provider.
 
-The calling installer holds its installation lock. No provider account,
-Tunnel, password reset request, database, or deployment is created here.
-The provider must issue RFC9068 RS256 access tokens for the configured
-resource/client, with zapime.device_enrollment scope and at most five minutes
-of validity. Its browser client must support Authorization Code + PKCE S256.
+The calling installer holds its installation lock. Initial administrator
+credentials are read with terminal echo disabled and sent to the service CLI
+over stdin. External providers use the existing public Code + PKCE policy.
 """
 
 import argparse
@@ -19,6 +17,7 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 import stat
+import subprocess
 import sys
 import tempfile
 import urllib.request
@@ -32,6 +31,8 @@ from android_account_login_config import origin as https_origin
 MAX_PLAN = 128 * 1024
 KEY_RECEIPT = "console-key.json"
 PENDING = "console-setup.pending.json"
+EXTERNAL_CHOICE = "external-login.choice"
+ADMIN_RECEIPT = "builtin/admin.json"
 
 
 class Terminal:
@@ -87,7 +88,7 @@ def settings(root):
             continue
         key, value = line.split("=", 1)
         key = key.strip()
-        if key == "ZAPIME_HOST" or key.startswith(("ZAPIME_OIDC_", "ZAPIME_CONSOLE_")):
+        if key in {"ZAPIME_HOST", "ZAPIME_BUILTIN_ACCOUNTS", "ZAPIME_ASSETLINKS"} or key.startswith(("ZAPIME_OIDC_", "ZAPIME_CONSOLE_")):
             if key in values:
                 raise ValueError("duplicate managed configuration")
             values[key] = dotenv_decode(value)
@@ -301,8 +302,7 @@ def publish(root, plan, signer, require_existing=False):
     sync_directory(root)
 
 
-def configure(root, signer="", terminal=None, require_existing=False):
-    terminal = terminal or Terminal()
+def installation(root):
     if root.is_symlink() or not root.is_dir():
         raise ValueError("installation root invalid")
     root = root.absolute()
@@ -317,6 +317,12 @@ def configure(root, signer="", terminal=None, require_existing=False):
     https_origin(origin)
     if not host or "/" in host:
         raise ValueError("installation host invalid")
+    return root, origin, values
+
+
+def configure(root, signer="", terminal=None, require_existing=False):
+    terminal = terminal or Terminal()
+    root, origin, values = installation(root)
     print("Console callback: " + origin + "/console/auth/callback", flush=True)
     pending = root / PENDING
     if pending.exists() or pending.is_symlink():
@@ -388,17 +394,178 @@ def configure(root, signer="", terminal=None, require_existing=False):
     print("Console configuration [READY]", flush=True)
 
 
+def builtin_configure(root, signer=""):
+    root, origin, values = installation(root)
+    if values.get("ZAPIME_CONSOLE_ORIGIN") and values["ZAPIME_CONSOLE_ORIGIN"] != origin:
+        raise ValueError("existing console origin differs from the deployment")
+    updates = master_key(root, values)
+    updates["ZAPIME_CONSOLE_ORIGIN"] = origin
+    state = root / "builtin"
+    state.mkdir(mode=0o700, exist_ok=True)
+    info = state.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        raise ValueError("local account state permissions invalid")
+    issuer = origin + "/account"
+    authorization = origin + "/console/auth/authorize"
+    token = origin + "/console/auth/token"
+    android = {"issuer": issuer, "authorization": authorization, "token": token,
+               "resource": origin, "client_id": "zapime-native", "sync_server": origin,
+               "callback": origin + "/account-login/callback"}
+    windows = {"issuer": issuer, "authorization_endpoint": authorization, "token_endpoint": token,
+               "audience": origin, "client_id": "zapime-native", "server": origin,
+               "user_center": origin + "/console/"}
+    for name, value in (("android.json", android), ("windows.json", windows)):
+        path = state / name
+        if path.exists() or path.is_symlink():
+            if private_json(path, 8192) != value:
+                raise ValueError("existing local account client configuration differs")
+        else:
+            create_only(path, oidc.json_bytes(value), 0o600)
+    if signer:
+        compact = signer.replace(":", "").upper()
+        if not re.fullmatch(r"[0-9A-F]{64}", compact):
+            raise ValueError("APK signer invalid")
+        fingerprint = ":".join(compact[i:i + 2] for i in range(0, 64, 2))
+        asset_data = oidc.json_bytes([{"relation": [oidc.RELATION], "target": {
+            "namespace": "android_app", "package_name": "org.zapime.android",
+            "sha256_cert_fingerprints": [fingerprint]}, "relation_extensions": {oidc.RELATION: {
+                "dynamic_app_link_components": [{"/": "/account-login/callback"}, {"/": "*", "exclude": True}]}}}])
+        asset_path = state / ("assetlinks-" + hashlib.sha256(asset_data).hexdigest() + ".json")
+        previous = values.get("ZAPIME_ASSETLINKS")
+        if previous and Path(previous).is_file() and oidc.read_limited(Path(previous), 8192) == asset_data:
+            asset_path = Path(previous)
+        else:
+            oidc.atomic_write(asset_path, asset_data, 0o444)
+        # The public association is mounted directly from its exact path.
+        updates["ZAPIME_ASSETLINKS"] = str(asset_path)
+    lines, _ = settings(root)
+    if (all(values.get(name) == value for name, value in updates.items())
+            and values.get("ZAPIME_BUILTIN_ACCOUNTS") == "1" and values.get("ZAPIME_OIDC_AUTO_ENROLL") == "1"):
+        return
+    names = set(updates) | {"ZAPIME_BUILTIN_ACCOUNTS", "ZAPIME_OIDC_AUTO_ENROLL"}
+    lines = [line for line in lines if line.split("=", 1)[0].strip() not in names]
+    lines.extend(name + "=" + dotenv_quote(value) for name, value in updates.items())
+    lines += ["ZAPIME_BUILTIN_ACCOUNTS=1", "ZAPIME_OIDC_AUTO_ENROLL=1"]
+    oidc.atomic_write(root / "config.env", ("\n".join(lines) + "\n").encode())
+
+
+def provision_cli(root, compose_file, command, data=None):
+    # Credentials are streamed to the trusted local container, not passed in
+    # arguments, environment variables, terminal output or a file.
+    argv = ["docker", "compose", "--env-file", str(root / "config.env"), "-f", str(compose_file),
+            "run", "--rm", "--no-deps", "-T", "sync", command]
+    result = subprocess.run(argv, input=None if data is None else oidc.json_bytes(data),
+                            stdin=subprocess.DEVNULL if data is None else None,
+                            capture_output=True, timeout=120)
+    if result.returncode or len(result.stdout) > 8192:
+        raise ValueError("local administrator service command rejected")
+    identity = json.loads(result.stdout)
+    if not isinstance(identity, dict) or type(identity.get("ready")) is not bool:
+        raise ValueError("local administrator response invalid")
+    if identity["ready"]:
+        exact_uuid(identity.get("account_id"))
+    elif identity.get("account_id"):
+        raise ValueError("local administrator response inconsistent")
+    return identity
+
+
+def optional_external(root, signer, terminal):
+    marker = root / EXTERNAL_CHOICE
+    configured = root / "oidc/binding.json"
+    pending = root / PENDING
+    # Existing provider bindings and interrupted external setup retain their
+    # original account/key checks, without silently binding by email.
+    if any(path.exists() or path.is_symlink() for path in (configured, pending)):
+        configure(root, signer, terminal=terminal)
+        enabled = True
+    elif marker.exists() or marker.is_symlink():
+        if private_json(marker, 1024) != {"enabled": False}:
+            raise ValueError("selected external identity configuration missing")
+        return False
+    else:
+        answer = terminal.ask("Enable external sign-in (OIDC)? [y/N]: ").lower()
+        if answer not in {"", "n", "y"}:
+            raise ValueError("select y or n")
+        enabled = answer == "y"
+        if enabled:
+            configure(root, signer, terminal=terminal)
+    selection = {"enabled": enabled}
+    if marker.exists() or marker.is_symlink():
+        previous = private_json(marker, 1024)
+        if previous != selection:
+            # The operator explicitly provided an external binding after a
+            # local-only setup. It was validated above; retain the new choice.
+            if previous != {"enabled": False} or not enabled:
+                raise ValueError("external sign-in selection changed unexpectedly")
+            oidc.atomic_write(marker, oidc.json_bytes(selection))
+    else:
+        create_only(marker, oidc.json_bytes(selection), 0o600)
+    return enabled
+
+
+def bootstrap_builtin(root, compose_file, signer="", terminal=None):
+    terminal = terminal or Terminal()
+    root, _, values = installation(root)
+    if values.get("ZAPIME_BUILTIN_ACCOUNTS") != "1":
+        raise ValueError("local account configuration is incomplete")
+    status = provision_cli(root, compose_file, "local-admin-status")
+    receipt = root / ADMIN_RECEIPT
+    previous = private_json(receipt, 1024) if receipt.exists() or receipt.is_symlink() else None
+    if previous is not None and (not status["ready"] or previous != {"account_id": status.get("account_id")}):
+        raise ValueError("original local administrator is missing or differs; restore the original database")
+    if status["ready"]:
+        # A successful bootstrap follows the external choice. Subsequent
+        # installations leave the administrator, password and settings intact.
+        if any(path.exists() or path.is_symlink() for path in (root / "oidc/binding.json", root / PENDING, root / EXTERNAL_CHOICE)):
+            optional_external(root, signer, terminal)
+        if previous is None:
+            create_only(receipt, oidc.json_bytes({"account_id": status["account_id"]}), 0o600)
+        print("Local administrator [READY]", flush=True)
+        return status
+    username = terminal.ask("Administrator username: ")
+    password = terminal.ask("Administrator password: ", secret=True)
+    confirmation = terminal.ask("Confirm administrator password: ", secret=True)
+    if password != confirmation:
+        raise ValueError("administrator password confirmation differs")
+    answer = terminal.ask("Open user registration? [y/N]: ").lower()
+    if answer not in {"", "n", "y"}:
+        raise ValueError("select y or n")
+    enabled = optional_external(root, signer, terminal)
+    if not signer and not settings(root)[1].get("ZAPIME_ASSETLINKS"):
+        signer = terminal.ask("Android APK certificate SHA-256 (Enter if not signed yet): ").strip()
+        if signer:
+            builtin_configure(root, signer)
+    status = provision_cli(root, compose_file, "bootstrap-local-admin", {
+        "username": username, "password": password, "registration_open": answer == "y",
+        "oidc_enabled": enabled})
+    if not status["ready"]:
+        raise ValueError("administrator bootstrap did not complete")
+    if provision_cli(root, compose_file, "local-admin-status").get("account_id") != status["account_id"]:
+        raise ValueError("administrator bootstrap could not be verified")
+    create_only(receipt, oidc.json_bytes({"account_id": status["account_id"]}), 0o600)
+    print("Local administrator [READY]", flush=True)
+    return status
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--android-signer", default="")
     parser.add_argument("--require-existing-account", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--builtin-prepare", action="store_true")
+    action.add_argument("--bootstrap-admin", type=Path, metavar="COMPOSE_FILE")
     args = parser.parse_args()
     try:
         if sys.platform != "linux" or os.geteuid() != 0:
             raise ValueError("root Linux installer required")
-        configure(args.root, args.android_signer, require_existing=args.require_existing_account)
-    except (OSError, ValueError, TypeError, KeyError, EOFError, KeyboardInterrupt, getpass.GetPassWarning) as failure:
+        if args.builtin_prepare:
+            builtin_configure(args.root, args.android_signer)
+        elif args.bootstrap_admin:
+            bootstrap_builtin(args.root, args.bootstrap_admin, args.android_signer)
+        else:
+            configure(args.root, args.android_signer, require_existing=args.require_existing_account)
+    except (OSError, ValueError, TypeError, KeyError, EOFError, KeyboardInterrupt, getpass.GetPassWarning, subprocess.TimeoutExpired) as failure:
         print("Console configuration rejected (" + type(failure).__name__ + "). Existing key/configuration retained; check inputs or restore the original key.", file=sys.stderr)
         return 1
     return 0

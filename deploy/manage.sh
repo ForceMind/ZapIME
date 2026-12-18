@@ -42,7 +42,7 @@ show_status() {
 }
 
 doctor() {
-  local host instance code result=0
+  local host instance code result=0 assetlinks
   local_health || result=1
   host=$(sed -n 's/^ZAPIME_HOST=//p' "$ZAPIME_ENV_FILE")
   instance=$(sed -n 's/^ZAPIME_INSTALLATION_ID=//p' "$ZAPIME_ENV_FILE")
@@ -50,14 +50,24 @@ doctor() {
       "https://$host/.well-known/zapime-deploy/$instance") || code=0
   if [[ $code == 204 ]]; then echo 'Public HTTPS [PASS]'
   else echo 'Public HTTPS [PENDING] Check DNS and reverse proxy routing.'; result=1; fi
-  if [[ -f $root/oidc/android.json ]]; then
+  if grep -Fxq 'ZAPIME_BUILTIN_ACCOUNTS=1' "$ZAPIME_ENV_FILE"; then
+    "${compose[@]}" exec -T sync zapime-sync local-admin-status |
+      python3 -I -c 'import json,sys; d=json.load(sys.stdin); print("Local administrator [READY]" if d.get("ready") is True else "Local administrator [PENDING]"); sys.exit(d.get("ready") is not True)' || result=1
+    echo 'Local client configuration: /opt/zapime/builtin/android.json and /opt/zapime/builtin/windows.json'
+  elif [[ -f $root/oidc/android.json ]]; then
     echo 'OIDC [CONFIGURED] Browser login requires the signed Android candidate.'
-    if [[ -f $root/oidc/assetlinks.json && $code == 204 ]] &&
+  else
+    echo 'OIDC [PENDING]'; result=1
+  fi
+  if [[ -f $root/builtin/android.json || -f $root/oidc/android.json ]]; then
+    assetlinks=$(sed -n 's/^ZAPIME_ASSETLINKS=//p' "$ZAPIME_ENV_FILE")
+    if [[ $assetlinks == \'*\' ]]; then assetlinks=${assetlinks:1:${#assetlinks}-2}; fi
+    if [[ $assetlinks == "$root/"* && -f $assetlinks && $code == 204 ]] &&
       curl --connect-timeout 3 --max-time 5 --fail --silent --max-filesize 8192 -w '\n%{http_code}' "https://$host/.well-known/assetlinks.json" |
-        python3 -c 'import json,sys; body,status=sys.stdin.read(8200).rsplit("\n",1); sys.exit(status != "200" or json.loads(body) != json.load(open(sys.argv[1])))' "$root/oidc/assetlinks.json" 2>/dev/null; then
+        python3 -c 'import json,sys; body,status=sys.stdin.read(8200).rsplit("\n",1); sys.exit(status != "200" or json.loads(body) != json.load(open(sys.argv[1])))' "$assetlinks" 2>/dev/null; then
       echo 'Android App Link [PASS]'
     else echo 'Android App Link [PENDING]'; result=1; fi
-  else echo 'OIDC [PENDING]'; result=1; fi
+  fi
   return "$result"
 }
 

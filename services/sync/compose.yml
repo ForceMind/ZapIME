@@ -28,6 +28,10 @@ services:
       ZAPIME_OIDC_JWKS_FILE: ${ZAPIME_OIDC_JWKS_FILE:-}
       ZAPIME_OIDC_AUTO_ENROLL: ${ZAPIME_OIDC_AUTO_ENROLL:-0}
       ZAPIME_CONSOLE_ORIGIN: ${ZAPIME_CONSOLE_ORIGIN:-}
+      ZAPIME_BUILTIN_ACCOUNTS: ${ZAPIME_BUILTIN_ACCOUNTS:-0}
+      ZAPIME_LOCAL_MAIL_ENDPOINT: ${ZAPIME_LOCAL_MAIL_ENDPOINT:-}
+      ZAPIME_LOCAL_MAIL_TOKEN: ${ZAPIME_LOCAL_MAIL_TOKEN:-}
+      ZAPIME_ASSETLINKS_FILE: /run/zapime-assetlinks.json
       ZAPIME_CONSOLE_AUTHORIZATION_ENDPOINT: ${ZAPIME_CONSOLE_AUTHORIZATION_ENDPOINT:-}
       ZAPIME_CONSOLE_TOKEN_ENDPOINT: ${ZAPIME_CONSOLE_TOKEN_ENDPOINT:-}
       ZAPIME_CONSOLE_CLIENT_SECRET: ${ZAPIME_CONSOLE_CLIENT_SECRET:-}
@@ -56,6 +60,11 @@ services:
       - type: bind
         source: ${ZAPIME_OIDC_PUBLIC_JWKS:-./oidc-disabled.json}
         target: /run/zapime-oidc.json
+        read_only: true
+        bind: {create_host_path: false, selinux: z}
+      - type: bind
+        source: ${ZAPIME_ASSETLINKS:-./assetlinks-disabled.json}
+        target: /run/zapime-assetlinks.json
         read_only: true
         bind: {create_host_path: false, selinux: z}
       # Disabled installations use the existing harmless state directory.

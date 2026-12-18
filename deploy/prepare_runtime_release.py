@@ -64,10 +64,14 @@ def prepare(args):
             ' bash "$stage/bootstrap.sh" --install --bundle "$1/runtime"'
             ' --version "$3" --key-sha256 "$4" -- --image-archive "$1/images.tar"'
         )
-        command = f'sudo bash -c {shlex.quote(launcher_command)} zapime-install "$PWD" {bootstrap_digest} {args.version} {pin}'
+        parameters = f'zapime-install "$PWD" {bootstrap_digest} {args.version} {pin}'
+        fresh = f'bash -c {shlex.quote(launcher_command + " --wizard")} {parameters}'
+        command = f'if (( EUID == 0 )); then {fresh}; else sudo {fresh}; fi'
         (package / "INSTALL.txt").write_text(command + "\n", encoding="utf-8", newline="\n")
+        upgrade = f'sudo bash -c {shlex.quote(launcher_command)} {parameters}'
+        (package / "UPGRADE.txt").write_text(upgrade + "\n", encoding="utf-8", newline="\n")
         output.mkdir(mode=0o700)
-        for name in ("runtime", "images.tar", "bootstrap.sh", "INSTALL.txt"):
+        for name in ("runtime", "images.tar", "bootstrap.sh", "INSTALL.txt", "UPGRADE.txt"):
             (package / name).rename(output / name)
     print(f"Source commit: {commit}\nBootstrap SHA-256: {bootstrap_digest}\nRelease public key SHA-256: {pin}")
     print(f"Release directory: {output}")
