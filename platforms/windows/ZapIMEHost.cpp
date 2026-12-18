@@ -127,6 +127,7 @@ class Host {
     Json view,config,proposed=nullptr;
     uint64_t editorEpoch=0;
     zaprank::Worker ranking;
+    std::shared_ptr<zaprank::Forecast> forecast;
     Json run(const Json &op){
         auto text=op.dump();
         auto buffer=zapime_request(engine,reinterpret_cast<const uint8_t*>(text.data()),text.size());
@@ -170,6 +171,7 @@ class Host {
             proposed={{"op","learn"},{"code",previousCode},{"text",chosen},{"exact",exact}};
         rows.project(view,personal,library);
         view.erase("complete");
+        if(!proposed.is_null()&&settings.snapshot().learning)view["predict"]=true;
         if(personal&&active.learning&&settings.snapshot().learning&&rows.available&&rows.rankablePrefix()>=2&&
            view.value("caret",SIZE_MAX)==view.value("code","").size())
             // The composition already supplies sentence context. Do not ask
@@ -179,7 +181,7 @@ class Host {
         return view;
 #else
         Json result=Json::object();
-        for(auto key:{"code","generation","commit","preedit","candidates","caret","rank"})
+        for(auto key:{"code","generation","commit","preedit","candidates","caret","rank","predict"})
             if(view.contains(key))result[key]=view.at(key);
         return result;
 #endif
@@ -257,6 +259,16 @@ public:
         if(action=="learn"){
             if(proposed.is_null()||in.at("generation")!=view.at("generation"))return false;
             auto ack=std::move(proposed);proposed=nullptr;
+            try{
+                const auto prefs=settings.snapshot();
+                if(view.value("predict",false)&&prefs.learning&&active.revision==prefs.revision&&
+                   in.contains("context")&&in.contains("editor")){
+                    auto window=reinterpret_cast<HWND>(in.at("editor").get<uintptr_t>());
+                    DWORD pid=0;
+                    if(GetWindowThreadProcessId(window,&pid)&&pid==owner)
+                        forecast=ranking.predict(window,prefs.revision,in.at("context").get<std::string>());
+                }
+            }catch(...){forecast.reset();}
             return library.post([ack,revision=active.revision]{zapset::learn(ack,revision);});
         }
         if(action=="quickKey"){
@@ -277,6 +289,7 @@ public:
         if(action=="engine"){
             auto &op=in.at("operation");
             const auto &name=op.at("op");
+            if(name!="key"||!in.value("personal",false)||!view.value("code","").empty())forecast.reset();
             if(name!="view"&&name!="reset"&&name!="key"&&name!="command"&&name!="select"&&name!="caret")
                 throw std::runtime_error("unsupported operation");
             if(name=="view")return view;
@@ -289,6 +302,7 @@ public:
             if(out.contains("error"))ui.post([](Popup &p){p.update.reset();});
             return out;
         }
+        auto prior=std::move(forecast);
         if(action!="show"&&action!="quick"&&action!="notice")throw std::runtime_error("invalid action");
         auto window=reinterpret_cast<HWND>(in.at("editor").get<uintptr_t>());
         DWORD pid=0;
@@ -325,6 +339,9 @@ public:
                 if(sentence){
                     if(!zaprank::sentenceTails(words,count,tails,prefix))count=0;
                     else initial=zaprank::firstFrame(tails,count,prefix);
+                }else if(rows.entries.front().single){
+                    if(prior)initial=prior->pick(window,settings.snapshot().revision,
+                        in.at("context").get_ref<const std::string&>(),words,count);
                 }else initial=zaprank::firstFrame(words,count,widen(in.at("context").get_ref<const std::string&>()));
             }catch(...){initial=0;count=0;}
         }

@@ -571,6 +571,24 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     void traceStage(uintptr_t stage){
         if(signalWindow)SetPropW(signalWindow,L"ZapIME.Stage",reinterpret_cast<HANDLE>(stage));
     }
+    // Called only for eligible rankings and verified commits under the same edit lock.
+    void addContext(TfEditCookie cookie,ITfContext *context,ITfRange *range,HWND focus,Json &frame){
+        ComPtr<ITfRange> left;
+        LONG moved=0;ULONG count=0;WCHAR prefix[32]{};
+        if(range->Clone(&left)==S_OK&&left->Collapse(cookie,TF_ANCHOR_START)==S_OK&&
+           SUCCEEDED(left->ShiftStart(cookie,-32,&moved,nullptr))&&moved<=0&&moved>=-32&&
+           SUCCEEDED(left->GetText(cookie,0,prefix,32,&count))&&count<=32){
+            // Keep only this sentence's contiguous Han suffix. Do not send
+            // numbers, URLs, control characters or text across a line break.
+            auto start=count;
+            while(start&&prefix[start-1]>=0x3400&&prefix[start-1]<=0x9fff)--start;
+            char utf8[96]{};
+            auto n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,prefix+start,
+                      static_cast<int>(count-start),utf8,sizeof(utf8),nullptr,nullptr);
+            if(focus==GetFocus()&&frame.at("epoch")==epoch&&context==activeContext.Get())
+                frame["context"]=std::string(utf8,n);
+        }
+    }
     void showCandidates(TfEditCookie cookie,ITfContext *context,ITfRange *range,bool mode=false) {
         traceStage(3);
         if(!mode&&(!composing()||view.at("candidates").empty())){hide();return;}
@@ -591,26 +609,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         Json frame={{"action","show"},{"editor",reinterpret_cast<uintptr_t>(focus)},{"epoch",epoch},
               {"rect",{a.x,a.y,b.x,b.y}},{"generation",view.at("generation")},
               {"mode",mode?(english?"英":"中"):""}};
-        // Read only ambiguous full spellings, inside this edit lock. The range
-        // starts at the preedit, including after a partial selection.
         if(!mode&&personalComposition&&composition&&view.value("rank",false)&&
-           context==activeContext.Get()&&focus==GetFocus()&&canUseLibrary(cookie,context,range)){
-            ComPtr<ITfRange> left;
-            LONG moved=0;ULONG count=0;WCHAR prefix[32]{};
-            if(range->Clone(&left)==S_OK&&left->Collapse(cookie,TF_ANCHOR_START)==S_OK&&
-               SUCCEEDED(left->ShiftStart(cookie,-32,&moved,nullptr))&&moved<=0&&moved>=-32&&
-               SUCCEEDED(left->GetText(cookie,0,prefix,32,&count))&&count<=32){
-                // Keep only this sentence's contiguous Han suffix. Do not send
-                // numbers, URLs, control characters or text across a line break.
-                auto start=count;
-                while(start&&prefix[start-1]>=0x3400&&prefix[start-1]<=0x9fff)--start;
-                char utf8[96]{};
-                auto n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,prefix+start,
-                          static_cast<int>(count-start),utf8,sizeof(utf8),nullptr,nullptr);
-                if(focus==GetFocus()&&frame.at("epoch")==epoch&&context==activeContext.Get())
-                    frame["context"]=std::string(utf8,n);
-            }
-        }
+           context==activeContext.Get()&&focus==GetFocus()&&canUseLibrary(cookie,context,range))
+            addContext(cookie,context,range,focus,frame);
         call(frame);
         traceStage(richEdit?7:6);
     }
@@ -937,7 +938,15 @@ public:
         view=std::move(next);
         if(personalComposition&&operation.at("op")=="select"&&!op.contains("mark")&&!prefix.empty()&&
            preedit.empty()&&owner==GetFocus()&&canUseLibrary(cookie,context,caret.Get())){
-            try{call({{"action","learn"},{"generation",view.at("generation")}});}catch(...){}
+            try{
+                Json ack={{"action","learn"},{"generation",view.at("generation")}};
+                if(view.value("predict",false)){
+                    ack["editor"]=reinterpret_cast<uintptr_t>(owner);
+                    ack["epoch"]=stamp;
+                    addContext(cookie,context,caret.Get(),owner,ack);
+                }
+                if(owner==GetFocus()&&context==activeContext.Get()&&stamp==epoch)call(ack);
+            }catch(...){}
         }
         if(!composition&&!pendingTerm.empty()&&owner==GetFocus()&&personalComposition)
             PostMessageW(signalWindow,manageMessage,epoch,0);

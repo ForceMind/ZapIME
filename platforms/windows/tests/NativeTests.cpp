@@ -151,6 +151,24 @@ int main(){
             zaplib::PersonalRows rows;
             rows.initialize(state);
             require(rows.singles.at("了")=="le"&&rows.rankablePrefix()>=5,"single reading metadata");
+            {
+                auto editor=GetDesktopWindow();
+                const std::string context="任务完成";
+                zaprank::Forecast next(editor,1,context);
+                std::vector<std::wstring> words;
+                for(size_t i=0;i<5;++i)words.push_back(zapipc::widen(rows.entries[i].text));
+                require(next.pick(editor,1,context,words,5)==0,"no wait for unfinished prediction");
+                auto predicted=zaprank::score({{"resources",(base/L"EngineResources"/L"Ranking").u8string()},
+                                            {"words",Json::array()},{"context",context},{"stage","predict"}});
+                require(predicted.at("prediction").size()<=128,"bounded prediction");
+                next.fill(predicted);
+                require(next.pick(editor,1,context,words,5)==4,"predict before first letter");
+                require(!next.pick(nullptr,1,context,words,5)&&!next.pick(editor,2,context,words,5)&&
+                        !next.pick(editor,1,"我明天再",words,5)&&!next.pick(editor,1,context,words,1),
+                        "stale editor, settings, context or ineligible rows");
+                std::swap(words[0],words[1]);
+                require(next.pick(editor,1,context,words,5)==4,"prediction overrides learned order");
+            }
             Json lookup={{"rows",Json::array()},{"version",1},{"single_scores",{{"了",3}}}};
             rows.applyLookup(state,lookup);
             require(rows.entries[0].text=="了"&&rows.entries[0].source==4&&rows.entries[0].single,
