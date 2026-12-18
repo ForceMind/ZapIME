@@ -28,6 +28,42 @@ type localInput struct {
 	External     *bool  `json:"oidc_enabled"`
 }
 
+// Native registration must not create a browser session. Login grants only
+// a short-lived identity; device enrollment still requires a separate request.
+func (api *API) nativePassword(ctx context.Context, w http.ResponseWriter, op string, dec *json.Decoder, source string) error {
+	if op == "native-register" {
+		var in struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+			Email    string `json:"email"`
+		}
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+			return ErrInvalid
+		}
+		if err := api.Store.LimitLocalOperation(ctx, "register", source); err != nil {
+			return err
+		}
+		if _, err := api.Store.RegisterLocalAccount(ctx, api.local.issuer, in.Username, in.Email, in.Password); err != nil {
+			return err
+		}
+		write(w, 200, map[string]bool{"ok": true})
+		return nil
+	}
+	var in struct {
+		Login    string `json:"login"`
+		Password string `json:"password"`
+	}
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+		return ErrInvalid
+	}
+	a, err := api.Store.AuthenticateLocal(ctx, api.local.issuer, in.Login, in.Password, source)
+	if err != nil {
+		return err
+	}
+	api.writeNativeIdentity(w, a.Subject, a.Epoch, time.Now())
+	return nil
+}
+
 func localRequestSource(r *http.Request) string {
 	host, _, e := net.SplitHostPort(r.RemoteAddr)
 	if e != nil {
@@ -53,7 +89,11 @@ func (api *API) serveLocal(ctx context.Context, w http.ResponseWriter, r *http.R
 	if !strings.HasPrefix(r.URL.Path, prefix) {
 		return false
 	}
-	err := api.localRequest(ctx, w, r, strings.TrimPrefix(r.URL.Path, prefix))
+	op := strings.TrimPrefix(r.URL.Path, prefix)
+	err := api.localRequest(ctx, w, r, op)
+	if errors.Is(err, ErrLimit) && (strings.HasPrefix(op, "native-") || op == "forgot") {
+		w.Header().Set("Retry-After", "600")
+	}
 	if errors.Is(err, ErrLocalUsernameTaken) || errors.Is(err, ErrLocalEmailTaken) {
 		write(w, 409, map[string]string{"error": err.Error()})
 	} else if err != nil {
@@ -63,6 +103,17 @@ func (api *API) serveLocal(ctx context.Context, w http.ResponseWriter, r *http.R
 }
 func (api *API) localRequest(ctx context.Context, w http.ResponseWriter, r *http.Request, op string) error {
 	l, s := api.local, api.Store
+	if op == "native-config" {
+		if r.Method != "GET" || r.URL.RawQuery != "" || r.ContentLength != 0 {
+			return ErrInvalid
+		}
+		open, err := s.LocalRegistrationEnabled(ctx)
+		if err != nil {
+			return err
+		}
+		write(w, 200, map[string]any{"origin": api.Console.Origin, "protocol": 1, "registration_open": open, "mail_enabled": l.mailURL != "", "oidc_enabled": api.externalOn(ctx)})
+		return nil
+	}
 	if op == "config" && r.Method == "GET" {
 		client := ""
 		if r.URL.RawQuery != "" {
@@ -97,6 +148,9 @@ func (api *API) localRequest(ctx context.Context, w http.ResponseWriter, r *http
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
+	if op == "native-login" || op == "native-register" {
+		return api.nativePassword(ctx, w, op, dec, localRequestSource(r))
+	}
 	var in localInput
 	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
 		return ErrInvalid

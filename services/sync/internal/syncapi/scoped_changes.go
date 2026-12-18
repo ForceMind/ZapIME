@@ -7,7 +7,7 @@ import (
 )
 
 func scopedKind(kind int) bool {
-	return kind == 1 || kind == 3 || kind == 4
+	return kind == 1 || kind == 3 || kind == 4 || kind == 5
 }
 
 // Older inline changes include their kind, but immutable object references
