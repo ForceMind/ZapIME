@@ -366,6 +366,9 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     open();mouse(quick(),-88,26);
     HWND m=nullptr;wait([&]{m=manager();return m!=nullptr;},"launch_manager");
     struct Close {HWND m;~Close(){if(manager()==m)PostMessageW(m,WM_CLOSE,0,0);}} close{m};
+    DWORD managerPid=0;
+    GetWindowThreadProcessId(m,&managerPid);
+    zapipc::Handle managerProcess(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,managerPid));
     auto rows=[&](int n){return prop(m,L"ZapIME.LibraryRows")==static_cast<uintptr_t>(n+1);};
     auto button=[&](HWND panel,int id){
         std::cout<<"library_probe control="<<id<<"\n";
@@ -392,6 +395,9 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     try{
         wait([&]{return !IsWindow(clearDialog)&&rows(0)&&list("clip").empty()&&list("favorite").size()==1;},"clear_clip");
     }catch(...){
+        DWORD exitCode=0;
+        if(managerProcess&&GetExitCodeProcess(managerProcess.h,&exitCode))
+            std::cout<<"library_probe manager_exit_code=0x"<<std::hex<<exitCode<<std::dec<<"\n";
         std::cout<<"library_probe clear_manager="<<IsWindow(m)<<" dialog="<<IsWindow(clearDialog)
                  <<" page="<<prop(m,L"ZapIME.LibraryPage")<<" rows_plus_one="<<prop(m,L"ZapIME.LibraryRows")
                  <<" clips="<<list("clip").size()<<" favorites="<<list("favorite").size()<<"\n";

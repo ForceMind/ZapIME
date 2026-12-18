@@ -23,6 +23,7 @@ namespace zaplib {
 namespace {
 constexpr UINT readyMessage=WM_APP+192;
 constexpr UINT accountReadyMessage=WM_APP+193;
+constexpr UINT confirmMessage=WM_APP+194;
 constexpr UINT_PTR searchTimer=1, expiryTimer=2, updateTimer=3, accountTimer=4;
 constexpr wchar_t managerClass[]=L"ZapIME.LibraryManager", dialogClass[]=L"ZapIME.LibraryDialog";
 constexpr int wordNav=101, clipNav=102, primary=103, search=104, tab0=105, tab1=106, tab2=107;
@@ -2171,7 +2172,14 @@ class Manager {
     }
     void command(HWND hwnd,int id,int notification){
         if(hwnd==dialog){
-            if(id==dlgSave)commitDialog();
+            // A confirmation destroys its own button and restores focus to the
+            // TSF edit. Finish dispatching the button click first. Posting to
+            // this dialog also discards the action if it has since closed.
+            if(id==dlgSave&&notification==BN_CLICKED){
+                if(dialogEdit)commitDialog();
+                else if(!PostMessageW(hwnd,confirmMessage,0,0))
+                    throw std::runtime_error("queue confirmation");
+            }
             if(id==dlgCancel)closeDialog(true);
             if(id==dlgDuplicate&&!duplicateId.empty()){
                 auto duplicate=duplicateId;
@@ -2330,6 +2338,7 @@ class Manager {
             return 0;
         case readyMessage:if(main)complete();return 0;
         case accountReadyMessage:if(main)completeAccount();return 0;
+        case confirmMessage:if(hwnd==dialog&&!dialogEdit)commitDialog();return 0;
         case WM_CLOSE:if(main){if(!dialog)DestroyWindow(hwnd);}else closeDialog(true);return 0;
         case WM_DESTROY:
             if(main){
