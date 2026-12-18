@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Two disposable password providers, one unconfigured test-only APK."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -81,7 +81,7 @@ def local_gateway(leaf, key):
 
 
 @contextmanager
-def site(folder, report, role, username, password, route):
+def site(folder, report, role, username, password, route, pair):
     db = os.environ["ZAPIME_TEST_DATABASE_URL"]
     require(db == "postgres://postgres:zapime-a3-ci-only@localhost:5432/zapime_a3_test?sslmode=disable",
             "unexpected_database")
@@ -98,7 +98,9 @@ def site(folder, report, role, username, password, route):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    with route(folder, port, role, report) as origin:
+    if pair:
+        port, assigned = pair[0 if role == "site_a" else 1]
+    with (nullcontext(assigned) if pair else route(folder, port, role, report)) as origin:
         require(re.fullmatch(r"https://(?:[a-z0-9-]+\.trycloudflare\.com|a3-oidc\.example\.test|return-a3\.example\.test)", origin), "origin")
         key = folder / role
         key.write_bytes(secrets.token_bytes(32))
@@ -147,7 +149,7 @@ def site(folder, report, role, username, password, route):
             query("DROP SCHEMA " + schema + " CASCADE")
 
 
-def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=None):
+def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=None, pair=None):
     identity = verify(adb, api)
     require(not adb.shell("pm", "path", MAIN_PACKAGE, check=False), "existing_installation")
     marker = "/data/local/tmp/s7-" + identity + ".xml"
@@ -213,8 +215,8 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         require(count("automatic_devices") == 1, "missing_device")
 
     stage("temporary_sites")
-    with site(folder, report, "site_a", username, first, route) as (a, count_a), \
-            site(folder, report, "site_b", username, second, route) as (b, count_b):
+    with site(folder, report, "site_a", username, first, route, pair) as (a, count_a), \
+            site(folder, report, "site_b", username, second, route, pair) as (b, count_b):
         require(a != b, "distinct_sites")
         verify(adb, api)
         try:
@@ -264,14 +266,14 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
             report["app_removed"] = True
 
 
-if __name__ == "__main__":
+def main(pair=None):
     report = {"status": "FAIL", "cleanup": {}}
     try:
         api = int(sys.argv[1])
         require(api in (35, 36), "unsupported_emulator")
         with tempfile.TemporaryDirectory(prefix="s7-private-") as tmp:
-            exercise(Path(tmp), report, api, Adb([str(shutil.which("adb")), "-s", "emulator-5554"]))
-        require(len(report["cleanup"]) == 4 and report["app_removed"] and report["site_a_stopped"] and report["site_b_stopped"] and all(report["cleanup"].values()), "cleanup_incomplete")
+            exercise(Path(tmp), report, api, Adb([str(shutil.which("adb")), "-s", "emulator-5554"]), pair=pair)
+        require(len(report["cleanup"]) == (0 if pair else 4) and report["app_removed"] and report["site_a_stopped"] and report["site_b_stopped"] and all(report["cleanup"].values()), "cleanup_incomplete")
         report["status"] = "PASS"
     except Rejected as error:
         report["failure"] = str(error)
@@ -280,4 +282,8 @@ if __name__ == "__main__":
     finally:
         print(json.dumps(report))
         (OUTPUT / "s7-report.json").write_text(json.dumps(report))
-    sys.exit(0 if report["status"] == "PASS" else 1)
+    return 0 if report["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

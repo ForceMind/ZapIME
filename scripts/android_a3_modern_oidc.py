@@ -75,7 +75,7 @@ def read_https(origin, path):
 
 
 @contextmanager
-def tunnel(work, port, role, report):
+def tunnel(work, port, role, report, attempts=3):
     cleanup = report["cleanup"]
     setup = report.setdefault("tunnel_setup", {}).setdefault(role, {})
 
@@ -89,7 +89,7 @@ def tunnel(work, port, role, report):
                 child.wait(timeout=5)
         cleanup[role + "_process_stopped"] = child.poll() is not None
 
-    for attempt in range(1, 4):
+    for attempt in range(1, attempts + 1):
         setup["attempts"] = attempt
         logfile = work / f"{role}-{attempt}.cloudflared"
         with logfile.open("w+b") as log:
@@ -126,7 +126,7 @@ def tunnel(work, port, role, report):
                     else "edge_unavailable" if re.search(rb"\b50[0234]\b|service unavailable", diagnostics)
                     else "client_exited" if child.returncode else "assignment_timeout"
                 )
-                if attempt == 3:
+                if attempt == attempts or setup['last_start_error'] == 'rate_limited':
                     raise
                 time.sleep(2 * attempt)
                 continue
@@ -307,7 +307,7 @@ def recovery_picker(report, adb, marker, status, recovery_file, code, docs_packa
     submit(code)
 
 
-def run(report, adb, api, identity, work):
+def run(report, adb, api, identity, work, pair=None):
     cleanup = report["cleanup"]
     marker = f"/data/local/tmp/zapime-a3-modern-{api}-{identity}.xml"
     fixture_file = f"/sdcard/Download/ZapIME-recovery-{api}-{identity}.bin"
@@ -323,8 +323,11 @@ def run(report, adb, api, identity, work):
 
     with ExitStack() as resources:
         report["stage"] = "temporary_public_https"
-        login = resources.enter_context(tunnel(work, port, "login", report))
-        fallback = resources.enter_context(tunnel(work, port, "return", report))
+        if pair:
+            (port, login), (return_port, fallback) = pair
+        else:
+            login = resources.enter_context(tunnel(work, port, "login", report))
+            fallback = resources.enter_context(tunnel(work, port, "return", report))
         require(login != fallback, "temporary_hosts_not_distinct")
         client = "zapime-ci-" + secrets.token_hex(16)
         report["stage"] = "test_apk_build"
@@ -336,6 +339,8 @@ def run(report, adb, api, identity, work):
             work, report, OUTPUT / "sync-host-fixture", mode, login, client))
         environment = dict(os.environ, ZAPIME_A3_PUBLIC_PORT=str(port), ZAPIME_A3_PUBLIC_ISSUER=login,
                            ZAPIME_A3_PUBLIC_RETURN=fallback, ZAPIME_A3_PUBLIC_CLIENT=client)
+        if pair:
+            environment["ZAPIME_A3_RETURN_PORT"] = str(return_port)
         _, status = resources.enter_context(issuer(
             work, "-", "-", fingerprint, OUTPUT / "oidc-account.test", mode, bridge, environment))
         report["stage"] = "public_fixture_route_boundaries"
@@ -414,7 +419,7 @@ def run(report, adb, api, identity, work):
             }
 
 
-def main():
+def main(pair=None):
     api = int(sys.argv[1])
     report = {"api_level": api, "source_sha": os.environ.get("GITHUB_SHA", ""), "status": "FAIL",
               "verified_domain": "NOT RUN", "verified_browser_callback": "NOT RUN", "picker_cancel": "NOT RUN",
@@ -425,8 +430,8 @@ def main():
         adb = Adb([str(shutil.which("adb")), "-s", "emulator-5554"])
         identity = guard(adb, api)
         with tempfile.TemporaryDirectory(prefix="a3-modern-private-") as temporary:
-            run(report, adb, api, identity, Path(temporary))
-        require(len(report["cleanup"]) == 8 and all(report["cleanup"].values()), "modern_a3_cleanup_incomplete")
+            run(report, adb, api, identity, Path(temporary), pair)
+        require(len(report["cleanup"]) == (4 if pair else 8) and all(report["cleanup"].values()), "modern_a3_cleanup_incomplete")
         report.pop("stage", None)
         report["status"] = "PASS"
     except Rejected as failure:

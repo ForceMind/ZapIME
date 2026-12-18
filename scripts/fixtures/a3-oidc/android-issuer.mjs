@@ -448,4 +448,9 @@ function handler(req, res) {
 }
 const server = publicPort ? createHttpServer(handler)
   : createHttpsServer({ cert: readFileSync(cert), key: readFileSync(key), minVersion: 'TLSv1.2' }, handler);
+if (publicPort && process.env.ZAPIME_A3_RETURN_PORT) {
+  const port = Number(process.env.ZAPIME_A3_RETURN_PORT);
+  assert.ok(Number.isInteger(port) && port > 1024 && port <= 65535 && port !== publicPort);
+  createHttpServer(handler).listen(port, '127.0.0.1');
+}
 server.listen(publicPort, '127.0.0.1', record);
