@@ -28,12 +28,13 @@ class Element {
   get textContent() { return this.text + this.children.map((child) => child.textContent).join(""); }
   all() { return [this, ...this.children.flatMap((child) => child.all())]; }
 }
-function harness(admin = false) {
+function harness(admin = false, options = {}) {
   const root = new Element("div"); root.attrs.id = "app";
   const pending = []; const timers = new Map(); const events = {}; let timerID = 0; let uuidID = 0;
   const document = { createElement: (tag) => new Element(tag), createTextNode: (value) => new Element("#text", value), getElementById: (id) => root.all().find((node) => node.attrs.id === id), title: "", visibilityState: "visible", addEventListener: (type, callback) => { events[type] = callback; } };
-  const location = { pathname: admin ? "/console/admin/" : "/console/", assign: (url) => { location.assigned = url; } };
-  const context = vm.createContext({ document, location, Node: Element, URLSearchParams, AbortController, Intl, Date, TextEncoder, crypto: { randomUUID: () => `30000000-0000-4000-8000-${String(++uuidID).padStart(12, "0")}` },
+  const location = { origin: "https://sync.example", pathname: admin ? "/console/admin/" : "/console/", hash: options.hash || "", search: options.search || "", assign: (url) => { location.assigned = url; } };
+  const history = { replaceState: (_state, _title, url) => { location.replaced = url; location.hash = ""; } };
+  const context = vm.createContext({ document, location, history, Node: Element, URL, URLSearchParams, AbortController, Intl, Date, TextEncoder, crypto: { randomUUID: () => `30000000-0000-4000-8000-${String(++uuidID).padStart(12, "0")}` },
     fetch: (url, options) => new Promise((resolve, reject) => pending.push({ url, options, resolve, reject, done: false })),
     setTimeout: (callback, delay) => { timers.set(++timerID, { callback, delay }); return timerID; }, clearTimeout: (id) => timers.delete(id), window: { addEventListener: (type, callback) => { events[type] = callback; } } });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "app.js"), "utf8"), context);
@@ -425,4 +426,185 @@ test("clipboard text is concealed when its expiry passes during a pending write"
 test("decryption failure never becomes a fresh empty-account setup flow", async () => {
   const h = harness(); await h.respond("/session", identity()); await h.respond("/records?", { error: "storage_unavailable" }, 503);
   assert.match(h.text(), /资料暂时无法载入/); assert.doesNotMatch(h.text(), /词库还是空的|尚未启用网页管理/); assert.equal(h.button("启用网页资料管理"), undefined);
+});
+
+const localToken = "a".repeat(43);
+const localPassword = "synthetic-pass-12";
+const config = (extra = {}) => ({ enabled: true, registration_open: true, oidc_available: false, oidc_enabled: false, mail_enabled: false, client: "", ...extra });
+const localIdentity = (admin = false, extra = {}) => ({ ...identity(admin), local: true, username: admin ? "synthetic-admin" : "linzhou", email_present: false, email_verified: false, device_id: "console-device", ...extra });
+const localAccount = { account_id: accountA, username: "linzhou", local: true, banned: false, admin: false, authorized_devices: 2 };
+async function localLoginPage(extra = {}) {
+  const h = harness();
+  await h.respond("/session", { error: "unauthorized" }, 401);
+  await h.respond("/local/config", config(extra));
+  return h;
+}
+async function localAdmin(extra = {}) {
+  const h = harness(true);
+  await h.respond("/session", localIdentity(true));
+  await h.respond("/local/config", config(extra));
+  await h.respond("/admin/accounts?", { accounts: [localAccount], next_after: "" });
+  return h;
+}
+async function selectLocalAccount(h) {
+  h.find((node) => node.tag === "button" && node.textContent.startsWith("linzhou")).events.click(); await flush();
+}
+function latestBody(h, fragment) {
+  return JSON.parse(h.pending.filter((r) => r.url.includes(fragment) && r.options.method === "POST").at(-1).options.body);
+}
+test("local default login and registration use password fields without showing an unavailable external choice", async () => {
+  const h = await localLoginPage();
+  assert.match(h.text(), /登录闪电账号/);
+  assert.equal(h.find((v) => v.attrs.id === "local-password").attrs.type, "password");
+  assert.equal(h.button("使用外部账号登录（OIDC）"), undefined);
+  await h.click("立即注册");
+  h.input("local-login", "linzhou"); h.input("local-email", ""); h.input("local-password", "short"); await h.submit();
+  assert.match(h.text(), /12–128 个字符/);
+  assert.equal(h.pending.filter((r) => r.url.endsWith("/register")).length, 0);
+  h.input("local-password", localPassword); await h.submit(); await h.submit();
+  assert.deepEqual(latestBody(h, "/register"), { username: "linzhou", password: localPassword, email: "" });
+  assert.equal(h.pending.filter((r) => r.url.endsWith("/register")).length, 1);
+  await h.respond("/register", { ok: true });
+  await h.respond("/session", localIdentity());
+  await h.respond("/records?", page());
+  assert.match(h.text(), /linzhou/);
+  assert.equal(h.find((v) => v.attrs.id === "local-password"), undefined);
+});
+test("local login failure clears the password and retains the username; closed registration omits its link", async () => {
+  const h = await localLoginPage({ registration_open: false });
+  assert.equal(h.button("立即注册"), undefined);
+  h.input("local-login", "linzhou"); h.input("local-password", localPassword); await h.submit();
+  assert.deepEqual(latestBody(h, "/local/login"), { login: "linzhou", password: localPassword });
+  await h.respond("/local/login", { error: "unauthorized" }, 401);
+  assert.match(h.text(), /账号或密码不正确/);
+  assert.equal(h.document.getElementById("local-login").value, "linzhou");
+  assert.equal(h.document.getElementById("local-password").value, "");
+});
+test("native login bypasses old web session and allows only the original platform callback", async () => {
+  for (const client of ["windows", "android"]) {
+    const h = harness(false, { search: "?request=" + localToken });
+    assert.equal(h.pending.some((r) => r.url.includes("/session")), false);
+    await h.respond("/local/config?request=" + localToken, config({ client, oidc_enabled: true, oidc_available: true }));
+    assert.match(h.text(), client === "windows" ? /Windows 输入法/ : /Android 输入法/);
+    assert.equal(h.button("使用外部账号登录（OIDC）"), undefined);
+    h.input("local-login", "linzhou"); h.input("local-password", localPassword); await h.submit();
+    assert.equal(latestBody(h, "/local/login").request, localToken);
+    const redirect = client === "windows" ? "http://127.0.0.1:54321/callback?code=synthetic&state=synthetic" : "https://sync.example/account-login/callback?code=synthetic&state=synthetic";
+    await h.respond("/local/login", { ok: true, redirect });
+    assert.equal(h.location.assigned, redirect);
+    assert.equal(h.pending.some((r) => r.url.includes("/session")), false);
+  }
+  const denied = harness(false, { search: "?request=" + localToken });
+  await denied.respond("/local/config?request=", config({ client: "android" }));
+  denied.input("local-login", "linzhou"); denied.input("local-password", localPassword); await denied.submit();
+  await denied.respond("/local/login", { ok: true, redirect: "https://foreign.example/account-login/callback?code=synthetic" });
+  assert.equal(denied.location.assigned, undefined);
+  const invalid = harness(false, { search: "?request=malformed" });
+  assert.equal(invalid.pending.length, 0); assert.match(invalid.text(), /登录请求无效/);
+});
+test("OIDC stays available on configured ordinary web login and is never enabled by a failed config read", async () => {
+  const h = await localLoginPage({ oidc_enabled: true, oidc_available: true });
+  await h.click("使用外部账号登录（OIDC）"); assert.equal(h.location.assigned, "/console/auth/login");
+  const failed = harness(); await failed.respond("/session", { error: "unauthorized" }, 401); await failed.fail("/local/config");
+  assert.equal(failed.button("使用账号登录 →"), undefined);
+  assert.match(failed.text(), /暂时无法读取/);
+});
+test("forgot password supports configured mail and a reachable guidance path without mail", async () => {
+  const noMail = await localLoginPage(); await noMail.click("忘记密码？");
+  assert.match(noMail.text(), /联系管理员/);
+  assert.equal(noMail.button("发送重置邮件"), undefined);
+  const mail = await localLoginPage({ mail_enabled: true }); await mail.click("忘记密码？");
+  mail.input("local-login", "linzhou"); await mail.submit();
+  assert.deepEqual(latestBody(mail, "/forgot"), { login: "linzhou" });
+  await mail.respond("/forgot", { ok: true }); assert.match(mail.text(), /若账号符合条件/);
+});
+test("reset and verify capabilities stay out of page URLs and use explicit single POST bodies", async () => {
+  const reset = harness(false, { hash: "#reset=" + localToken });
+  assert.equal(reset.location.replaced, "/console/");
+  assert.equal(reset.pending.some((r) => r.url.includes(localToken)), false);
+  await reset.respond("/local/config", config());
+  reset.input("local-password", localPassword); reset.input("local-repeat", "different"); await reset.submit();
+  assert.match(reset.text(), /两次输入一致/);
+  assert.equal(reset.pending.filter((r) => r.url.endsWith("/reset")).length, 0);
+  reset.input("local-password", localPassword); reset.input("local-repeat", localPassword); await reset.submit();
+  assert.deepEqual(latestBody(reset, "/reset"), { token: localToken, password: localPassword });
+  await reset.respond("/reset", { ok: true });
+  assert.match(reset.text(), /密码已更新/);
+  assert.equal(reset.button("确认重置"), undefined);
+  const verify = harness(false, { hash: "#verify=" + localToken });
+  await verify.respond("/local/config", config()); await verify.submit();
+  assert.deepEqual(latestBody(verify, "/verify"), { token: localToken });
+  await verify.respond("/verify", { ok: true }); assert.match(verify.text(), /邮箱验证成功/);
+  assert.equal(verify.location.replaced, "/console/");
+});
+test("local administrator must confirm settings and target account operations; one-time link stays private", async () => {
+  const h = await localAdmin();
+  assert.equal(h.button("外部登录（OIDC）").disabled, true);
+  await h.click("开放注册");
+  assert.equal(h.pending.filter((r) => r.options.method === "POST").length, 0);
+  h.input("local-admin-password", localPassword); await h.submit();
+  assert.deepEqual(latestBody(h, "/settings"), { registration_open: false, oidc_enabled: false, password: localPassword });
+  await h.respond("/settings", { ok: true }); await h.respond("/local/config", config({ registration_open: false }));
+  assert.equal(h.button("开放注册").attrs["aria-checked"], "false");
+  await selectLocalAccount(h);
+  assert.match(h.text(), /普通用户.*已授权设备 2 台/);
+  await h.click("重置密码"); await h.click("签发一次性重置入口");
+  assert.equal(h.pending.filter((r) => r.url.endsWith("/reset-user")).length, 0);
+  h.input("admin-account-password", localPassword); await h.click("签发一次性重置入口");
+  assert.deepEqual(latestBody(h, "/reset-user"), { account_id: accountA, password: localPassword });
+  const reset = await h.respond("/reset-user", { ok: true, reset_url: "https://sync.example/console/#reset=" + localToken });
+  assert.equal(reset.options.headers["X-CSRF-Token"], "synthetic-csrf");
+  assert.equal(reset.options.headers["X-Console-Account-ID"], adminID);
+  assert.equal(h.document.getElementById("reset-url-result").value, "https://sync.example/console/#reset=" + localToken);
+  h.document.visibilityState = "hidden"; h.events.visibilitychange();
+  assert.equal(h.document.getElementById("reset-url-result"), undefined);
+  h.document.visibilityState = "visible"; h.events.visibilitychange(); await h.respond("/session", localIdentity(true));
+  assert.equal(h.document.getElementById("reset-url-result"), undefined);
+});
+test("local administrator creates ordinary accounts with a matching one-time set-password response", async () => {
+  const h = await localAdmin(); await h.click("＋ 创建用户");
+  h.input("create-username", "new-synthetic"); h.input("create-email", "");
+  h.input("local-admin-password", localPassword); await h.submit();
+  assert.deepEqual(latestBody(h, "/local/create"), { username: "new-synthetic", email: "", password: localPassword });
+  await h.respond("/local/create", { ok: true, reset_url: "https://foreign.example/console/#reset=" + localToken });
+  await h.respond("/admin/accounts?", { accounts: [localAccount], next_after: "" });
+  assert.equal(h.document.getElementById("reset-url-result"), undefined); assert.match(h.text(), /创建结果待核实/);
+});
+test("password confirmation rejection rechecks session before retaining protected state", async () => {
+  const h = await localAdmin(); await selectLocalAccount(h); await h.click("封禁账号");
+  h.input("admin-account-password", localPassword); await h.click("确认封禁");
+  assert.deepEqual(latestBody(h, "/ban"), { password: localPassword });
+  await h.respond("/ban", { error: "unauthorized" }, 401);
+  assert.match(h.text(), /资料已收起/);
+  await h.respond("/session", localIdentity(true));
+  assert.match(h.text(), /账号或密码不正确/);
+  assert.equal(h.document.getElementById("admin-account-password").value, "");
+  h.input("admin-account-password", localPassword); await h.click("确认封禁"); await h.respond("/ban", { error: "unauthorized" }, 401);
+  await h.respond("/session", { error: "unauthorized" }, 401);
+  assert.equal(h.button("封禁账号"), undefined);
+});
+test("local user can change password and request verification without exposing old credentials", async () => {
+  const h = harness(); await h.respond("/session", localIdentity(false, { email_present: true })); await h.respond("/local/config", config({ mail_enabled: true })); await h.respond("/records?", page());
+  await h.click("账号安全"); assert.match(h.text(), /未验证/);
+  await h.click("发送邮箱验证邮件"); await h.respond("/send-verification", { ok: true });
+  h.input("security-old-password", localPassword); h.input("security-new-password", "new-synthetic-password"); h.input("security-repeat-password", "new-synthetic-password");
+  await h.submit(); assert.deepEqual(latestBody(h, "/change"), { password: localPassword, new_password: "new-synthetic-password" });
+  await h.respond("/change", { ok: true });
+  assert.match(h.text(), /密码已更新/); assert.equal(h.button("账号安全"), undefined);
+});
+test("own device actions disable owner and current session, recheck the exact target after downline", async () => {
+  const h = harness(); await h.respond("/session", localIdentity()); await h.respond("/local/config", config()); await h.respond("/records?", page());
+  await h.click("账号安全"); await h.click("设备管理");
+  const expiry = new Date(Date.now() + 60000).toISOString();
+  const current = { id: "console-device", name: "网页会话", role: "member", expires_at: expiry };
+  const owner = { id: "owner-device", name: "原设备", role: "owner", expires_at: expiry };
+  const target = { id: "phone-device", name: "合成手机", role: "member", expires_at: expiry };
+  await h.respond("/devices?account_id=" + accountA, { devices: [current, owner, target] });
+  const buttons = h.root.all().filter((node) => node.tag === "button" && node.textContent === "下线设备");
+  assert.equal(buttons.length, 3); assert.equal(buttons[0].disabled, true); assert.equal(buttons[1].disabled, true); assert.equal(buttons[2].disabled, false);
+  buttons[2].events.click(); await flush(); assert.match(h.text(), /确认下线「合成手机」/);
+  h.input("device-password", localPassword); await h.click("确认下线");
+  assert.deepEqual(latestBody(h, "/signout"), { account_id: accountA, device_id: "phone-device", password: localPassword });
+  await h.respond("/signout", { ok: true }); await h.respond("/devices?account_id=" + accountA, { devices: [current, owner, { ...target, revoked_at: new Date().toISOString() }] });
+  assert.match(h.text(), /已撤销/); assert.match(h.text(), /已下线指定设备/);
 });

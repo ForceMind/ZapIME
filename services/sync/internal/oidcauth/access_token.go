@@ -35,6 +35,8 @@ func (p AccessPolicy) valid() bool {
 // Subject is a verified issuer-scoped identity. Account membership, device
 // authorization, and redemption of the token ID are separate checks.
 type Subject struct {
+	local                         bool
+	epoch                         int64
 	issuer, id, tokenID, audience string
 	expiresAt, issuedAt, authTime time.Time
 }
@@ -55,6 +57,7 @@ func (s Subject) RecentAuthentication(now time.Time) bool {
 }
 
 type accessClaims struct {
+	Epoch int64 `json:"credential_epoch"`
 	jwt.Claims
 	ClientID string           `json:"client_id"`
 	Scope    string           `json:"scope"`
@@ -114,7 +117,7 @@ func VerifyAccessToken(policy AccessPolicy, keys jose.JSONWebKeySet, wire string
 	if !now.Before(expires) || !issued.Before(expires) || expires.Sub(issued) > policy.MaxLifetime {
 		return Subject{}, ErrInvalidAccessToken
 	}
-	proof := Subject{issuer: claims.Issuer, id: claims.Subject, tokenID: claims.ID, audience: policy.Audience, expiresAt: expires, issuedAt: issued}
+	proof := Subject{epoch: claims.Epoch, issuer: claims.Issuer, id: claims.Subject, tokenID: claims.ID, audience: policy.Audience, expiresAt: expires, issuedAt: issued}
 	if claims.AuthTime != nil {
 		proof.authTime = claims.AuthTime.Time()
 	}

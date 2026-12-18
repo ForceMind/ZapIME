@@ -25,7 +25,7 @@ public final class PersonalDataActivity extends Activity {
         super.onCreate(state);
         LinearLayout page=Ui.page(this);
         TextView eyebrow=Ui.text(this,"ZAPIME  /  本机资料",12,Ui.BLUE);page.addView(eyebrow);TextView title=Ui.text(this,"你的常用，随手可用。",26,Ui.INK);title.setTypeface(null,android.graphics.Typeface.BOLD);title.setPadding(0,Ui.dp(this,14),0,Ui.dp(this,12));page.addView(title);
-        TextView note=Ui.text(this,"",13,Ui.MUTED);note.setText("保存在本机，离线可用。云同步仍在开发；收藏不受临时剪贴板过期影响。长按键盘候选可置顶。");page.addView(note);
+        TextView note=Ui.text(this,"",13,Ui.MUTED);note.setText("保存在本机，离线可用。启用账户同步后按已选范围同步；收藏不受临时剪贴板过期影响。长按键盘候选可置顶。");page.addView(note);
         status=Ui.text(this,"",13,Ui.BLUE);status.setPadding(0,Ui.dp(this,12),0,0);status.setText("正在打开本机资料…");page.addView(status);
         LinearLayout form=Ui.card(page);form.addView(Ui.text(this,"新增或编辑",18,Ui.INK));type=new Spinner(this);type.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"快捷短语","个人词库","候选置顶规则","永久收藏","本机剪贴板（保留7天）"}));form.addView(type);
         code=new EditText(this);code.setHint("编码，例如 wx / nihao；收藏可留空");code.setSingleLine(true);code.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);code.setContentDescription("personal-code");Ui.field(code);form.addView(code);
@@ -40,7 +40,7 @@ public final class PersonalDataActivity extends Activity {
         worker.execute(()->{try {ResourceInstaller.prepare(this);handle=NativeCore.open(new File(getFilesDir(),"zapime").getAbsolutePath(),false);if(handle==0)throw new IOException("open_failed");refresh();}catch(Exception|LinkageError error){message("资料打开失败，请重新进入。");}});
     }
     private void message(String value){main.post(()->{if(!closed)status.setText(value);});}
-    private JSONObject request(JSONObject input)throws Exception {if(handle==0)throw new IOException("not_ready");JSONObject result=new JSONObject(NativeCore.request(handle,input.toString()));if(result.has("error"))throw new IOException(result.optString("error"));return result;}
+    private JSONObject request(JSONObject input)throws Exception {if(handle==0)throw new IOException("not_ready");JSONObject result=new JSONObject(NativeCore.request(handle,input.toString()));if(result.has("error"))throw new IOException(result.optString("error"));if("personal_edit".equals(input.optString("op")))ForegroundSync.dataChanged();return result;}
     private void refresh()throws Exception {
         JSONArray records=request(new JSONObject().put("op","personal_reload")).getJSONArray("records");
         main.post(()->{if(closed)return;rows.removeAllViews();status.setText("已保存 "+records.length()+" 条 · 本机数据");

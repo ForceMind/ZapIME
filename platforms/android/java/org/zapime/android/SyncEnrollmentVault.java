@@ -38,15 +38,21 @@ final class SyncEnrollmentVault {
         final AccountLoginProtocol.Config config;
         private final byte[] binding;
         final String subjectFingerprint;
+        final String displayName;
 
         Scope(AccountLoginProtocol.Config config, UUID account, String subjectFingerprint) throws SyncHttp.Failure {
+            this(config,account,subjectFingerprint,null);
+        }
+        Scope(AccountLoginProtocol.Config config,UUID account,String subjectFingerprint,String displayName) throws SyncHttp.Failure {
             if (config == null || account == null || account.equals(new UUID(0, 0))
-                    || subjectFingerprint == null || !subjectFingerprint.matches("[0-9a-f]{64}")) {
+                    || subjectFingerprint == null || !subjectFingerprint.matches("[0-9a-f]{64}")
+                    || displayName!=null&&!displayName.matches("[a-z0-9][a-z0-9._-]{2,63}")) {
                 throw new SyncHttp.Failure("login_response");
             }
             this.account = account;
             this.config = config;
             this.subjectFingerprint = subjectFingerprint;
+            this.displayName=displayName;
             binding = hash(String.join("\n", "ZapIME/enrollment-scope/v1", config.syncServer.toString(),
                     config.issuer.toString(), config.resource.toString(), config.clientId, account.toString(),
                     subjectFingerprint).getBytes(StandardCharsets.UTF_8));
@@ -122,6 +128,25 @@ final class SyncEnrollmentVault {
 
     static Pending prepareAutomatic(Context context, Scope scope) throws IOException {
         return prepare(context, scope, "Android", true);
+    }
+
+    /** Reached only from explicit authentication of the same account after a
+     * server denial of the previously verified credential. A replacement
+     * created before an interrupted promotion is reused. */
+    static Pending prepareReplacement(Context context, Scope scope, UUID revoked) throws IOException {
+        worker();
+        synchronized (SyncEnrollmentVault.class) {
+            try (Pending current = loadLocked(context,scope,true)) {
+                if (current != null && !current.id.equals(revoked)) return prepareAutomatic(context,scope);
+                if (current != null) SyncSecrets.forgetAutomaticDevice(context,scope.account);
+                try {
+                    keyStore().deleteEntry(signingAlias(scope.account,true));
+                } catch (GeneralSecurityException failure) {
+                    throw new IOException("sync_enrollment_key");
+                }
+            }
+            return prepareAutomatic(context,scope);
+        }
     }
 
     private static Pending prepare(Context context, Scope scope, String name, boolean automatic) throws IOException {

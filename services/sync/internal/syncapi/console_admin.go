@@ -13,11 +13,15 @@ import (
 )
 
 type consoleAccount struct {
-	AccountID   string    `json:"account_id"`
-	DisplayName string    `json:"display_name"`
-	Banned      bool      `json:"banned"`
-	CreatedAt   time.Time `json:"created_at"`
-	Revision    int64     `json:"revision"`
+	Admin             *bool     `json:"admin,omitempty"`
+	AuthorizedDevices int       `json:"authorized_devices"`
+	Username          string    `json:"username,omitempty"`
+	Local             bool      `json:"local,omitempty"`
+	AccountID         string    `json:"account_id"`
+	DisplayName       string    `json:"display_name"`
+	Banned            bool      `json:"banned"`
+	CreatedAt         time.Time `json:"created_at"`
+	Revision          int64     `json:"revision"`
 }
 
 func (api *API) serveConsoleAdmin(ctx context.Context, w http.ResponseWriter, r *http.Request) bool {
@@ -50,13 +54,21 @@ func (api *API) serveConsoleAdmin(ctx context.Context, w http.ResponseWriter, r 
 		failure(w, ErrInvalid)
 		return true
 	}
-	var empty struct{}
+	var empty struct {
+		Password string `json:"password"`
+	}
 	if err = decode(w, r, &empty); err != nil {
 		failure(w, err)
 		return true
 	}
 	switch parts[1] {
 	case "ban", "unban":
+		if api.local != nil && actor.Issuer == api.local.issuer {
+			if err = api.confirmPassword(ctx, r, actor, empty.Password); err != nil {
+				failure(w, err)
+				return true
+			}
+		}
 		if parts[0] == actor.AccountID {
 			failure(w, ErrForbidden)
 			return true
@@ -72,7 +84,9 @@ func (api *API) serveConsoleAdmin(ctx context.Context, w http.ResponseWriter, r 
 		if err == nil {
 			err = consoleAuditTx(ctx, tx, actor, parts[0], "account."+parts[1])
 		}
-		if err == nil && banned {
+		if err == nil && banned && api.local != nil {
+			err = InvalidateLocalCredentialsTx(ctx, tx, parts[0])
+		} else if err == nil && banned {
 			_, err = tx.ExecContext(ctx, `UPDATE zapime_devices SET revoked_at=COALESCE(revoked_at,now()) WHERE account_id=$1 AND id IN (SELECT device_id FROM zapime_console_sessions WHERE account_id=$1)`, parts[0])
 			if err == nil {
 				_, err = tx.ExecContext(ctx, `DELETE FROM zapime_console_sessions WHERE account_id=$1`, parts[0])
@@ -123,8 +137,10 @@ func (api *API) consoleAccounts(ctx context.Context, w http.ResponseWriter, r *h
 	defer tx.Rollback()
 	// The directory exposes registered local accounts only. No arbitrary IdP
 	// query, provider token, or user text is included in the response.
-	rows, err := tx.QueryContext(ctx, `SELECT a.id::text,a.disabled_at IS NOT NULL,a.created_at,a.revision FROM zapime_accounts a
-	WHERE ($1='' OR a.id::text>$1) AND ($2='' OR starts_with(a.id::text,lower($2)) OR EXISTS(SELECT 1 FROM zapime_oidc_subjects b WHERE b.account_id=a.id AND b.subject=$2)) ORDER BY a.id LIMIT $3`, q.Get("after"), q.Get("q"), limit+1)
+	rows, err := tx.QueryContext(ctx, `SELECT a.id::text,a.disabled_at IS NOT NULL,a.created_at,a.revision,COALESCE(l.username,''), l.is_admin,
+ (SELECT count(*) FROM zapime_devices d WHERE d.account_id=a.id AND d.revoked_at IS NULL AND d.expires_at>now() AND a.disabled_at IS NULL AND NOT EXISTS(SELECT 1 FROM zapime_console_sessions cs WHERE cs.device_id=d.id))
+ FROM zapime_accounts a LEFT JOIN zapime_local_accounts l ON l.account_id=a.id
+	WHERE ($1='' OR a.id::text>$1) AND ($2='' OR starts_with(a.id::text,lower($2)) OR starts_with(l.username,lower($2)) OR EXISTS(SELECT 1 FROM zapime_oidc_subjects b WHERE b.account_id=a.id AND b.subject=$2)) ORDER BY a.id LIMIT $3`, q.Get("after"), q.Get("q"), limit+1)
 	if err != nil {
 		failure(w, err)
 		return
@@ -133,10 +149,14 @@ func (api *API) consoleAccounts(ctx context.Context, w http.ResponseWriter, r *h
 	next := ""
 	for rows.Next() {
 		var a consoleAccount
-		if err = rows.Scan(&a.AccountID, &a.Banned, &a.CreatedAt, &a.Revision); err != nil {
+		if err = rows.Scan(&a.AccountID, &a.Banned, &a.CreatedAt, &a.Revision, &a.Username, &a.Admin, &a.AuthorizedDevices); err != nil {
 			break
 		}
 		a.DisplayName = a.AccountID
+		if a.Username != "" {
+			a.Local = true
+			a.DisplayName = a.Username
+		}
 		accounts = append(accounts, a)
 	}
 	if err == nil {

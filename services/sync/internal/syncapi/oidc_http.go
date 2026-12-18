@@ -17,7 +17,7 @@ type accountLoginIdentity struct {
 }
 
 func (api *API) accountLogin(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	if api.oidc == nil || r.Method != http.MethodGet {
+	if (api.oidc == nil && api.local == nil) || r.Method != http.MethodGet {
 		write(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
 	}
@@ -30,7 +30,7 @@ func (api *API) accountLogin(ctx context.Context, w http.ResponseWriter, r *http
 		failure(w, err)
 		return
 	}
-	proof, err := api.oidc.Verify(token, time.Now())
+	proof, err := api.verifyLogin(ctx, token, time.Now())
 	if err != nil {
 		failure(w, ErrUnauthorized)
 		return
@@ -42,7 +42,20 @@ func (api *API) accountLogin(ctx context.Context, w http.ResponseWriter, r *http
 	}
 	issuer, subject, _, _ := proof.Claims()
 	fingerprint := accountLoginFingerprint(issuer, subject, proof.Audience(), account)
-	write(w, http.StatusOK, accountLoginIdentity{1, account, fingerprint})
+	identity := accountLoginIdentity{1, account, fingerprint}
+	if _, local := proof.LocalEpoch(); local && r.Header.Get("X-ZapIME-Account-Display") == "1" {
+		a, err := api.Store.LocalAccountByID(ctx, account)
+		if err != nil || a.Subject != subject || a.Issuer != issuer {
+			failure(w, ErrUnauthorized)
+			return
+		}
+		write(w, http.StatusOK, struct {
+			accountLoginIdentity
+			DisplayName string `json:"display_name"`
+		}{identity, a.Username})
+		return
+	}
+	write(w, http.StatusOK, identity)
 }
 
 func accountLoginFingerprint(issuer, subject, audience, account string) string {
@@ -92,7 +105,7 @@ func (api *API) deviceEnrollment(ctx context.Context, w http.ResponseWriter, r *
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	proof, err := api.oidc.Verify(token, time.Now())
+	proof, err := api.verifyExternal(ctx, token, time.Now())
 	if err != nil {
 		failure(w, ErrUnauthorized)
 		return

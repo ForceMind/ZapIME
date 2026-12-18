@@ -18,6 +18,12 @@ jobs:
       plan_changed: ${{ steps.plan-change.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
+        # Upstream is unavailable. Fetch the identical gitlink via a public
+        # mirror for this checkout only. Keep the recorded source unchanged.
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: url.https://github.com/DoingDog/voicekey.git.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/J3n5en/voicekey.git
         with:
           fetch-depth: 0
           submodules: true

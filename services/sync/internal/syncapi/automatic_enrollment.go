@@ -26,7 +26,7 @@ type automaticEnrollmentRequest struct {
 }
 
 func (api *API) automaticDeviceEnrollment(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	if api.oidc == nil || !api.AllowAutomaticEnrollment || r.Method != http.MethodPost {
+	if (api.oidc == nil && api.local == nil) || !api.AllowAutomaticEnrollment || r.Method != http.MethodPost {
 		write(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
 	}
@@ -39,7 +39,7 @@ func (api *API) automaticDeviceEnrollment(ctx context.Context, w http.ResponseWr
 		failure(w, err)
 		return
 	}
-	proof, err := api.oidc.Verify(token, time.Now())
+	proof, err := api.verifyLogin(ctx, token, time.Now())
 	if err != nil {
 		failure(w, ErrUnauthorized)
 		return

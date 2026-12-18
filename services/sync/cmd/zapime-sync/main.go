@@ -79,6 +79,9 @@ func run() error {
 	if err != nil {
 		return errors.New("database_migration_failed")
 	}
+	if len(os.Args) == 2 && (os.Args[1] == "bootstrap-local-admin" || os.Args[1] == "local-admin-status") {
+		return localAdmin(store, os.Args[1])
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "export-objects" || os.Args[1] == "verify-objects") {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
@@ -158,7 +161,7 @@ func run() error {
 		return err
 	}
 	automatic := os.Getenv("ZAPIME_OIDC_AUTO_ENROLL")
-	if (automatic != "" && automatic != "0" && automatic != "1") || (automatic == "1" && login == nil) {
+	if (automatic != "" && automatic != "0" && automatic != "1") || (automatic == "1" && login == nil && os.Getenv("ZAPIME_BUILTIN_ACCOUNTS") != "1") {
 		return oidcauth.ErrConfiguration
 	}
 	api := syncapi.NewAPIWithOIDC(store, login)
@@ -166,6 +169,11 @@ func run() error {
 	api.Console, api.ConsoleVault, err = loadConsole(store, login)
 	if err != nil {
 		return err
+	}
+	if os.Getenv("ZAPIME_BUILTIN_ACCOUNTS") == "1" {
+		if err = api.EnableLocalAccounts(); err != nil {
+			return err
+		}
 	}
 	handler := http.Handler(api)
 	maintenance := os.Getenv("ZAPIME_MAINTENANCE_FLAG")

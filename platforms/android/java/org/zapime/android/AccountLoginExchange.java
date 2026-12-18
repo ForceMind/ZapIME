@@ -10,6 +10,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -43,11 +44,7 @@ final class AccountLoginExchange {
         }
         SyncEnrollmentVault.Scope scope;
         try {
-            Map<String, String> fields = SyncConnection.object(lookup,
-                    SyncConnection.fields("protocol", "account_id", "subject_fingerprint"), SyncConnection.fields("protocol"));
-            if (!"1".equals(fields.get("protocol"))) throw new SyncHttp.Failure("login_response");
-            scope = new SyncEnrollmentVault.Scope(exchange.config, SyncConnection.id(fields.get("account_id")),
-                    fields.get("subject_fingerprint"));
+            scope = parseIdentity(exchange.config,lookup);
         } finally {
             Arrays.fill(lookup, (byte) 0);
         }
@@ -77,6 +74,15 @@ final class AccountLoginExchange {
             } catch (SyncHttp.Failure failed) {
                 if (!requestSync || !"unauthorized".equals(failed.code)) throw failed;
                 SyncDatabase.check(context, scope.account);
+                if (exchange.config.builtin()) {
+                    SyncConsentStore.requireLoginAttempt(context, attempt, cancel);
+                    try (SyncEnrollmentVault.Pending replacement = SyncEnrollmentVault.prepareReplacement(context,scope,saved.device);
+                         SyncConnection verified = new SyncEnrollmentRequest(replacement).authorize(token,cancel)) {
+                        SyncConsentStore.requireLoginAttempt(context,attempt,cancel);
+                        SyncConnectionStore.promoteReplacement(context,saved,verified,cancel);
+                        return new Identity(scope,verified.device,null);
+                    }
+                }
                 try (SyncEnrollmentVault.Pending pending = SyncEnrollmentVault.loadAutomatic(context, scope)) {
                     if (pending == null) throw failed;
                     char[] credential = pending.credential();
@@ -104,6 +110,15 @@ final class AccountLoginExchange {
         }
     }
 
+    static SyncEnrollmentVault.Scope parseIdentity(AccountLoginProtocol.Config config,byte[] lookup)throws IOException {
+        Map<String, String> fields = SyncConnection.object(lookup,
+                SyncConnection.fields("protocol", "account_id", "subject_fingerprint"), SyncConnection.fields("protocol"),
+                config.builtin()?SyncConnection.fields("display_name"):Collections.emptySet());
+        if (!"1".equals(fields.get("protocol"))) throw new SyncHttp.Failure("login_response");
+        return new SyncEnrollmentVault.Scope(config, SyncConnection.id(fields.get("account_id")),
+                fields.get("subject_fingerprint"),fields.get("display_name"));
+    }
+
     private static Identity authorize(Context context, UUID attempt, SyncEnrollmentVault.Pending pending,
             String token, SyncHttp.Cancellation cancel) throws IOException {
         SyncConsentStore.requireLoginAttempt(context, attempt, cancel);
@@ -114,7 +129,7 @@ final class AccountLoginExchange {
         }
     }
 
-    private static String accessToken(byte[] reply) throws SyncHttp.Failure {
+    static String accessToken(byte[] reply) throws SyncHttp.Failure {
         String token = null;
         String type = null;
         Set<String> fields = new HashSet<>();

@@ -44,7 +44,8 @@ final class SyncTransfer {
                 }
                 fields(object,"error");
                 String code=object.optString("error");
-                if("sync_client_record_too_large".equals(code)||"sync_operation_origin_unverified".equals(code)){
+                if("sync_client_record_too_large".equals(code)||"sync_operation_origin_unverified".equals(code)
+                        || "sync_local_conflict".equals(code)){
                     throw new IOException(code);
                 }
                 throw new IOException("sync_native_rejected");
@@ -62,15 +63,20 @@ final class SyncTransfer {
         long value=number(object,name);if(value>SyncRound.PAGE_LIMIT)throw new IOException("sync_native_response");return (int)value;
     }
     static SyncRound.Result run(Context context,SyncKeyRegistration.Selection selected,SyncHttp.Cancellation cancellation)throws IOException {
+        AccountLoginProtocol.Config deployment=AccountLoginDeployment.config();
+        if(deployment!=null&&deployment.builtin())throw new IOException("sync_consent_requires_ready");
         return run(context,selected,cancellation,null,null,null);
     }
     static SyncRound.Result runAutomatic(Context context,AccountLoginProtocol.Config config,UUID generation,
             SyncHttp.Cancellation cancellation,Runnable sending)throws IOException {
         SyncConsentController.Assessment current=SyncConsentController.inspect(context,config,cancellation);
+        if(current.status==SyncConsentController.Status.REVOKED)throw new SyncHttp.Failure("unauthorized");
         if(current.status!=SyncConsentController.Status.READY||!generation.equals(current.state.generation)){
             throw new IOException("sync_consent_requires_ready");
         }
         SyncConsentStore.State consent=current.state;
+        if (config.builtin() && consent.selectedScopes == SyncConsentStore.LEGACY_SCOPE)
+            throw new IOException("sync_consent_identity");
         SyncKeyRegistration.Selection selected=new SyncKeyRegistration.Selection(consent.account,consent.device,
                 config.syncServer,consent.expectedKey);
         return run(context,selected,cancellation,config,consent,sending);
@@ -92,7 +98,14 @@ final class SyncTransfer {
                 if(descriptor==null||descriptor.length()>1024||!local.same(SyncKeyRegistration.parseDescriptor(descriptor.getBytes(StandardCharsets.UTF_8))))throw new IOException("sync_key_local_changed");
                 final String root=new File(context.getFilesDir(),"zapime").getAbsolutePath(),account=expected.toString();
                 final long began=SystemClock.elapsedRealtime();
-                return SyncRound.run(new SyncRound.Backend(){
+                int[] scopes = consent != null && consent.selectedScopes != SyncConsentStore.LEGACY_SCOPE
+                        ? new int[]{1,3,4} : new int[]{0};
+                SyncRound.Result total = new SyncRound.Result();
+                IOException localConflict = null;
+                for (int kind : scopes) {
+                    if (kind != 0 && (consent.selectedScopes & (1 << kind)) == 0) continue;
+                    try {
+                    total.merge(SyncRound.run(new SyncRound.Backend(){
                     public void check()throws IOException {
                         cancellation.check();if(SystemClock.elapsedRealtime()-began>=ROUND_BUDGET_MS)throw new IOException("sync_round_budget");
                         if(consent!=null)SyncConsentController.requireTransfer(context,consent,config,snapshot,local,cancellation);
@@ -104,13 +117,16 @@ final class SyncTransfer {
                         if(!remote.matchesLocal||!local.same(remote.local))throw new SyncHttp.Failure("key_conflict");
                     }
                     public SyncRound.Page pull()throws IOException {
-                        check();JSONObject cursor=reply(NativeCore.syncPullCursor(root,account,material),512);fields(cursor,"cursor");long after=number(cursor,"cursor");
+                        check();JSONObject cursor=reply(kind==0?NativeCore.syncPullCursor(root,account,material)
+                                :NativeCore.scopedSyncCursor(root,account,material,kind),512);fields(cursor,"cursor");long after=number(cursor,"cursor");
                         check();byte[] response=null;
                         try{
-                            try{response=snapshot.pull(after,SyncRound.PAGE_LIMIT,cancellation);}finally{check();}
+                            try{response=kind==0?snapshot.pull(after,SyncRound.PAGE_LIMIT,cancellation)
+                                    :snapshot.scopedPull(kind,after,SyncRound.PAGE_LIMIT,cancellation);}finally{check();}
                             // The JNI only returns head/cursor after the complete
                             // ciphertext page passed authentication and commit.
-                            String nativePage=consent==null?NativeCore.applySyncPage(root,account,material,after,response)
+                            String nativePage=kind!=0?NativeCore.applyScopedSyncPage(root,account,material,kind,after,response)
+                                    :consent==null?NativeCore.applySyncPage(root,account,material,after,response)
                                     :NativeCore.applyAutomaticSyncPage(root,account,material,after,response);
                             JSONObject applied=reply(nativePage,1024);
                             long reconciledRevision=0;
@@ -120,12 +136,13 @@ final class SyncTransfer {
                                 fields(applied,"cursor","head","applied","echoed","unchanged","acknowledged_revision");
                                 reconciledRevision=number(applied,"acknowledged_revision");
                             }
-                            return new SyncRound.Page(number(applied,"cursor"),number(applied,"head"),count(applied,"applied"),count(applied,"echoed"),count(applied,"unchanged"),reconciledRevision);
+                            return new SyncRound.Page(number(applied,"cursor"),number(applied,"head"),count(applied,"applied"),count(applied,"echoed"),count(applied,"unchanged"),reconciledRevision,kind!=0);
                         }finally{if(response!=null)Arrays.fill(response,(byte)0);}
                     }
                     public byte[] stage()throws IOException {
                         check();
-                        String stagedReply=consent==null?NativeCore.stageSyncUpload(root,account,material)
+                        String stagedReply=kind!=0?NativeCore.stageScopedSyncUpload(root,account,material,kind)
+                                :consent==null?NativeCore.stageSyncUpload(root,account,material)
                                 :NativeCore.stageAutomaticSyncUpload(root,account,material);
                         JSONObject staged=reply(stagedReply,110_000);
                         Object pending=staged.opt("pending");if(!(pending instanceof Boolean))throw new IOException("sync_native_response");
@@ -152,7 +169,18 @@ final class SyncTransfer {
                             return revision;
                         }finally{if(response!=null)Arrays.fill(response,(byte)0);}
                     }
-                });
+                    }));
+                    } catch (SyncRound.Failure failure) {
+                        total.merge(failure.completed);
+                        if (kind!=0 && "sync_local_conflict".equals(failure.getCause().getMessage())){
+                            localConflict=(IOException)failure.getCause();
+                            continue;
+                        }
+                        throw new SyncRound.Failure(total, (IOException)failure.getCause());
+                    }
+                }
+                if(localConflict!=null)throw new SyncRound.Failure(total,localConflict);
+                return total;
             }finally{if(material!=null)Arrays.fill(material,(byte)0);}
         }catch(IOException fixed){throw fixed;}
         catch(RuntimeException|LinkageError unavailable){throw new IOException("sync_transfer_unavailable");}

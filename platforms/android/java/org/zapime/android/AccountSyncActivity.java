@@ -11,28 +11,48 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
 import java.io.IOException;
 import java.text.DateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
+import org.json.JSONObject;
 
 public final class AccountSyncActivity extends Activity {
     private static final String DATA_SCOPE = "同步范围包括已有和以后新增或修改的个人词库、快捷短语、候选规则、永久收藏和手动保存的剪贴板。启用网页管理的服务器会托管新账户的同步密钥。服务端可用该密钥解密账户的同步资料，授权管理员可在后台查看已同步的词库和剪贴板。旧账户可另行选择迁移。";
+    private static final String BUILTIN_DATA_SCOPE = "选择允许同步的资料。勾选后由服务器托管同步密钥，授权管理员可查看同步资料，操作留痕。自动学习和临时剪贴板保存在本机。";
+    private static final int[] KINDS = {1,3,4};
     private static final class PendingLogin {
         final AccountLoginProtocol.Attempt attempt;
         final boolean requestSync;
+        final int scopes;
         final UUID generation;
         final UUID expectedAccount;
+        final SyncConsentStore.State revokeState;
+        final UUID revokeTarget;
 
-        PendingLogin(AccountLoginProtocol.Config config, boolean requestSync, UUID generation, UUID expectedAccount) {
+        PendingLogin(AccountLoginProtocol.Config config, boolean requestSync, int scopes, UUID generation, UUID expectedAccount) {
             this.attempt = new AccountLoginProtocol.Attempt(config, SystemClock.elapsedRealtime());
             this.requestSync = requestSync;
+            this.scopes = scopes;
             this.generation = generation;
             this.expectedAccount = expectedAccount;
+            this.revokeState=null;
+            this.revokeTarget=null;
+        }
+        PendingLogin(AccountLoginProtocol.Config config,SyncConsentStore.State state,UUID target) {
+            this.attempt=new AccountLoginProtocol.Attempt(config,SystemClock.elapsedRealtime(),true);
+            this.requestSync=false;this.scopes=state.selectedScopes;this.generation=state.generation;
+            this.expectedAccount=state.account;this.revokeState=state;this.revokeTarget=target;
         }
     }
 
@@ -41,11 +61,14 @@ public final class AccountSyncActivity extends Activity {
     private SyncHttp.Cancellation exchange;
     private Button enable, login, cancel;
     private Button restoreKey, later, checkKey, loginAgain, signOut, consoleAccess;
+    private Button reviewConflicts, reviewCopies, syncNow,deviceManagement,userCenter;
     private Switch syncEnabled;
-    private LinearLayout loginCard;
+    private LinearLayout loginCard,loginActions;
     private TextView status;
     private SyncConsentController.Assessment presented;
     private boolean readingStatus;
+    private final CheckBox[] scopeChoices = new CheckBox[3];
+    private int draftScopes;
 
     private interface AssessmentAction {
         SyncConsentController.Assessment run(SyncHttp.Cancellation cancel) throws IOException;
@@ -64,14 +87,30 @@ public final class AccountSyncActivity extends Activity {
         page.addView(Ui.text(this, "账号与同步", 28, Ui.INK));
         loginCard = Ui.card(page);
         loginCard.addView(Ui.text(this, "服务器 " + config.syncServer, 14, Ui.MUTED));
-        loginCard.addView(Ui.text(this, "登录后自动准备加密同步", 20, Ui.INK));
-        loginCard.addView(Ui.text(this, DATA_SCOPE, 14, Ui.MUTED));
+        loginCard.addView(Ui.text(this, config.builtin() ? "登录闪电账号" : "登录后自动准备加密同步", 20, Ui.INK));
+        loginCard.addView(Ui.text(this, config.builtin() ? BUILTIN_DATA_SCOPE : DATA_SCOPE, 14, Ui.MUTED));
+        if (config.builtin()) {
+            if (state != null) draftScopes = state.getInt("selected_scopes") & SyncConsentStore.SELECTED_SCOPES;
+            LinearLayout scopes = Ui.card(page);
+            scopes.addView(Ui.text(this, "同步范围", 20, Ui.INK));
+            String[] labels = {"手动个人词","常用短语","收藏"};
+            for (int i=0;i<KINDS.length;i++) {
+                final int bit = 1 << KINDS[i];
+                CheckBox choice = new CheckBox(this);
+                scopeChoices[i] = choice;
+                choice.setText(labels[i]);
+                choice.setChecked((draftScopes & bit)!=0);
+                choice.setOnClickListener(view -> chooseCategory(bit));
+                scopes.addView(choice);
+            }
+        }
+        loginActions=config.builtin()?Ui.card(page):loginCard;
         enable = Ui.button(this, "登录并开启同步", Ui.BLUE, true);
         enable.setOnClickListener(view -> startLogin(true));
-        Ui.addButton(loginCard, enable);
+        Ui.addButton(loginActions, enable);
         login = Ui.button(this, "仅登录", Ui.BG, false);
         login.setOnClickListener(view -> startLogin(false));
-        Ui.addButton(loginCard, login);
+        Ui.addButton(loginActions, login);
         LinearLayout progress = Ui.card(page);
         status = Ui.text(this, "", 15, Ui.INK);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -80,6 +119,26 @@ public final class AccountSyncActivity extends Activity {
         syncEnabled.setText("加密同步");
         syncEnabled.setOnClickListener(view -> chooseSync());
         progress.addView(syncEnabled);
+        syncNow=Ui.button(this,"立即同步",Ui.BLUE,true);
+        syncNow.setOnClickListener(view -> ForegroundSync.ready());
+        Ui.addButton(progress,syncNow);
+        reviewConflicts=Ui.button(this,"查看冲突",Ui.BG,false);
+        reviewConflicts.setOnClickListener(view -> openConflict(false));
+        Ui.addButton(progress,reviewConflicts);
+        reviewCopies=Ui.button(this,"查看本机冲突副本",Ui.BG,false);
+        reviewCopies.setOnClickListener(view -> openConflict(true));
+        Ui.addButton(progress,reviewCopies);
+        deviceManagement=Ui.button(this,"设备管理",Ui.BG,false);
+        deviceManagement.setOnClickListener(view->openDevices());
+        Ui.addButton(progress,deviceManagement);
+        userCenter=Ui.button(this,"用户中心",Ui.BG,false);
+        userCenter.setOnClickListener(view->{
+            try{
+                Intent browser=new Intent(Intent.ACTION_VIEW,Uri.parse(config.syncServer+"/console/"));
+                browser.addCategory(Intent.CATEGORY_BROWSABLE);startActivity(browser);
+            }catch(ActivityNotFoundException unavailable){update("没有可用的浏览器。",false);}
+        });
+        Ui.addButton(progress,userCenter);
         restoreKey = Ui.button(this, "恢复同步密钥", Ui.BLUE, true);
         restoreKey.setOnClickListener(view -> {
             if (presented == null || presented.status != SyncConsentController.Status.WAITING_FOR_KEY) return;
@@ -95,7 +154,9 @@ public final class AccountSyncActivity extends Activity {
             if (presented == null || (presented.status != SyncConsentController.Status.KEY_UNREGISTERED
                     && presented.status != SyncConsentController.Status.PREPARATION_FAILED)) return;
             SyncConsentStore.State shown = presented.state;
-            work("正在准备同步", request -> SyncConsentController.enable(getApplicationContext(), config, shown, request));
+            int selected = config.builtin() ? draftScopes : SyncConsentStore.LEGACY_SCOPE;
+            if (selected != 0) work("正在准备同步", request -> SyncConsentController.enable(getApplicationContext(),
+                    config, shown, request, () -> {}, selected));
         });
         Ui.addButton(progress, checkKey);
         consoleAccess = Ui.button(this, "启用网页资料管理", Ui.BG, false);
@@ -117,7 +178,10 @@ public final class AccountSyncActivity extends Activity {
         Ui.showPage(this, page);
 
         Object retained = getLastNonConfigurationInstance();
-        if (retained instanceof PendingLogin) pending = (PendingLogin) retained;
+        if (retained instanceof PendingLogin) {
+            pending = (PendingLogin) retained;
+            if (config.builtin()) draftScopes = pending.scopes;
+        }
         update(pending == null ? "同步已关闭" : "请在浏览器中完成登录", pending != null);
         acceptIntent(getIntent());
     }
@@ -161,6 +225,212 @@ public final class AccountSyncActivity extends Activity {
                 .show();
     }
 
+    private void chooseCategory(int bit) {
+        if (pending != null || exchange != null) return;
+        int chosen = draftScopes ^ bit;
+        if (presented == null || presented.state.account == null) {
+            draftScopes = chosen;
+            update(status.getText().toString(),false);
+            return;
+        }
+        SyncConsentStore.State shown = presented.state;
+        if(shown.device==null||shown.revoked||presented.status==SyncConsentController.Status.REVOKED){
+            draftScopes=chosen;
+            update(status.getText().toString(),false);
+            return;
+        }
+        if (shown.expectedKey != null) {
+            pauseGeneration(shown.generation);
+            draftScopes = chosen;
+            work("正在保存同步范围", request -> {
+                SyncConsentStore.changeScopes(getApplicationContext(), shown.generation, chosen, request);
+                return SyncConsentController.inspect(getApplicationContext(),config,request);
+            });
+        } else if (chosen != 0) {
+            draftScopes = chosen;
+            if (shown.device == null || presented.status == SyncConsentController.Status.REVOKED) startLogin(true);
+            else work("正在核对设备和密钥", request -> SyncConsentController.enable(getApplicationContext(),config,
+                    shown,request,() -> {},chosen));
+        }
+        updateScopeButtons(exchange!=null || pending!=null);
+    }
+
+    private void openConflict(boolean copy) {
+        if (!config.builtin() || presented==null || presented.state.expectedKey==null
+                || exchange!=null || pending!=null) return;
+        SyncConsentStore.State shown=presented.state;
+        SyncHttp.Cancellation request=new SyncHttp.Cancellation();
+        exchange=request;
+        update("正在核对本机待处理资料",true);
+        try {
+            SyncWorker.EXECUTOR.execute(() -> {
+                try {
+                    JSONObject item=copy?SyncConflictController.copy(getApplicationContext(),config,shown,request)
+                            :SyncConflictController.next(getApplicationContext(),config,shown,request);
+                    runOnUiThread(() -> {
+                        if(exchange!=request||isDestroyed())return;
+                        exchange=null;
+                        render(presented,item==null?"没有可处理的本机记录":null);
+                        if(item!=null) {
+                            if(copy)showCopy(shown,item);
+                            else showConflict(shown,item);
+                        }
+                    });
+                } catch(IOException|RuntimeException failure) {
+                    runOnUiThread(() -> {
+                        if(exchange!=request||isDestroyed())return;
+                        exchange=null;
+                        render(presented,"无法核对当前版本。请重新同步。");
+                    });
+                }
+            });
+        } catch(RejectedExecutionException busy) {
+            exchange=null;
+            render(presented,"同步正忙，请稍后重试。");
+        }
+    }
+
+    private static String conflictText(JSONObject record) {
+        if(record==null)return "内容不可用";
+        if(record.optBoolean("deleted"))return "已删除";
+        JSONObject content=record.optJSONObject("content");
+        if(content==null)return "内容不可用";
+        String prefix=content.optString("code",content.optString("title"));
+        return (prefix.isEmpty()?"":prefix+"\n")+content.optString("text");
+    }
+
+    private void showConflict(SyncConsentStore.State shown,JSONObject item) {
+        JSONObject local=item.optJSONObject("local"),remote=item.optJSONObject("remote");
+        if(local==null||remote==null)return;
+        boolean both=!local.optBoolean("deleted")&&!remote.optBoolean("deleted");
+        LinearLayout body=Ui.column(this);
+        body.setPadding(Ui.dp(this,20),Ui.dp(this,12),Ui.dp(this,20),Ui.dp(this,12));
+        body.addView(Ui.text(this,"本机 · 修订 "+local.optLong("revision")+"\n"+conflictText(local),16,Ui.INK));
+        body.addView(Ui.text(this,"云端 · 修订 "+item.optLong("remote_revision")+"\n"+conflictText(remote),16,Ui.INK));
+        RadioGroup options=new RadioGroup(this);
+        String[] labels=both?new String[]{"保留两个版本","仅保留本机","仅保留云端"}:new String[]{"仅保留本机","仅保留云端"};
+        String[] values=both?new String[]{"both","local","remote"}:new String[]{"local","remote"};
+        for(int i=0;i<labels.length;i++){
+            RadioButton button=new RadioButton(this);button.setId(i+1);button.setText(labels[i]);options.addView(button);
+        }
+        if(both)options.check(1);
+        body.addView(options);
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("保留哪个版本？").setView(scroll)
+                .setNegativeButton("稍后处理",null).setPositiveButton("确认选择",null).create();
+        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{
+            int selected=options.getCheckedRadioButtonId()-1;if(selected<0||selected>=values.length)return;
+            String choice=values[selected];dialog.dismiss();
+            Runnable confirm=()->work("正在保存冲突选择",request->{
+                SyncConflictController.choose(getApplicationContext(),config,shown,request,item,choice);
+                return SyncConsentController.inspect(getApplicationContext(),config,request);
+            },"选择已保存。下次核对云端版本后处理。");
+            if("both".equals(choice))confirm.run();
+            else new AlertDialog.Builder(this).setTitle("确认覆盖或删除？")
+                    .setMessage("仅当本机及云端版本仍与当前比较结果一致时执行。")
+                    .setNegativeButton("取消",null).setPositiveButton("确认",(d,b)->confirm.run()).show();
+        }));
+        dialog.show();
+    }
+
+    private void showCopy(SyncConsentStore.State shown,JSONObject item) {
+        JSONObject record=item.optJSONObject("record");if(record==null)return;
+        JSONObject content=record.optJSONObject("content");if(content==null)return;
+        boolean snippet="snippet".equals(content.optString("type"));
+        LinearLayout body=Ui.column(this);
+        body.setPadding(Ui.dp(this,20),Ui.dp(this,12),Ui.dp(this,20),Ui.dp(this,12));
+        body.addView(Ui.text(this,conflictText(record),16,Ui.INK));
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("保留的本机副本").setView(body)
+                .setNegativeButton("稍后处理",null);
+        if(snippet){
+            EditText code=new EditText(this);code.setSingleLine(true);code.setHint("分配新的快捷码");Ui.field(code);body.addView(code);
+            builder.setPositiveButton("保存快捷码",(d,b)->{
+                String chosen=code.getText().toString();
+                work("正在保存常用短语",request->{
+                    SyncConflictController.assign(getApplicationContext(),config,shown,request,item.optString("id"),chosen);
+                    return SyncConsentController.inspect(getApplicationContext(),config,request);
+                },"已保存短语，按当前同步范围处理。");
+            });
+        }
+        builder.show();
+    }
+
+    private void openDevices() {
+        if(presented==null||presented.state.device==null||exchange!=null||pending!=null)return;
+        SyncConsentStore.State shown=presented.state;
+        SyncHttp.Cancellation request=new SyncHttp.Cancellation();exchange=request;
+        update("正在核对设备授权",true);
+        try{
+            SyncWorker.EXECUTOR.execute(()->{
+                try{
+                    List<AccountDeviceController.Device> devices=AccountDeviceController.list(getApplicationContext(),config,shown,request);
+                    runOnUiThread(()->{
+                        if(exchange!=request||isDestroyed())return;
+                        exchange=null;render(presented,null);showDevices(shown,devices);
+                    });
+                }catch(IOException|RuntimeException failed){
+                    runOnUiThread(()->{
+                        if(exchange!=request||isDestroyed())return;
+                        exchange=null;render(presented,"暂时无法核对设备列表。");
+                    });
+                }
+            });
+        }catch(RejectedExecutionException busy){exchange=null;render(presented,"同步页面正忙，请稍后重试。");}
+    }
+
+    private void showDevices(SyncConsentStore.State shown,List<AccountDeviceController.Device> devices) {
+        LinearLayout body=Ui.column(this);
+        body.setPadding(Ui.dp(this,20),Ui.dp(this,12),Ui.dp(this,20),Ui.dp(this,12));
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("设备管理").setView(scroll)
+                .setNegativeButton("关闭",null).create();
+        for(AccountDeviceController.Device device:devices){
+            String status=device.self?"本机":device.revoked?"已撤销":device.role.equals("owner")?"管理设备":"已授权";
+            body.addView(Ui.text(this,device.name+" · "+status+"\n"+device.id,14,Ui.INK));
+            if(device.removable()){
+                Button revoke=Ui.button(this,"撤销此设备",Ui.BG,false);
+                revoke.setOnClickListener(view->{
+                    dialog.dismiss();
+                    new AlertDialog.Builder(this).setTitle("确认撤销设备？")
+                            .setMessage(device.name+"\n"+device.id+"\n目标设备下次联网停止同步，本机资料仍保留。请在浏览器重新验证本人。")
+                            .setNegativeButton("取消",null).setPositiveButton("重新验证并撤销",(d,b)->startRevoke(shown,device.id)).show();
+                });
+                Ui.addButton(body,revoke);
+            }
+        }
+        dialog.show();
+    }
+
+    private void startRevoke(SyncConsentStore.State shown,UUID target){
+        if(presented==null||!shown.generation.equals(presented.state.generation)||exchange!=null||pending!=null)return;
+        pending=new PendingLogin(config,shown,target);
+        openPendingBrowser();
+    }
+
+    private void acceptRevoke(AccountLoginProtocol.Exchange accepted,SyncConsentStore.State shown,UUID target){
+        SyncHttp.Cancellation request=new SyncHttp.Cancellation();exchange=request;
+        update("正在核对本人并撤销设备",true);
+        try{
+            SyncWorker.EXECUTOR.execute(()->{
+                try{
+                    List<AccountDeviceController.Device> devices=AccountDeviceController.revoke(
+                            getApplicationContext(),config,shown,accepted,target,request);
+                    SyncConsentController.Assessment refreshed=SyncConsentController.inspect(getApplicationContext(),config,request);
+                    runOnUiThread(()->{
+                        if(exchange!=request||isDestroyed())return;exchange=null;
+                        render(refreshed,"已核对撤销结果");showDevices(refreshed.state,devices);
+                    });
+                }catch(IOException|RuntimeException failed){
+                    runOnUiThread(()->{
+                        if(exchange!=request||isDestroyed())return;exchange=null;readStatus();
+                        new AlertDialog.Builder(this).setMessage("撤销结果尚未确认，请先重新读取设备列表。")
+                                .setPositiveButton("确定",null).show();
+                    });
+                }
+            });
+        }catch(RejectedExecutionException busy){exchange=null;readStatus();}
+    }
+
     private void work(String progress, AssessmentAction action) {
         work(progress, action, null);
     }
@@ -192,6 +462,8 @@ public final class AccountSyncActivity extends Activity {
                         exchange = null;
                         readingStatus = false;
                         render(result, notice);
+                        if (notice!=null && config.builtin() && result.status==SyncConsentController.Status.READY)
+                            ForegroundSync.ready();
                     });
                 } catch (IOException | RuntimeException failure) {
                     runOnUiThread(() -> {
@@ -222,6 +494,11 @@ public final class AccountSyncActivity extends Activity {
         return pending;
     }
 
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt("selected_scopes",draftScopes);
+    }
+
     @Override protected void onDestroy() {
         if (isChangingConfigurations()) {
             if (exchange != null) exchange.cancel();
@@ -233,6 +510,8 @@ public final class AccountSyncActivity extends Activity {
 
     private void startLogin(boolean requestSync) {
         if (pending != null || exchange != null) return;
+        final int selection = !requestSync ? 0 : config.builtin() ? draftScopes : SyncConsentStore.LEGACY_SCOPE;
+        if (requestSync && selection == 0) return;
         UUID expectedAccount = requestSync && presented != null ? presented.state.account : null;
         if (presented != null && presented.state.account != null) pauseGeneration(presented.state.generation);
         SyncHttp.Cancellation request = new SyncHttp.Cancellation();
@@ -247,7 +526,8 @@ public final class AccountSyncActivity extends Activity {
                         exchange = null;
                         presented = null;
                         loginCard.setVisibility(View.VISIBLE);
-                        launchBrowser(requestSync, login.generation, expectedAccount);
+                        loginActions.setVisibility(View.VISIBLE);
+                        launchBrowser(requestSync, selection, login.generation, expectedAccount);
                     });
                 } catch (IOException | RuntimeException failure) {
                     runOnUiThread(() -> {
@@ -280,8 +560,12 @@ public final class AccountSyncActivity extends Activity {
         ForegroundSync.pause();
     }
 
-    private void launchBrowser(boolean requestSync, UUID generation, UUID expectedAccount) {
-        pending = new PendingLogin(config, requestSync, generation, expectedAccount);
+    private void launchBrowser(boolean requestSync, int selection, UUID generation, UUID expectedAccount) {
+        pending = new PendingLogin(config, requestSync, selection, generation, expectedAccount);
+        openPendingBrowser();
+    }
+
+    private void openPendingBrowser() {
         try {
             Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(pending.attempt.authorization().toString()));
             browser.addCategory(Intent.CATEGORY_BROWSABLE);
@@ -298,8 +582,11 @@ public final class AccountSyncActivity extends Activity {
         setIntent(new Intent(this, AccountSyncActivity.class));
         if (pending == null) return;
         final boolean requestSync = pending.requestSync;
+        final int selectedScopes = pending.scopes;
         final UUID generation = pending.generation;
         final UUID expectedAccount = pending.expectedAccount;
+        final SyncConsentStore.State revokeState=pending.revokeState;
+        final UUID revokeTarget=pending.revokeTarget;
         final AccountLoginProtocol.Exchange accepted;
         try {
             accepted = pending.attempt.accept(intent.getDataString(), SystemClock.elapsedRealtime());
@@ -311,6 +598,7 @@ public final class AccountSyncActivity extends Activity {
             return;
         }
         pending = null;
+        if(revokeTarget!=null){acceptRevoke(accepted,revokeState,revokeTarget);return;}
         SyncHttp.Cancellation request = new SyncHttp.Cancellation();
         exchange = request;
         update(requestSync ? "正在准备同步" : "正在核对账号", true);
@@ -327,7 +615,7 @@ public final class AccountSyncActivity extends Activity {
                         result = requestSync && identity.device != null
                                 ? SyncConsentController.enable(getApplicationContext(), config, stored, request, () -> runOnUiThread(() -> {
                                     if (exchange == request && !isDestroyed()) update("正在初始化加密同步", true);
-                                }))
+                                }), selectedScopes)
                                 : SyncConsentController.inspect(getApplicationContext(), config, request);
                     } catch (IOException unavailable) {
                         request.check();
@@ -360,10 +648,13 @@ public final class AccountSyncActivity extends Activity {
                     || !assessment.state.generation.equals(presented.state.generation));
         presented = assessment;
         SyncConsentStore.State state = assessment.state;
+        if (config.builtin() && (state.expectedKey != null || state.revoked)) draftScopes = state.selectedScopes;
+        else if (config.builtin() && assessment.status == SyncConsentController.Status.OFF) draftScopes = 0;
         loginCard.setVisibility(state.account == null ? View.VISIBLE : View.GONE);
+        loginActions.setVisibility(state.account == null ? View.VISIBLE : View.GONE);
         String message;
         switch (assessment.status) {
-            case WAITING_FOR_DEVICE: message = "此设备尚未获授权\n同步已关闭"; break;
+            case WAITING_FOR_DEVICE: message = config.builtin()?"已登录 · 未同步":"此设备尚未获授权\n同步已关闭"; break;
             case WAITING_FOR_KEY: message = "需要恢复同步密钥"; break;
             case CHECKING: message = "正在核对设备和密钥"; break;
             case PAUSED: message = "本机同步已暂停\n关闭状态尚未保存"; break;
@@ -384,14 +675,18 @@ public final class AccountSyncActivity extends Activity {
             default: message = "同步已关闭";
         }
         String target = state.account == null ? "" : "已登录\n服务器 " + config.syncServer +
-                "\n账号 " + state.account + (state.device == null ? "" : "\n设备 " + state.device) + "\n";
+                "\n账号 " + (state.displayName==null?state.account:state.displayName) +
+                (state.device == null ? "" : "\n设备 " + state.device) + "\n";
         update(target + message + (notice == null ? "" : "\n" + notice), false);
         if (newlyReady) ForegroundSync.ready();
     }
 
     void onAutomaticResult(ForegroundSync.Outcome outcome) {
         if (presented != null && exchange == null && presented.status == SyncConsentController.Status.READY
-                && presented.state.generation.equals(outcome.generation)) render(presented, null);
+                && presented.state.generation.equals(outcome.generation)) {
+            if("device_revoked".equals(outcome.error))readStatus();
+            else render(presented,null);
+        }
     }
 
     void onAutomaticProgress() {
@@ -411,6 +706,7 @@ public final class AccountSyncActivity extends Activity {
             if (previous > 0) receipt = "\n服务器最近确认写入，修订号 " + previous;
         }
         if ("origin_unverified".equals(outcome.error)) return "有待发资料的来源需要核对" + receipt;
+        if ("local_conflict".equals(outcome.error)) return "有待处理的同步冲突，本机内容已保留" + receipt;
         if ("page_rejected".equals(outcome.error)) return "远端资料未通过核对，请检查密钥或冲突记录。本机资料已保留" + receipt;
         if ("revision_conflict".equals(outcome.error)) return "服务器资料已有更新，本机待发操作仍保留" + receipt;
         if ("device_revoked".equals(outcome.error)) return "设备授权需要重新核对" + receipt;
@@ -422,7 +718,7 @@ public final class AccountSyncActivity extends Activity {
 
     private void update(String message, boolean waiting) {
         status.setText(message);
-        enable.setEnabled(!waiting);
+        enable.setEnabled(!waiting && (!config.builtin() || draftScopes!=0));
         login.setEnabled(!waiting);
         cancel.setVisibility(waiting ? View.VISIBLE : View.GONE);
         cancel.setText("取消");
@@ -430,7 +726,7 @@ public final class AccountSyncActivity extends Activity {
         SyncConsentStore.State consent = presented == null ? null : presented.state;
         boolean hasDevice = consent != null && consent.device != null && shown != SyncConsentController.Status.REVOKED
                 && shown != SyncConsentController.Status.WAITING_FOR_DEVICE;
-        syncEnabled.setVisibility(hasDevice ? View.VISIBLE : View.GONE);
+        syncEnabled.setVisibility(hasDevice && !config.builtin() ? View.VISIBLE : View.GONE);
         syncEnabled.setEnabled(hasDevice && (!waiting || (readingStatus && consent.expectedKey != null)));
         syncEnabled.setChecked(consent != null && consent.expectedKey != null);
         restoreKey.setVisibility(!waiting && shown == SyncConsentController.Status.WAITING_FOR_KEY ? View.VISIBLE : View.GONE);
@@ -443,6 +739,27 @@ public final class AccountSyncActivity extends Activity {
                 || shown == SyncConsentController.Status.WAITING_FOR_DEVICE) ? View.VISIBLE : View.GONE);
         signOut.setVisibility(consent != null && consent.account != null ? View.VISIBLE : View.GONE);
         signOut.setEnabled(!waiting || readingStatus);
+        boolean ready=shown==SyncConsentController.Status.READY;
+        syncNow.setVisibility(config.builtin()&&ready?View.VISIBLE:View.GONE);
+        syncNow.setEnabled(!waiting);
+        reviewConflicts.setVisibility(config.builtin()&&ready?View.VISIBLE:View.GONE);
+        reviewConflicts.setEnabled(!waiting);
+        reviewCopies.setVisibility(config.builtin()&&ready?View.VISIBLE:View.GONE);
+        reviewCopies.setEnabled(!waiting);
+        deviceManagement.setVisibility(config.builtin()&&hasDevice?View.VISIBLE:View.GONE);
+        deviceManagement.setEnabled(!waiting);
+        userCenter.setVisibility(config.builtin()&&consent!=null&&consent.account!=null?View.VISIBLE:View.GONE);
+        userCenter.setEnabled(!waiting);
+        updateScopeButtons(waiting);
+    }
+
+    private void updateScopeButtons(boolean waiting) {
+        if (!config.builtin()) return;
+        for (int i=0;i<KINDS.length;i++) {
+            scopeChoices[i].setChecked((draftScopes & (1<<KINDS[i]))!=0);
+            scopeChoices[i].setEnabled(!waiting && exchange==null && pending==null);
+        }
+        loginAgain.setEnabled(!waiting && draftScopes!=0);
     }
 
     private void cancelWork() {

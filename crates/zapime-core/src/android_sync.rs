@@ -192,7 +192,7 @@ pub extern "system" fn Java_org_zapime_android_NativeCore_stageSyncUpload(
     profile: JString,
     wire: JByteArray,
 ) -> jstring {
-    stage_sync_upload(env, root, profile, wire, false)
+    stage_sync_upload(env, root, profile, wire, false, None)
 }
 
 #[no_mangle]
@@ -203,7 +203,19 @@ pub extern "system" fn Java_org_zapime_android_NativeCore_stageAutomaticSyncUplo
     profile: JString,
     wire: JByteArray,
 ) -> jstring {
-    stage_sync_upload(env, root, profile, wire, true)
+    stage_sync_upload(env, root, profile, wire, true, None)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_stageScopedSyncUpload(
+    env: JNIEnv,
+    _: JClass,
+    root: JString,
+    profile: JString,
+    wire: JByteArray,
+    kind: jint,
+) -> jstring {
+    stage_sync_upload(env, root, profile, wire, true, Some(kind))
 }
 
 fn stage_sync_upload(
@@ -212,12 +224,18 @@ fn stage_sync_upload(
     profile: JString,
     wire: JByteArray,
     automatic: bool,
+    kind: Option<jint>,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let profile = account(&mut env, &profile)?;
         let material = material(&mut env, profile, &wire)?;
         let mut store = sync_store(&mut env, &root)?;
-        let upload = if automatic {
+        let upload = if let Some(kind) = kind {
+            if ![1, 3, 4].contains(&kind) {
+                return Err("sync_workspace_invalid".into());
+            }
+            client::stage_next_scoped(&mut store, profile, &material, kind as u8)
+        } else if automatic {
             client::stage_next_automatic(&mut store, profile, &material)
         } else {
             client::stage_next(&mut store, profile, &material)
@@ -326,6 +344,147 @@ pub extern "system" fn Java_org_zapime_android_NativeCore_syncPullCursor(
         let cursor = client::pull_cursor(&mut store, profile, &material)
             .map_err(|error| error.to_string())?;
         Ok(json!({"cursor":cursor}))
+    }))
+    .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_scopedSyncCursor(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    profile: JString,
+    wire: JByteArray,
+    kind: jint,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if ![1, 3, 4].contains(&kind) {
+            return Err("sync_workspace_invalid".into());
+        }
+        let profile = account(&mut env, &profile)?;
+        let material = material(&mut env, profile, &wire)?;
+        let mut store = sync_store(&mut env, &root)?;
+        let cursor = client::scoped_cursor(&mut store, profile, &material, kind as u8)
+            .map_err(|error| error.to_string())?;
+        Ok(json!({"cursor":cursor}))
+    }))
+    .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_applyScopedSyncPage(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    profile: JString,
+    wire: JByteArray,
+    kind: jint,
+    after: jlong,
+    response: JByteArray,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if after < 0 || ![1,3,4].contains(&kind) { return Err("sync_workspace_invalid".into()); }
+        let profile = account(&mut env, &profile)?;
+        let material = material(&mut env, profile, &wire)?;
+        let response = bytes(&mut env, &response, zapime_data::quarantine::MAX_PAGE_BYTES)?;
+        let mut store = sync_store(&mut env, &root)?;
+        let (report, head) = zapime_sync::apply_scoped_workspace_page(&mut store,&material,kind as u8,
+            after as u64,&response).map_err(|error|error.to_string())?;
+        Ok(json!({"cursor":report.cursor,"applied":report.applied,"echoed":report.echoed,
+            "unchanged":report.unchanged,"head":head,"acknowledged_revision":report.acknowledged_revision}))
+    })).unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_scopedSyncConflicts(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    profile: JString,
+    wire: JByteArray,
+    kind: jint,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if ![1, 3, 4].contains(&kind) {
+            return Err("sync_workspace_invalid".into());
+        }
+        let profile = account(&mut env, &profile)?;
+        let material = material(&mut env, profile, &wire)?;
+        let mut store = sync_store(&mut env, &root)?;
+        let rows = client::scoped_conflicts(&mut store, profile, &material, kind as u8)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({"conflicts":rows}))
+    }))
+    .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_chooseScopedSyncConflict(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    profile: JString,
+    wire: JByteArray,
+    token: JString,
+    choice: JString,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let profile = account(&mut env, &profile)?;
+        let material = material(&mut env, profile, &wire)?;
+        let token = java_string(&mut env, &token, 64, "sync_workspace_invalid")?;
+        let choice = java_string(&mut env, &choice, 8, "sync_workspace_invalid")?;
+        let mut store = sync_store(&mut env, &root)?;
+        client::choose_scoped_conflict(&mut store, profile, &material, &token, &choice)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({"chosen":true}))
+    }))
+    .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_scopedSyncCopies(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    profile: JString,
+    wire: JByteArray,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let profile = account(&mut env, &profile)?;
+        let material = material(&mut env, profile, &wire)?;
+        let mut store = sync_store(&mut env, &root)?;
+        let rows = client::scoped_local_copies(&mut store, profile, &material)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({"copies":rows}))
+    }))
+    .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_assignScopedSyncCopy(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    profile: JString,
+    wire: JByteArray,
+    id: JString,
+    code: JString,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let profile = account(&mut env, &profile)?;
+        let id = account(&mut env, &id)?;
+        let material = material(&mut env, profile, &wire)?;
+        let code = java_string(&mut env, &code, 128, "sync_workspace_invalid")?;
+        let mut store = sync_store(&mut env, &root)?;
+        client::assign_scoped_snippet_copy(&mut store, profile, &material, id, code)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({"assigned":true}))
     }))
     .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
     reply(&mut env, result)

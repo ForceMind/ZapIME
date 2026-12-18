@@ -18,7 +18,7 @@ import java.util.concurrent.RejectedExecutionException;
 
 /** One physically running foreground round at a time, carrying its durable consent generation. */
 final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
-    private static ForegroundSync instance;
+    private static volatile ForegroundSync instance;
     private final Application app;
     private final AccountLoginProtocol.Config config;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -32,6 +32,14 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
     private SyncConsentStore.State activeConsent;
     private Outcome last;
     private Outcome lastConfirmedWrite;
+    private final Runnable periodic = new Runnable() {
+        @Override public void run() {
+            if (visible.isEmpty()) return;
+            request(false);
+            main.postDelayed(this,60_000);
+        }
+    };
+    private final Runnable edited = () -> request(true);
 
     enum Phase { IDLE, OFFLINE, CHECKING, SENDING }
 
@@ -59,6 +67,16 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
 
     static void ready() {
         if (instance != null) instance.request(true);
+    }
+
+    static void dataChanged() {
+        ForegroundSync active=instance;
+        if(active==null||!active.config.builtin())return;
+        active.main.post(()->{
+            if(active.visible.isEmpty())return;
+            active.main.removeCallbacks(active.edited);
+            active.main.postDelayed(active.edited,1000);
+        });
     }
 
     static void pause() {
@@ -103,11 +121,16 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
 
     @Override public void onActivityStarted(Activity activity) {
         if (activity instanceof AccountLoginCallbackActivity) return;
-        if (visible.add(activity) && visible.size() == 1) watchNetwork();
+        if (visible.add(activity) && visible.size() == 1) {
+            watchNetwork();
+            if(config.builtin())main.postDelayed(periodic,60_000);
+        }
     }
 
     @Override public void onActivityStopped(Activity activity) {
         if (!visible.remove(activity) || !visible.isEmpty()) return;
+        main.removeCallbacks(periodic);
+        main.removeCallbacks(edited);
         pause();
         connected = false;
         network = null;
@@ -230,6 +253,7 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
             if ("revision_conflict".equals(code)) return "revision_conflict";
         }
         if (failure != null && "sync_operation_origin_unverified".equals(failure.getMessage())) return "origin_unverified";
+        if (failure != null && "sync_local_conflict".equals(failure.getMessage())) return "local_conflict";
         return "incomplete";
     }
 

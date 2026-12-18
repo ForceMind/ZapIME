@@ -14,28 +14,42 @@ import java.util.UUID;
 
 /** Durable, device-local sign-in and explicit sync consent. Holds public identities only. */
 final class SyncConsentStore {
-    private static final int VERSION = 1, DATA_SCOPE = 1, MAX_BYTES = 512;
+    private static final int VERSION = 1, NAMED_VERSION = 2, MAX_BYTES = 512;
+    static final int LEGACY_SCOPE = 1, SELECTED_SCOPES = (1<<1)|(1<<3)|(1<<4);
+    static boolean validScopes(int scopes) {
+        return scopes == LEGACY_SCOPE || scopes != 0 && (scopes & ~SELECTED_SCOPES) == 0;
+    }
     private static final UUID SLOT = UUID.fromString("54ebda61-ba6c-437e-9462-e5fed5ce159a");
     private static final UUID NONE = new UUID(0, 0);
 
     static final class State {
         final UUID generation, account, device;
         final SyncKeyRegistration.Descriptor expectedKey;
+        final int selectedScopes;
+        final boolean revoked;
+        final String displayName;
         private final String subjectFingerprint;
         private final byte[] binding;
 
         private State(UUID generation, UUID account, UUID device, String subjectFingerprint, byte[] binding,
-                SyncKeyRegistration.Descriptor expectedKey) {
+                SyncKeyRegistration.Descriptor expectedKey, int selectedScopes) {
+            this(generation,account,device,subjectFingerprint,binding,expectedKey,selectedScopes,false,null);
+        }
+        private State(UUID generation,UUID account,UUID device,String subjectFingerprint,byte[] binding,
+                SyncKeyRegistration.Descriptor expectedKey,int selectedScopes,boolean revoked,String displayName) {
             this.generation = generation;
             this.account = account;
             this.device = device;
             this.subjectFingerprint = subjectFingerprint;
             this.binding = binding;
             this.expectedKey = expectedKey;
+            this.selectedScopes = selectedScopes;
+            this.revoked=revoked;
+            this.displayName=displayName;
         }
 
         private static State signedOut(UUID generation) {
-            return new State(generation, null, null, null, null, null);
+            return new State(generation, null, null, null, null, null,0);
         }
 
         boolean matches(SyncEnrollmentVault.Scope verified, UUID currentDevice) {
@@ -45,7 +59,7 @@ final class SyncConsentStore {
 
         SyncEnrollmentVault.Scope verifiedDeployment(AccountLoginProtocol.Config config) throws IOException {
             if (account == null) return null;
-            SyncEnrollmentVault.Scope scope = new SyncEnrollmentVault.Scope(config, account, subjectFingerprint);
+            SyncEnrollmentVault.Scope scope = new SyncEnrollmentVault.Scope(config, account, subjectFingerprint,displayName);
             if (!MessageDigest.isEqual(binding, scope.binding())) throw new IOException("sync_consent_deployment_changed");
             return scope;
         }
@@ -82,7 +96,7 @@ final class SyncConsentStore {
             State current = requireGeneration(context, attempt);
             if (current.account != null || verified == null || NONE.equals(device)) throw new IOException("sync_consent_identity");
             return persist(context, new State(UUID.randomUUID(), verified.account, device, verified.subjectFingerprint,
-                    verified.binding(), null));
+                    verified.binding(), null,0,false,verified.displayName));
         }
     }
 
@@ -97,17 +111,23 @@ final class SyncConsentStore {
     /** Consent locks the registered identity, including when local material still needs recovery. */
     static State enable(Context context, UUID generation, SyncEnrollmentVault.Scope verified, UUID device,
             SyncKeyRegistration.Result remote, SyncHttp.Cancellation cancel) throws IOException {
+        return enable(context,generation,verified,device,remote,cancel,LEGACY_SCOPE);
+    }
+
+    static State enable(Context context, UUID generation, SyncEnrollmentVault.Scope verified, UUID device,
+            SyncKeyRegistration.Result remote, SyncHttp.Cancellation cancel, int selectedScopes) throws IOException {
         worker();
         synchronized (SyncConsentStore.class) {
             cancel.check();
             State current = requireGeneration(context, generation);
-            if (!current.matches(verified, device) || remote == null || !current.account.equals(remote.account)
-                    || !"registered".equals(remote.state) || remote.descriptor == null) {
+            if (current.revoked || !current.matches(verified, device) || remote == null || !current.account.equals(remote.account)
+                    || !"registered".equals(remote.state) || remote.descriptor == null
+                    || !validScopes(selectedScopes) || (verified.config.builtin() && selectedScopes == LEGACY_SCOPE)) {
                 throw new IOException("sync_consent_identity");
             }
             cancel.check();
             return persist(context, new State(UUID.randomUUID(), current.account, current.device,
-                    current.subjectFingerprint, current.binding, remote.descriptor));
+                    current.subjectFingerprint, current.binding, remote.descriptor,selectedScopes,false,current.displayName));
         }
     }
 
@@ -116,7 +136,31 @@ final class SyncConsentStore {
         synchronized (SyncConsentStore.class) {
             State current = requireGeneration(context, generation);
             return persist(context, new State(UUID.randomUUID(), current.account, current.device,
-                    current.subjectFingerprint, current.binding, null));
+                    current.subjectFingerprint, current.binding, null,0,false,current.displayName));
+        }
+    }
+
+    static State revoke(Context context,UUID generation) throws IOException {
+        worker();
+        synchronized(SyncConsentStore.class){
+            State current=requireGeneration(context,generation);
+            if(current.account==null||current.device==null)throw new IOException("sync_consent_identity");
+            return persist(context,new State(UUID.randomUUID(),current.account,current.device,
+                    current.subjectFingerprint,current.binding,null,current.selectedScopes,true,current.displayName));
+        }
+    }
+
+    static State changeScopes(Context context, UUID generation, int scopes, SyncHttp.Cancellation cancel) throws IOException {
+        worker();
+        synchronized (SyncConsentStore.class) {
+            cancel.check();
+            State current = requireGeneration(context, generation);
+            if (current.expectedKey == null || current.selectedScopes == LEGACY_SCOPE
+                    || (scopes != 0 && (!validScopes(scopes) || scopes == LEGACY_SCOPE))) {
+                throw new IOException("sync_consent_identity");
+            }
+            return persist(context, new State(UUID.randomUUID(), current.account, current.device,
+                    current.subjectFingerprint, current.binding, scopes == 0 ? null : current.expectedKey,scopes,false,current.displayName));
         }
     }
 
@@ -140,19 +184,22 @@ final class SyncConsentStore {
     private static State persist(Context context, State state) throws IOException {
         ByteArrayOutputStream wire = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(wire)) {
-            out.writeByte(VERSION);
+            out.writeByte(state.displayName==null?VERSION:NAMED_VERSION);
             uuid(out, state.generation);
-            out.writeByte(state.account == null ? 0 : state.expectedKey == null ? 1 : 2);
+            out.writeByte(state.account == null ? 0 : state.revoked ? 3 : state.expectedKey == null ? 1 : 2);
             if (state.account != null) {
                 uuid(out, state.account);
                 uuid(out, state.device == null ? NONE : state.device);
                 out.writeUTF(state.subjectFingerprint);
                 out.write(state.binding);
+                if(state.displayName!=null)out.writeUTF(state.displayName);
                 if (state.expectedKey != null) {
                     byte[] descriptor = state.expectedKey.wire();
-                    out.writeInt(DATA_SCOPE);
+                    out.writeInt(state.selectedScopes);
                     out.writeShort(descriptor.length);
                     out.write(descriptor);
+                } else if(state.revoked) {
+                    out.writeInt(state.selectedScopes);
                 }
             }
         }
@@ -170,29 +217,39 @@ final class SyncConsentStore {
         byte[] wire = SyncSecrets.loadSyncConsent(context, SLOT);
         if (wire == null) return State.signedOut(NONE);
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(wire))) {
-            if (wire.length > MAX_BYTES || in.readUnsignedByte() != VERSION) throw invalid();
+            if(wire.length>MAX_BYTES)throw invalid();
+            int version=in.readUnsignedByte();
+            if(version!=VERSION&&version!=NAMED_VERSION)throw invalid();
             UUID generation = uuid(in);
             if (NONE.equals(generation)) throw invalid();
             int mode = in.readUnsignedByte();
             State state;
             if (mode == 0) {
+                if(version!=VERSION)throw invalid();
                 state = State.signedOut(generation);
-            } else if (mode == 1 || mode == 2) {
+            } else if (mode == 1 || mode == 2 || mode == 3) {
                 UUID account = uuid(in), device = uuid(in);
                 String subject = in.readUTF();
                 if (NONE.equals(account) || !subject.matches("[0-9a-f]{64}")) throw invalid();
                 byte[] binding = new byte[32];
                 in.readFully(binding);
+                String displayName=version==NAMED_VERSION?in.readUTF():null;
+                if(displayName!=null&&!displayName.matches("[a-z0-9][a-z0-9._-]{2,63}"))throw invalid();
                 SyncKeyRegistration.Descriptor key = null;
+                int selectedScopes = 0;
                 if (mode == 2) {
-                    if (NONE.equals(device) || in.readInt() != DATA_SCOPE) throw invalid();
+                    selectedScopes = in.readInt();
+                    if (NONE.equals(device) || !validScopes(selectedScopes)) throw invalid();
                     int length = in.readUnsignedShort();
                     if (length == 0 || length > in.available()) throw invalid();
                     byte[] descriptor = new byte[length];
                     in.readFully(descriptor);
                     key = SyncKeyRegistration.parseDescriptor(descriptor);
+                } else if(mode==3) {
+                    selectedScopes=in.readInt();
+                    if(NONE.equals(device)||(selectedScopes!=0&&!validScopes(selectedScopes)))throw invalid();
                 }
-                state = new State(generation, account, NONE.equals(device) ? null : device, subject, binding, key);
+                state = new State(generation, account, NONE.equals(device) ? null : device, subject, binding, key,selectedScopes,mode==3,displayName);
             } else {
                 throw invalid();
             }

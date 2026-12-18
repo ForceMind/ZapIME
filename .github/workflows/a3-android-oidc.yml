@@ -1,7 +1,7 @@
 name: Android isolated OIDC login and key recovery
 on:
   pull_request:
-    branches: [main]
+    branches: [main, sync-w8-account-device]
     paths:
       - '.github/workflows/a3-android-oidc.yml'
       - 'platforms/android/oidc-probe/**'
@@ -16,6 +16,8 @@ on:
       - 'scripts/android_account_login_config.py'
       - 'scripts/android_a3_oidc.py'
       - 'scripts/android_a3_modern_oidc.py'
+      - 'scripts/android_builtin_login.py'
+      - 'services/sync/internal/syncapi/local*.go'
       - 'scripts/build_android_a3_source_fixture.sh'
       - 'platforms/android/java/org/zapime/android/SyncPreparation*.java'
       - 'scripts/run_android_a3_oidc_suite.sh'
@@ -54,8 +56,8 @@ jobs:
       ZAPIME_REQUIRE_DATABASE: '1'
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
+      - name: Check out pinned core dependency
+        run: git submodule update --init -- vendor/msime
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -70,6 +72,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: x86_64-linux-android
+      - name: Verify native login parameters and scoped transport contracts
+        run: |
+          bash scripts/test_android_sync_http.sh
+          bash scripts/test_android_sync_round.sh
       - name: Verify shared automatic sync against real HTTPS and PostgreSQL
         run: |
           set -euo pipefail
@@ -182,7 +188,8 @@ jobs:
           force-avd-creation: true
           emulator-options: -no-window -gpu swiftshader_indirect -wipe-data -no-snapshot -noaudio -no-boot-anim
           emulator-boot-timeout: 300
-          script: python3 scripts/android_a3_modern_oidc.py ${{ matrix.api }}
+          script: |
+            result=0; python3 scripts/android_a3_modern_oidc.py ${{ matrix.api }} || result=1; python3 scripts/android_builtin_login.py ${{ matrix.api }} || result=1; exit "$result"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -196,4 +203,5 @@ jobs:
             target/a3-android-oidc/automatic-report.json
             target/a3-android-oidc/automatic-recovery-report.json
             target/a3-android-oidc/modern-report.json
+            target/a3-android-oidc/builtin-report.json
           if-no-files-found: error

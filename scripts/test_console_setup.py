@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 import warnings
@@ -87,6 +88,23 @@ class ConsoleWizardInputTests(unittest.TestCase):
         with patch.object(sys.stdin, "isatty", return_value=True), patch.object(setup.getpass, "getpass", side_effect=fallback):
             with self.assertRaises(setup.getpass.GetPassWarning):
                 setup.Terminal().ask("Synthetic hidden value: ", secret=True)
+
+    def test_administrator_cli_transports_password_only_via_stdin(self):
+        account = "12345678-1234-4234-8234-123456789abc"
+        password = "Synthetic-password$123"
+        payload = {"username": "synthetic-admin", "password": password, "registration_open": True,
+                   "oidc_enabled": False}
+        result = subprocess.CompletedProcess([], 0, setup.oidc.json_bytes({"ready": True, "account_id": account}), b"")
+        with patch.object(setup.subprocess, "run", return_value=result) as run:
+            self.assertEqual(setup.provision_cli(Path("root"), Path("compose.yml"), "bootstrap-local-admin", payload)["account_id"], account)
+        self.assertNotIn(password, repr(run.call_args.args))
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), payload)
+        self.assertTrue(run.call_args.kwargs["capture_output"])
+        result.returncode = 1
+        result.stderr = password.encode()
+        with patch.object(setup.subprocess, "run", return_value=result), self.assertRaises(ValueError) as failure:
+            setup.provision_cli(Path("root"), Path("compose.yml"), "bootstrap-local-admin", payload)
+        self.assertNotIn(password, str(failure.exception))
 
 
 @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0, "requires private root-owned Linux fixture, never a deployment")
@@ -217,6 +235,84 @@ class ConsoleWizardPrivateFilesTests(unittest.TestCase):
             self.run_setup(self.first_answers(secret="nonrepresentable\\"))
         self.assertFalse((self.root / setup.PENDING).exists())
         self.assertFalse((self.root / "console-secrets").exists())
+
+    def test_builtin_clients_and_key_are_stable_without_oidc(self):
+        signer = "12" * 32
+        setup.builtin_configure(self.root, signer)
+        files = [self.root / name for name in ('config.env', 'builtin/android.json',
+                 'builtin/windows.json', 'console-key.json', 'console-secrets/master.key')]
+        snapshot = {path: path.read_bytes() for path in files}
+        _, values = setup.settings(self.root)
+        self.assertEqual(values['ZAPIME_BUILTIN_ACCOUNTS'], '1')
+        self.assertEqual(values['ZAPIME_OIDC_AUTO_ENROLL'], '1')
+        self.assertNotIn('ZAPIME_OIDC_ISSUER', values)
+        self.assertFalse((self.root/'oidc').exists())
+        android = setup.oidc.load_android_config(self.root/'builtin/android.json')
+        self.assertEqual(android['client_id'], 'zapime-native')
+        self.assertEqual(android['callback'], 'https://sync.example.test/account-login/callback')
+        self.assertEqual(json.loads((self.root/'builtin/windows.json').read_text())['server'], 'https://sync.example.test')
+        links = json.loads(Path(values['ZAPIME_ASSETLINKS']).read_text())
+        self.assertEqual(links[0]['target']['sha256_cert_fingerprints'], [':'.join(['12']*32)])
+        setup.builtin_configure(self.root)
+        setup.builtin_configure(self.root, signer)
+        self.assertEqual({path: path.read_bytes() for path in files}, snapshot)
+
+    def test_bootstrap_only_when_absent_and_private_password_confirmation(self):
+        setup.builtin_configure(self.root)
+        account = "12345678-1234-4234-8234-123456789abc"
+        status = {"ready": True, "account_id": account}
+        password = "Synthetic-password$123"
+        answers = Answers(['synthetic-admin', password, password, 'y', '', ''])
+        with patch.object(setup, 'provision_cli', side_effect=[{'ready': False}, status, status]) as cli:
+            self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=answers), status)
+            self.assertEqual(cli.call_args_list[1].args[-1], {'username': 'synthetic-admin', 'password': password,
+                             'registration_open': True, 'oidc_enabled': False})
+        self.assertEqual([secret for prompt, secret in answers.prompts if 'password' in prompt], [True, True])
+        self.assertEqual(json.loads((self.root/setup.EXTERNAL_CHOICE).read_text()), {'enabled': False})
+        self.assertEqual(json.loads((self.root/setup.ADMIN_RECEIPT).read_text()), {'account_id': account})
+        for path in self.root.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(password.encode(), path.read_bytes())
+        with patch.object(setup, 'provision_cli', return_value=status) as cli:
+            self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=Answers()), status)
+            self.assertEqual(cli.call_count, 1)
+        with patch.object(setup, 'provision_cli', return_value={'ready': False}) as cli, self.assertRaises(ValueError):
+            setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=Answers())
+        self.assertEqual(cli.call_count, 1)
+
+    def test_bootstrap_password_mismatch_never_reaches_service_command(self):
+        setup.builtin_configure(self.root)
+        with patch.object(setup, 'provision_cli', return_value={'ready': False}) as cli, self.assertRaises(ValueError):
+            setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=Answers(['synthetic-admin', 'a'*12, 'b'*12]))
+        self.assertEqual(cli.call_count, 1)
+        self.assertFalse((self.root/setup.EXTERNAL_CHOICE).exists())
+
+    def test_external_bootstrap_precedes_local_account_and_retries_exact_binding(self):
+        setup.builtin_configure(self.root)
+        account = "12345678-1234-4234-8234-123456789abc"
+        password = "Synthetic-password$123"
+        external_answers = list(self.first_answers().values)
+        answers = Answers(['synthetic-admin', password, password, 'y', 'y', *external_answers, ''])
+        status = {'ready': True, 'account_id': account}
+        commands = []
+        def cli(root, compose_file, operation, data):
+            commands.append(operation)
+            if operation == 'local-admin-status':
+                return setup.oidc.json_bytes(status if 'bootstrap-local-admin' in commands else {'ready': False})
+            if operation == 'bootstrap-oidc-account':
+                binding = json.loads((self.root/'oidc/binding.json').read_text())
+                self.assertEqual(data, binding)
+                self.assertNotEqual(binding['account'], account)
+                self.assertEqual(binding['subject'], 'synthetic-admin')
+                return b''
+            self.assertEqual(commands[-2], 'bootstrap-oidc-account')
+            self.assertTrue(data['oidc_enabled'])
+            return setup.oidc.json_bytes(status)
+        with patch.object(setup, 'account_cli', side_effect=cli):
+            self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=answers), status)
+            self.assertEqual(commands, ['local-admin-status', 'bootstrap-oidc-account', 'bootstrap-local-admin', 'local-admin-status'])
+            self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=Answers()), status)
+            self.assertEqual(commands[-2:], ['local-admin-status', 'bootstrap-oidc-account'])
 
 
 if __name__ == "__main__":

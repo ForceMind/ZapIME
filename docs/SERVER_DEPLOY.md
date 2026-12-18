@@ -1,6 +1,23 @@
 # 自建服务器 + Cloudflare R2 部署
 
-## 新部署入口路线图
+## 内置账号首装
+
+登录全新的 Linux 服务器，在交互式 SSH 的 Bash 终端执行。需 curl、sha256sum、root 或 sudo，以及访问 GitHub 和构建依赖的网络。已有其他版本请走升级流程。
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/303ccb9d640cc73cfc0b2982a73adc4e0092cda2/deploy/install-online.sh)
+```
+
+入口 `303ccb9` 固定下载 [c308489 安装脚本](https://github.com/ForceMind/ZapIME/blob/c3084892b7ade2d7b694e522bd55f5335d69c546/deploy/install.sh)，校验 SHA-256 后在服务器构建。已回读公开脚本并验证摘要不符时拒绝执行。[amd64 和 arm64 隔离安装记录](https://github.com/ForceMind/ZapIME/actions/runs/50309676546) 使用 MinIO 和测试域名。
+
+1. 准备可用的 Linux amd64 或 arm64 主机、独立同步域名和私有 R2 桶。向导会询问 Cloudflare 账号 ID、桶名、区域和桶级读写凭据。不要把凭据发给其他人。
+2. 在 SSH 里执行固定版安装入口。选择 Caddy 时让域名指向服务器并开放 80 和 443。选择 Cloudflare Tunnel 时，把同一主机名映射至 `http://127.0.0.1:8787`，保留 `/console/`、`/v1/` 和 `/.well-known/` 路由。可复用已有连接器。
+3. 输入首位内置管理员的用户名和两次密码。用户名为 3–64 个英文字母、数字或 `._-`，首位为字母或数字。密码为 12–128 个字符。开放注册和外部 OIDC 默认都关闭。选择外部登录时另外配置身份服务，两个身份独立。
+4. 已有确定签名的 Android 包时提供证书 SHA-256。没有时可以先登录后台，Android 回跳仍待关联。Windows 和 Android 打包分别使用 `/opt/zapime/builtin/windows.json`、`/opt/zapime/builtin/android.json`。两份文件只包含公开端点，不要分发整个安装目录。Windows 使用 `-AccountConfig`，Android 使用 `ZAPIME_ANDROID_ACCOUNT_CONFIG` 指向相应文件。
+5. 等待 HTTPS 检查，在 `https://你的同步域名/console/admin/` 用内置管理员登录。看见用户目录后回到同一 SSH 窗口回车，确认 `Console login [PASS]`。用户中心在 `/console/`。注册关闭时由管理员创建用户并单独交付一次性设密链接。没配置邮件也可以在后台协助重置密码。
+6. 保存数据库与对象成套备份，单独安全保管配置和 `/opt/zapime/console-secrets/master.key`。主密钥丢失无法靠重置登录密码还原。托管资料可被授权管理员查看。重复执行同版本入口不重置原管理员密码。签名试装包中，首装看 `INSTALL.txt`，已有同一发布信任的实例升级看 `UPGRADE.txt`。
+
+## W8 历史安装记录
 
 ### 同一向导安装后台
 
@@ -12,13 +29,7 @@
 | 空白 Linux 隔离验收 | 单行执行，在同一终端完成配置，走 HTTPS、OIDC 回调与首位管理员实际登录。重复执行时保留安装、账号和同一密钥 | Ubuntu amd64 CI 通过，现有签名升级与恢复门禁也通过 |
 | 交付 | 在新分支固化源码，回读安装入口与摘要，交付已验收提交的一条命令 | W8 向导入口 `82fbc4e` 固定到已验收源码 `a21e9f3` |
 
-#### 上海服务器安装命令
-
-登录全新的 Linux amd64 或 arm64 实例，在交互式 SSH 的 Bash 终端复制下面整行。入口需要 curl 和 sha256sum，普通用户会看到 sudo 提权提示。入口自动下载并核对固定版本，再启动向导。
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/82fbc4e1e1c2f33b13702225a917fb4051cc4b86/deploy/install-online.sh)
-```
+#### W8 旧版依赖外部身份服务，新装请用页首入口
 
 [W8 两种架构原生验收](https://github.com/ForceMind/ZapIME/actions/runs/50283133419) 均从空环境走通固定源码下载、摘要验证、首次后台登录和重复执行。该入口通过 Git 获取源码并在服务器构建，不依赖临时试装包。仅用于全新安装或同版本重入，已有其他版本须使用升级流程。
 

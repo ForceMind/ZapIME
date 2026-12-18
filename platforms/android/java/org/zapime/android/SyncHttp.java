@@ -92,6 +92,22 @@ final class SyncHttp {
         if(after<0||limit<1||limit>100)throw new Failure("transfer_request");
         return request(server,credential,cancellation,"/v1/changes?after="+after+"&limit="+limit,"GET",null,MAX_PULL_BYTES,"revision_conflict",true);
     }
+    static byte[] scopedPull(URI server,char[] credential,int kind,long after,int limit,Cancellation cancellation)throws Failure {
+        if((kind!=1&&kind!=3&&kind!=4)||after<0||limit<1||limit>100)throw new Failure("transfer_request");
+        return request(server,credential,cancellation,"/v1/changes/scoped?kind="+kind+"&after="+after+"&limit="+limit,
+                "GET",null,MAX_PULL_BYTES,"revision_conflict",true);
+    }
+    static byte[] devices(URI server,char[] credential,Cancellation cancel)throws Failure {
+        return request(server,credential,cancel,"/v1/devices","GET",null,512*1024,null,false);
+    }
+    static byte[] revoke(URI server,char[] credential,String accessToken,java.util.UUID target,Cancellation cancel)throws Failure {
+        if(server==null||!server.equals(origin(server.toString()))||target==null)throw new Failure("server");
+        token(credential);validateAccessToken(accessToken);
+        byte[] body=("{\"device_id\":\""+target+"\"}").getBytes(StandardCharsets.UTF_8);
+        try{return exchange(server.resolve("/v1/account/devices/revoke"),"Bearer "+accessToken,cancel,
+                "POST",body,"application/json","application/json",4096,null,false,null,new String(credential));}
+        finally{Arrays.fill(body,(byte)0);}
+    }
     private static byte[] request(URI server,char[] credential,Cancellation cancellation,String path,String method,byte[] body,int maximum,String conflict,boolean transfer)throws Failure {
         if(server==null||!server.equals(origin(server.toString()))||cancellation==null)throw new Failure("server");
         token(credential);
@@ -108,8 +124,8 @@ final class SyncHttp {
     static byte[] accountLogin(AccountLoginProtocol.Config config,String accessToken,Cancellation cancellation)throws Failure {
         if(config==null||cancellation==null)throw new Failure("login_config");
         validateAccessToken(accessToken);
-        return jsonRequest(config.syncServer.resolve("/v1/account-login"),"Bearer "+accessToken,
-                cancellation,"GET",null,"application/json",1024,null,false);
+        return exchange(config.syncServer.resolve("/v1/account-login"),"Bearer "+accessToken,
+                cancellation,"GET",null,"application/json","application/json",1024,null,false,null,null,config.builtin());
     }
     static void validateAccessToken(String accessToken)throws Failure {
         if(accessToken==null||accessToken.length()>16384
@@ -147,6 +163,16 @@ final class SyncHttp {
     }
     private static byte[] exchange(URI endpoint,String authorization,Cancellation cancellation,String method,
             byte[] body,String contentType,String responseType,int maximum,String conflict,boolean transfer,Capabilities capabilities)throws Failure {
+        return exchange(endpoint,authorization,cancellation,method,body,contentType,responseType,maximum,conflict,transfer,capabilities,null);
+    }
+    private static byte[] exchange(URI endpoint,String authorization,Cancellation cancellation,String method,
+            byte[] body,String contentType,String responseType,int maximum,String conflict,boolean transfer,
+            Capabilities capabilities,String devices)throws Failure {
+        return exchange(endpoint,authorization,cancellation,method,body,contentType,responseType,maximum,conflict,transfer,capabilities,devices,false);
+    }
+    private static byte[] exchange(URI endpoint,String authorization,Cancellation cancellation,String method,
+            byte[] body,String contentType,String responseType,int maximum,String conflict,boolean transfer,
+            Capabilities capabilities,String devices,boolean accountDisplay)throws Failure {
         cancellation.check();HttpsURLConnection connection=null;
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);
         try{
@@ -155,6 +181,8 @@ final class SyncHttp {
             connection.setConnectTimeout(timeout(deadline,cancellation));connection.setReadTimeout(timeout(deadline,cancellation));
             connection.setRequestMethod(method);connection.setRequestProperty("Accept",responseType);
             if(authorization!=null)connection.setRequestProperty("Authorization",authorization);
+            if(devices!=null)connection.setRequestProperty("X-ZapIME-Device",devices);
+            if(accountDisplay)connection.setRequestProperty("X-ZapIME-Account-Display","1");
             if(body!=null){
                 connection.setDoOutput(true);connection.setFixedLengthStreamingMode(body.length);connection.setRequestProperty("Content-Type",contentType);
                 cancellation.check();try(OutputStream out=connection.getOutputStream()){cancellation.check();out.write(body);out.flush();}

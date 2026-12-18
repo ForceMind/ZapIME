@@ -269,7 +269,7 @@ func (api *API) ConsoleRecords(ctx context.Context, actor ConsoleActor, target s
 		return ConsoleRecordPage{}, err
 	}
 	defer tx.Rollback()
-	if adminView && !api.Console.Admins[actor.Issuer+"\x00"+actor.Subject] {
+	if adminView && !api.Console.Admins[actor.Issuer+"\x00"+actor.Subject] && !(api.local != nil && actor.Issuer == api.local.issuer && actor.Admin) {
 		return ConsoleRecordPage{}, ErrForbidden
 	}
 	if adminView || target != actor.AccountID {

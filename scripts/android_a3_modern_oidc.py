@@ -116,19 +116,24 @@ def tunnel(work, port, role, report):
                 yield origin
             finally:
                 stop(child)
-                path = "/.well-known/assetlinks.json" if role == "return" else "/auth"
+                path = "/.well-known/assetlinks.json" if role in ("return", "builtin") else "/auth"
                 wait_for(lambda: read_https(origin, path)[0], lambda code: code in (0, 404, 502, 503, 530),
                          25, "temporary_https_origin_still_reachable")
                 cleanup[role + "_origin_closed"] = True
             return
 
 
-def build_apks(work, login, fallback, client):
+def build_apks(work, login, fallback, client, *, builtin=False):
     config = work / "deployment.json"
-    config.write_text(json.dumps({"issuer": login, "authorization": login + "/auth", "token": login + "/token",
+    config.write_text(json.dumps({"issuer": login + "/account", "authorization": login + "/console/auth/authorize",
+        "token": login + "/console/auth/token", "callback": login + "/account-login/callback",
+        "resource": login, "sync_server": login, "client_id": "zapime-native"} if builtin else {"issuer": login, "authorization": login + "/auth", "token": login + "/token",
         "callback": fallback + "/callback", "resource": login + "/a3-device-enrollment", "sync_server": login,
         "client_id": client}), encoding="utf-8")
     build, helper = OUTPUT / "main-source", work / "picker-probe"
+    if builtin:
+        build = work / "builtin-source"
+        shutil.copytree(OUTPUT / "main-source/assets", build / "assets")
     checked(["bash", "scripts/build_android_a3_source_fixture.sh", build, config, helper],
             "modern_test_apk_build_failed", timeout=110)
     env = dict(os.environ, ZAPIME_A3_TEST_SIGNING_PASS=secrets.token_hex(24))
@@ -319,13 +324,27 @@ def run(report, adb, api, identity, work):
         # The runner's HTTPS client uses default public roots. The test device
         # subsequently makes independent requests using its own stock roots.
         assetlinks = "/.well-known/assetlinks.json"
-        raw = wait_for(lambda: read_https(fallback, assetlinks), lambda result: result[0] == 200,
-                       40, "public_assetlinks_not_reachable")
+        def public_links():
+            result = read_https(fallback, assetlinks)
+            report["last_assetlinks_status"] = result[0]
+            return result
+        raw = wait_for(public_links, lambda result: result[0] == 200,
+                       90, "public_assetlinks_not_reachable")
         target = json.loads(raw[1])[0]["target"]
         require(target["package_name"] == MAIN_PACKAGE and target["sha256_cert_fingerprints"] == [fingerprint],
                 "public_assetlinks_wrong_signer")
+        # The login and callback hosts are separate tunnels. A verified
+        # callback origin does not mean the login origin is reachable yet.
+        report["private_route_status"] = []
         for private in ("/fixture-enrollment/automatic-recovery", "/fixture-enrollment/foreground", "/android-proof"):
-            require(read_https(login, private)[0] == 404, "private_fixture_route_exposed")
+            def denied():
+                status_code = read_https(login, private)[0]
+                report["private_route_status"].append(status_code)
+                if status_code in (0, 502, 503, 504, 530):
+                    return False
+                require(status_code == 404, "private_fixture_route_exposed")
+                return True
+            wait_for(denied, bool, 30, "login_tunnel_unavailable")
         report["public_fixture_routes"] = "PASS"
         calls = status()["assetlinks"]
         try:
