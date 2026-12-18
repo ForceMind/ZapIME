@@ -52,6 +52,8 @@ W1–W3、W4 个人词库和 W5 本地剪贴板已通过 Windows Actions 及本�
 
 - 首轮 `f4af737` 的 [Actions 50215526271](https://github.com/ForceMind/ZapIME/actions/runs/50215526271) 在独立编辑器失败。归档中已有双启动失败标记，后续激活停在阶段 3。收窄跨进程隔离条件，加入基础版本不被误封、回退后重开安装程序、实际开发包安装入口验收。本机保持原版本。
 
+- `9d4cd27` 的 [Actions 50216314859](https://github.com/ForceMind/ZapIME/actions/runs/50216314859) 通过 W1–W6、管理页、同进程更新回退和签名负例。原始 profile-probe.log 显示安装前范围检查失败，另有 cp1252 输出异常。改查实际语言配置子项，保留 COM 与其他安装拦截，并统一 UTF-8 诊断。
+
 <a id="windows-w6"></a>
 
 ### W6 设置与外观 · 已确认设计与交互

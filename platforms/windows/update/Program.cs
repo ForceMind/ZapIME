@@ -126,7 +126,11 @@ namespace ZapIME
             {
                 if (action == "" || action == "--uninstall" || action == "--confirm-uninstall")
                     MessageBox.Show(error.Message, "闪电输入法", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                else Console.Error.WriteLine(error.GetType().Name + ": " + error.Message);
+                else
+                {
+                    using (var writer = new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)))
+                        writer.WriteLine(error.GetType().Name + ": " + error.Message);
+                }
                 return 1;
             }
         }

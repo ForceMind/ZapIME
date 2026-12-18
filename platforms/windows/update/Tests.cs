@@ -67,6 +67,7 @@ namespace ZapIME
         [STAThread]
         static int Main()
         {
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
             try
             {
                 string run = Env("GITHUB_RUN_ID");
@@ -88,7 +89,8 @@ namespace ZapIME
                 CheckMaintenance(false);
                 string source = Path.GetDirectoryName(typeof(Tests).Assembly.Location);
                 var setup = new ProcessStartInfo(Path.Combine(source, "ZapIMESetup.exe"), "--install")
-                    { UseShellExecute = false, WorkingDirectory = source, RedirectStandardError = true };
+                    { UseShellExecute = false, WorkingDirectory = source, RedirectStandardError = true,
+                      StandardErrorEncoding = System.Text.Encoding.UTF8 };
                 using (var process = Process.Start(setup))
                 {
                     Require(process.WaitForExit(30000), "setup timed out");

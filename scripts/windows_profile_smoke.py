@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 
 def main():
@@ -38,6 +39,7 @@ def main():
         (directory / "profile-probe.log").write_bytes((error.stdout or b"") + (error.stderr or b""))
         raise SystemExit("TSF language/profile fixture timed out; cleanup and language restoration are NOT verified")
     (directory / "profile-probe.log").write_text(result.stdout + result.stderr, encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     print(result.stdout + result.stderr, end="", flush=True)
     lines = set(result.stdout.splitlines())
     if (result.returncode != 0 or "profile_probe cleanup=PASS" not in lines
