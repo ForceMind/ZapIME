@@ -146,6 +146,32 @@ int main(){
             std::cout<<"PASS offline homophone ranking, replacement and selection mapping\n";
         }
         {
+            require(rank("l","了")==5,"initial baseline");
+            auto state=view;
+            zaplib::PersonalRows rows;
+            rows.initialize(state);
+            require(rows.singles.at("了")=="le"&&rows.rankablePrefix()>=5,"single reading metadata");
+            Json lookup={{"rows",Json::array()},{"version",1},{"single_scores",{{"了",3}}}};
+            rows.applyLookup(state,lookup);
+            require(rows.entries[0].text=="了"&&rows.entries[0].source==4&&rows.entries[0].single,
+                    "full reading bonus preserves source");
+            Json choices=Json::array();
+            for(size_t i=0;i<std::min<size_t>(8,rows.rankablePrefix());++i)
+                choices.push_back(rows.entries[i].text);
+            for(auto [before,expected]:std::initializer_list<std::pair<const char*,const char*>>{
+                    {"任务完成","了"},{"我住在城","里"},{"我明天再","来"}}){
+                auto scores=zaprank::score({{"resources",(base/L"EngineResources"/L"Ranking").u8string()},
+                                             {"words",choices},{"context",before},{"stage","desktop"}});
+                require(scores.at("scored")==true&&choices.at(scores.at("pick").get<size_t>())==expected,
+                        "single character context overrides learned order");
+            }
+            auto selection=request(handle,{{"op","select"},{"index",rows.entries[0].source},
+                                              {"generation",view.at("generation")}});
+            require(selection.at("commit")=="了"&&selection.at("preedit")=="","single selected source");
+            require(rank("le","了")==1&&view.at("singles").at("了")=="le","full single reading");
+            std::cout<<"PASS initial learning, source mapping and single character context\n";
+        }
+        {
             require(rank("pingtaiweishenmexianliu","平台为什么限流")==2,"full input offers alternate tail");
             auto projected=view;
             zaplib::PersonalRows rows;

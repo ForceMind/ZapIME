@@ -425,7 +425,8 @@ pub(super) fn request(request: &Value) -> Value {
     // An empty array is an explicit request to warm the selected resources.
     if !words.is_empty()
         && (words.len() < 2
-            || !(2..=WORD_LIMIT).contains(&length)
+            || !(1..=WORD_LIMIT).contains(&length)
+            || (length == 1 && context.is_empty())
             || words
                 .iter()
                 .any(|word| word.chars().count() != length || !word.chars().all(is_han)))
@@ -474,7 +475,7 @@ pub(super) fn request(request: &Value) -> Value {
         let mut scores = Vec::with_capacity(words.len());
         // Discount part of the unconditional language prior when there is
         // context. Only the small keyboard scorer needs a second pass.
-        let prior = if context.is_empty() {
+        let prior = if context.is_empty() || length == 1 {
             None
         } else {
             neural_scores(keyboard, "", &words)
