@@ -1,5 +1,11 @@
 # ZapIME 项目执行状态
 
+## 2026-12-18 · Windows W8
+
+从四模型分支 `4500874` 继续。[交互与进度](DEVELOPMENT_PLAN.md#windows-w8) · [配置和验收](WINDOWS_NATIVE.md#w8)。服务端草稿 [#140](https://github.com/ForceMind/ZapIME/pull/140) 的 `efac788` 已推送，尚未部署。未替换本机输入法。
+
+已验证 Windows 程序的 C# 严格编译、CNG 签名、合成账户取消回跳、DPAPI、实际 SQLite 分类与离线重启、撤销回读和退出。Rust 全工作区测试通过，四模型资源专项在默认命令下为 ignored。五项 Windows 数据专项与二进制恢复包核对通过，覆盖冻结重试、冲突两份及补码、删除、学习与临时记录排除、整页认证回滚。已通过格式与严格 Clippy 检查。原生管理页与探针已通过 MSVC 语法检查和状态机合成验收。正式 OIDC、浏览器、双机未验。
+
 ## 2026-12-18 · Windows 四模型体验包
 
 1. 已与 W7 会话核对。已安装基线为 `b6f685c`，独立候选分支 `a1c814e` 的 [Windows CI](https://github.com/ForceMind/ZapIME/actions/runs/50219362568) 已验证真实 RichEdit 的同音首选、空格和数字选词、学习、安装及回退。

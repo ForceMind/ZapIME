@@ -68,6 +68,7 @@ struct PersonalRows {
         Json record=nullptr;
         bool exact=false;
         bool preferred=false;
+        bool snippet()const{return record.is_object()&&record.value("kind","")=="snippet";}
     };
     std::vector<Entry> entries;
     std::string code;
@@ -76,7 +77,7 @@ struct PersonalRows {
     std::vector<unsigned> flags()const{
         std::vector<unsigned> out;
         if(available)for(auto &entry:entries){
-            unsigned bits=entry.complete?4u:0u;
+            unsigned bits=entry.complete&&!entry.snippet()?4u:0u;
             if(!entry.record.is_null()){
                 if(entry.record.at("pinned").get<bool>())bits|=1;
                 if(entry.record.at("learned").get<bool>())bits|=2;
@@ -145,6 +146,7 @@ struct PersonalRows {
     Json change(const std::string &action,size_t index)const{
         if(!available||index>=entries.size())return nullptr;
         auto &entry=entries[index];
+        if(entry.snippet())return nullptr;
         if(action=="delete"&&!entry.record.is_null()&&entry.record.at("learned").get<bool>())
             return {{"op","delete"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}};
         if((action=="pin"||action=="unpin")&&entry.complete)

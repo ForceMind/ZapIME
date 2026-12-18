@@ -5,6 +5,8 @@
 #include "SettingsDialog.h"
 #include "Version.h"
 #include "UpdateClient.h"
+#include "AccountClient.h"
+#include "AccountPage.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <array>
@@ -20,20 +22,29 @@
 namespace zaplib {
 namespace {
 constexpr UINT readyMessage=WM_APP+192;
-constexpr UINT_PTR searchTimer=1, expiryTimer=2, updateTimer=3;
+constexpr UINT accountReadyMessage=WM_APP+193;
+constexpr UINT_PTR searchTimer=1, expiryTimer=2, updateTimer=3, accountTimer=4;
 constexpr wchar_t managerClass[]=L"ZapIME.LibraryManager", dialogClass[]=L"ZapIME.LibraryDialog";
 constexpr int wordNav=101, clipNav=102, primary=103, search=104, tab0=105, tab1=106, tab2=107;
 constexpr int clearRecords=108, undo=109, retry=110, previous=111, next=112, status=113, locate=114;
 constexpr int dlgText=201, dlgCode=202, dlgSave=203, dlgCancel=204, dlgDuplicate=205;
 constexpr int settingsNav=301, settingsAction=310, settingsRetry=311, settingsStatus=312;
 // Keep the existing About control ID 305. Update is displayed before About.
-constexpr int updatePage=5, settingsCount=6;
-constexpr const wchar_t *settingsTitles[]={L"常规",L"外观",L"快捷键",L"隐私",L"关于",L"更新"};
+constexpr int updatePage=5, accountPage=6, settingsCount=7;
+constexpr const wchar_t *settingsTitles[]={L"常规",L"外观",L"快捷键",L"隐私",L"关于",L"更新",L"账户与同步"};
 constexpr int updateAction=380, updateAutomatic=381, updateDownload=382, updateManage=383,
     updateBack=384, updateUninstall=385, updateTitle=386, updateDetail=387,
     updateInstalled=388, updateRunning=389, updateChecked=390, updateHistory0=391,
     updateHistory1=392, updateProgress=393, updatePrevious=394, updateNext=395,
     updateHistoryResult0=396,updateHistoryResult1=397,updateEnd=397;
+constexpr int snippetNav=308,accountFooter=409, accountPrimary=410, accountSecondary=411,
+    accountScope0=412, accountScope1=413, accountScope2=414, accountCenter=415, accountLogout=416,
+    accountDevices=417, accountBack=418, accountStatus=419, accountMessage=420, accountName=421,
+    accountProgress=422, accountLocal=423, accountRemote=424, accountBoth=425,
+    accountLocalText=426, accountRemoteText=427, accountChooseFile=428, accountFileName=429,
+    accountRecoveryCode=430, accountShowCode=431, accountCopies=432, accountCopyText=433,
+    accountCopyCode=434, accountPrevious=435, accountNext=436, accountDisclosure=437, accountRowName=440,
+    accountRowInfo=444, accountRevoke=448, accountEnd=451;
 constexpr int rowBase=1000, summaryBase=1500, pageSize=6, maxClipboard=8192;
 constexpr uint64_t dayMs=86400000;
 
@@ -168,11 +179,12 @@ std::wstring issue(const Json &reply){
 }
 
 enum class Task { list, get, mutation, edit, clear, revert, clipboard, settingsRead, settingsSave, about,
-                  updateRead, updateCommand };
+                  updateRead, updateCommand, accountRead, accountCommand };
 struct Result { Task kind; Json value; };
 class Worker {
     using Job=std::pair<Task,std::function<Json()>>;
     HWND target;
+    UINT message;
     std::mutex lock;
     std::condition_variable wake;
     std::optional<Job> queued;
@@ -191,11 +203,11 @@ class Worker {
             guard.lock();
             if(stop)return;
             answer=Result{job.first,std::move(result)};
-            PostMessageW(target,readyMessage,0,0);
+            PostMessageW(target,message,0,0);
         }
     }
 public:
-    explicit Worker(HWND hwnd):target(hwnd),thread([this]{run();}){}
+    explicit Worker(HWND hwnd,UINT ready=readyMessage):target(hwnd),message(ready),thread([this]{run();}){}
     ~Worker(){
         {std::lock_guard<std::mutex> guard(lock);stop=true;}
         wake.notify_one();thread.join();
@@ -227,9 +239,17 @@ class Manager {
     ULONGLONG updatePendingUntil=0;
     int deferredUpdateClick=0;
     std::unique_ptr<Worker> worker;
-    std::array<Page,2> pages{};
+    std::unique_ptr<Worker> accountWorker;
+    zapaccountui::View account;
+    bool accountBusy=false,accountPassive=false,accountVisited=false,recoveryShown=false;
+    size_t devicePage=0,copyPage=0;
+    std::wstring recoveryFile;
+    std::string copySelection;
+    std::optional<Json> deferredAccount;
+    std::array<Page,3> pages{};
+    bool snippet=false;
     bool clip=false,loading=false,busy=false,ready=false,deferred=false,internal=false,dark=false;
-    bool dialogEdit=false,dialogWord=false,dialogSaving=false,warning=false;
+    bool dialogEdit=false,dialogWord=false,dialogSnippet=false,dialogSaving=false,warning=false;
     std::wstring dialogTitle,dialogDetails,dialogNote,originalText,originalCode,message,pendingNotice;
     Json records=Json::array(),editing=nullptr;
     std::string undoToken,duplicateId,highlight;
@@ -242,9 +262,9 @@ class Manager {
     Colors palette=colors(false);
     int left=0,right=0,height=0,firstY=0,rowHeight=0;
     int scale(int n) const{return MulDiv(n,static_cast<int>(dpi),96);}
-    Page &page(){return pages[clip?1:0];}
+    Page &page(){return pages[snippet?2:clip?1:0];}
     bool favoritePage(){return clip&&page().tab==2;}
-    const char *kind(){return favoritePage()?"favorite":(clip?"clip":"word");}
+    const char *kind(){return snippet?"snippet":favoritePage()?"favorite":(clip?"clip":"word");}
 
     HWND child(HWND parent,int id){return GetDlgItem(parent,id);}
     void put(HWND parent,int id,int x,int y,int w,int h,bool show=true){
@@ -254,7 +274,7 @@ class Manager {
     }
     void caption(HWND parent,int id,const wchar_t *name){
         auto ctrl=child(parent,id);
-        if(ctrl&&windowText(ctrl,280)!=name)SetWindowTextW(ctrl,name);
+        if(ctrl&&windowText(ctrl,maxClipboard*2)!=name)SetWindowTextW(ctrl,name);
     }
     void enable(HWND parent,int id,bool active){
         EnableWindow(child(parent,id),active);
@@ -333,7 +353,7 @@ class Manager {
     }
     void updateRows(){
         SetPropW(window,L"ZapIME.LibraryPage",reinterpret_cast<HANDLE>(
-            static_cast<UINT_PTR>(favoritePage()?3:clip?2:1)));
+            static_cast<UINT_PTR>(snippet?4:favoritePage()?3:clip?2:1)));
         if(ready)SetPropW(window,L"ZapIME.LibraryRows",reinterpret_cast<HANDLE>(records.size()+1));
         else RemovePropW(window,L"ZapIME.LibraryRows");
         for(int i=0;i<pageSize;++i){
@@ -344,6 +364,237 @@ class Manager {
             caption(window,rowBase+i*3+1,row.value("favorite","").empty()?L"另存为收藏":L"查看收藏");
             for(int k=0;k<3;++k)enable(window,rowBase+i*3+k,visible&&!busy);
         }
+    }
+    void createAccount(){
+        for(int id:{accountFooter,accountPrimary,accountSecondary,accountScope0,accountScope1,accountScope2,
+                accountCenter,accountLogout,accountDevices,accountBack,accountLocal,accountRemote,accountBoth,
+                accountChooseFile,accountShowCode,accountCopies,accountPrevious,accountNext,
+                accountRevoke,accountRevoke+1,accountRevoke+2,accountRevoke+3})button(window,id,L"");
+        for(int id:{accountStatus,accountMessage,accountName,accountProgress,accountFileName,accountDisclosure,
+                accountRowName,accountRowName+1,accountRowName+2,accountRowName+3,
+                accountRowInfo,accountRowInfo+1,accountRowInfo+2,accountRowInfo+3})
+            control(window,L"STATIC",id,L"",SS_LEFT|SS_NOPREFIX|
+                ((id==accountMessage||id==accountDisclosure)?0:SS_CENTERIMAGE|SS_ENDELLIPSIS));
+        for(int id:{accountLocalText,accountRemoteText,accountCopyText}){
+            auto text=input(window,id,L"",maxClipboard,true);
+            SendMessageW(text,EM_SETREADONLY,TRUE,0);
+        }
+        auto code=input(window,accountRecoveryCode,L"",256);
+        SetWindowLongPtrW(code,GWL_STYLE,GetWindowLongPtrW(code,GWL_STYLE)|ES_PASSWORD);
+        SendMessageW(code,EM_SETPASSWORDCHAR,0x25cf,0);
+        SendMessageW(code,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"输入恢复码"));
+        auto shortcut=input(window,accountCopyCode,L"",128);
+        SendMessageW(shortcut,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"输入快捷码"));
+    }
+    void clearRecovery(){
+        if(auto code=child(window,accountRecoveryCode)){
+            SetWindowTextW(code,L"");SendMessageW(code,EM_SETPASSWORDCHAR,0x25cf,0);
+        }
+        recoveryShown=false;recoveryFile.clear();
+    }
+    static std::wstring accountText(const Json &row,const char *key,size_t limit=180){
+        if(!row.is_object()||!row.contains(key)||!row[key].is_string())return {};
+        auto value=field(row,key);if(value.size()>limit)value.resize(limit);return value;
+    }
+    void accountCaption(int id,const std::wstring &text){
+        auto ctrl=child(window,id);
+        if(ctrl&&windowText(ctrl,maxClipboard*2)!=text)SetWindowTextW(ctrl,text.c_str());
+    }
+    std::wstring accountStatusText()const{
+        const auto state=account.state();
+        if(state=="reading")return L"正在读取账户状态…";
+        if(state=="unconfigured")return L"账户服务尚未配置";
+        if(state=="waiting")return L"等待浏览器确认";
+        if(state=="local")return L"已登录 · 仅本机";
+        if(state=="syncing")return L"正在同步";
+        if(state=="synced")return L"已同步";
+        if(state=="offline")return L"网络暂不可用";
+        if(state=="expired")return L"登录已过期";
+        if(state=="revoked")return L"本机授权已撤销";
+        if(state=="recovery")return L"需要恢复原密钥";
+        if(state=="conflict")return L"有同步冲突需要处理";
+        if(state=="paused")return L"同步已暂停";
+        if(state=="error")return L"操作暂未完成";
+        return L"仅保存在本机";
+    }
+    std::wstring accountFooterText()const{
+        if(!account.known||account.state()=="signedOut"||account.state()=="unconfigured")return L"仅保存在本机";
+        if(account.state()=="conflict")return L"待处理 "+std::to_wstring(std::max(1,account.snapshot.value("pending",0)))+L" 项";
+        if(account.state()=="recovery")return L"同步已暂停";
+        return accountStatusText();
+    }
+    std::wstring accountNote()const{
+        const auto state=account.state();
+        auto checked=accountText(account.snapshot,"checked");
+        if(state=="synced"&&!checked.empty())return L"最近成功同步  "+checked;
+        auto reason=accountText(account.snapshot,"message",260);
+        if(!reason.empty())return reason;
+        if(state=="syncing")return L"可以关闭窗口，继续打字。";
+        if(state=="offline")return L"待同步资料已留在本机，联网后再核对。";
+        if(state=="revoked")return L"本机已有资料仍保留，请重新登录并授权。";
+        if(state=="expired")return L"本机资料仍保留，请重新登录。";
+        if(state=="conflict")return L"请核对两个版本，处理前保留现有内容。";
+        if(state=="recovery"||state=="paused")return L"恢复前保留已有资料，本机仍可正常输入。";
+        if(state=="unconfigured")return L"正式账户服务尚未配置，暂时无法登录或上传。";
+        if(state=="waiting")return L"请在浏览器完成本人验证后返回此窗口。";
+        if(!checked.empty())return L"最近成功同步  "+checked;
+        if(state=="local")return L"按需启用下方三类同步内容。";
+        return L"尚无成功同步记录。";
+    }
+    COLORREF accountAccent()const{
+        const auto state=account.state();
+        if(state=="synced")return dark?RGB(135,221,178):RGB(26,129,83);
+        if(state=="offline"||state=="conflict"||state=="paused"||state=="recovery"||state=="expired"||state=="error")return palette.gold;
+        return palette.blueText;
+    }
+    COLORREF accountCardColor()const{
+        if(account.state()=="recovery"||account.state()=="conflict"||account.state()=="offline"||account.state()=="paused")
+            return dark?RGB(64,52,35):RGB(255,243,220);
+        return palette.pale;
+    }
+    Json accountDeviceRows()const{
+        auto source=account.devices();Json rows=Json::array();
+        if(source.is_array())for(bool revoked:{false,true})for(const auto &row:source)
+            if(row.is_object()&&row.value("revoked",false)==revoked)rows.push_back(row);
+        return rows;
+    }
+    void layoutAccount(){
+        using zapaccountui::Page;
+        const bool active=settingsPage==accountPage;
+        accountCaption(accountFooter,accountFooterText());
+        put(window,accountFooter,scale(12),height-scale(52),scale(174),scale(42));
+        enable(window,accountFooter,!busy);
+        if(!active){
+            for(int id=accountPrimary;id<=accountEnd;++id)if(child(window,id))ShowWindow(child(window,id),SW_HIDE);
+            for(auto key:{L"ZapIME.AccountPage",L"ZapIME.AccountStatus",L"ZapIME.AccountReady"})RemovePropW(window,key);
+            return;
+        }
+        SetPropW(window,L"ZapIME.AccountPage",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(account.page)));
+        SetPropW(window,L"ZapIME.AccountStatus",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(zapaccountui::statusCode(account.state()))));
+        if(account.known&&!accountBusy)SetPropW(window,L"ZapIME.AccountReady",reinterpret_cast<HANDLE>(1));
+        else RemovePropW(window,L"ZapIME.AccountReady");
+        const bool usable=!accountBusy||accountPassive;
+        std::array<bool,accountEnd-accountPrimary+1> shown{};
+        auto item=[&](int id,const std::wstring &text,int x,int y,int w,int h,bool enabled=true,HFONT font=nullptr){
+            shown[id-accountPrimary]=true;
+            if(id!=accountRecoveryCode&&id!=accountCopyCode)accountCaption(id,text);
+            put(window,id,x,scale(y),w,scale(h));enable(window,id,enabled);
+            SendMessageW(child(window,id),WM_SETFONT,reinterpret_cast<WPARAM>(font?font:normal),FALSE);
+        };
+        auto action=[&](int id,const std::wstring &text,int x,int y,int w,bool enabled=true){
+            item(id,text,x,y,scale(w),34,usable&&enabled);
+        };
+        auto note=[&](int y,int h=42,int reserve=14){item(accountMessage,accountNote(),left+scale(55),y,right-left-scale(55+reserve),h,true,detailFont);};
+        auto back=[&](){action(accountBack,L"‹",left,22,34);};
+        auto identity=[&](){
+            item(accountName,accountText(account.snapshot,"account"),left+scale(59),75,right-left-scale(259),38,true,bold);
+            action(accountLogout,L"退出登录",right-scale(98),77,98);
+        };
+        switch(account.page){
+        case Page::login:{
+            const bool configured=account.known&&account.state()!="unconfigured";
+            item(accountStatus,accountStatusText(),left+scale(17),145,right-left-scale(34),28,true,bold);
+            for(size_t i=0;i<3;++i)
+                action(accountScope0+static_cast<int>(i),(account.selection[i]?L"☑  ":L"☐  ")+std::wstring(zapaccountui::scopeNames[i]),
+                    left,230+static_cast<int>(i)*48,178,configured);
+            item(accountDisclosure,L"资料由服务器托管，授权管理员可查看同步内容，操作会留痕。",left,378,right-left,40,true,detailFont);
+            const auto state=account.state();
+            if(state=="unconfigured"||state=="expired"||state=="revoked"||state=="error"||state=="offline"||
+                !accountText(account.snapshot,"message").empty())
+                item(accountMessage,accountNote(),left+scale(5),420,right-left-scale(10),46,true,detailFont);
+            action(accountPrimary,L"登录并开启同步",left,477,170,configured&&account.any());
+            action(accountSecondary,configured?L"仅登录":L"重新读取",left+scale(183),477,108,account.known);
+            break;}
+        case Page::waiting:
+            item(accountStatus,accountStatusText(),left+scale(55),95,right-left-scale(69),32,true,bold);
+            note(136,75);
+            action(accountPrimary,L"重新打开浏览器",left,240,170);
+            action(accountSecondary,L"取消",left+scale(186),240,98);
+            break;
+        case Page::home:{
+            identity();action(accountCenter,L"用户中心 ↗",right-scale(211),77,104);
+            auto state=account.state();
+            item(accountStatus,accountStatusText(),left+scale(55),144,right-left-scale(210),34,true,bold);
+            if(state=="syncing"){
+                const int workTotal=std::max(0,account.snapshot.value("total",0));
+                const int done=std::clamp(account.snapshot.value("done",0),0,workTotal);
+                auto progress=workTotal?std::to_wstring(done)+L" / "+std::to_wstring(workTotal)+L" 条":L"正在核对";
+                item(accountProgress,progress,right-scale(110),145,scale(100),30,true,bold);
+                note(199,27);
+            }else{
+                note(180,42,119);
+                auto label=state=="recovery"||state=="paused"?L"继续恢复":state=="conflict"?L"查看冲突":L"立即同步";
+                action(accountPrimary,label,right-scale(116),151,106,state=="recovery"||state=="paused"||state=="conflict"||account.any());
+            }
+            for(size_t i=0;i<3;++i)
+                action(accountScope0+static_cast<int>(i),account.enabled(i)?L"开启":L"关闭",right-scale(74),269+static_cast<int>(i)*51,74);
+            const auto rows=accountDeviceRows();
+            auto authorized=std::count_if(rows.begin(),rows.end(),[](const Json &row){return !row.value("revoked",false);});
+            action(accountDevices,std::to_wstring(authorized)+L" 台设备　›",right-scale(150),433,150);
+            if(!account.copies().empty())action(accountCopies,L"冲突副本补码　›",left,477,170);
+            break;}
+        case Page::devices:{
+            back();auto rows=accountDeviceRows();
+            if(devicePage*4>=rows.size())devicePage=rows.empty()?0:(rows.size()-1)/4;
+            for(size_t i=0;i<4&&devicePage*4+i<rows.size();++i){
+                const auto &row=rows[devicePage*4+i];
+                const int y=120+static_cast<int>(i)*73;
+                auto name=accountText(row,"name");if(name.empty())name=L"设备";
+                if(row.value("self",false))name+=L"  ·  本机";
+                if(row.value("owner",false))name+=L"  ·  所有者";
+                item(accountRowName+static_cast<int>(i),name,left+scale(56),y,right-left-scale(192),30,true,bold);
+                auto detail=accountText(row,"expires");
+                item(accountRowInfo+static_cast<int>(i),row.value("revoked",false)?L"已撤销":detail.empty()?L"已授权":L"有效期至 "+detail,left+scale(56),y+29,right-left-scale(192),28,true,detailFont);
+                if(!row.value("self",false)&&!row.value("revoked",false)&&!row.value("owner",false))
+                    action(accountRevoke+static_cast<int>(i),L"撤销授权",right-scale(106),y+10,106);
+            }
+            if(rows.empty())item(accountStatus,account.state()=="local"?L"开启同步后可管理设备":L"暂无可用设备信息",left,145,right-left,38,true,normal);
+            if(rows.size()>4){
+                action(accountPrevious,L"上一页",right-scale(176),424,82,devicePage>0);
+                action(accountNext,L"下一页",right-scale(82),424,82,(devicePage+1)*4<rows.size());
+            }
+            if(account.state()=="error"||account.state()=="offline")item(accountMessage,accountNote(),left,465,right-left,44,true,detailFont);
+            break;}
+        case Page::conflict:{
+            back();auto conflict=account.conflict();
+            if(!conflict.is_object())break;
+            item(accountStatus,L"同一条资料有两处修改",left+scale(55),89,right-left-scale(69),30,true,bold);
+            item(accountMessage,accountNote(),left+scale(55),121,right-left-scale(69),30,true,detailFont);
+            const int middle=left+(right-left)/2;
+            auto remote=accountText(conflict,"device");if(remote.empty())remote=L"远端设备";
+            action(accountLocal,(account.choice=="local"?L"◉  ":L"○  ")+std::wstring(L"这台电脑"),left+scale(10),213,135);
+            action(accountRemote,(account.choice=="remote"?L"◉  ":L"○  ")+remote.substr(0,12),middle+scale(14),213,155);
+            item(accountLocalText,conflict.value("localDeleted",false)?L"（已删除）":accountText(conflict,"local",maxClipboard),left+scale(12),277,middle-left-scale(24),94);
+            item(accountRemoteText,conflict.value("remoteDeleted",false)?L"（已删除）":accountText(conflict,"remote",maxClipboard),middle+scale(14),277,right-middle-scale(26),94);
+            action(accountBoth,(account.choice=="both"?L"◉  ":L"○  ")+std::wstring(L"两个版本都保留"),left,394,177,account.keepBoth());
+            action(accountSecondary,L"稍后处理",right-scale(228),477,106);
+            action(accountPrimary,L"确认保留",right-scale(108),477,108,!account.resolution().is_null());
+            break;}
+        case Page::recovery:
+            identity();
+            item(accountStatus,L"需要恢复原密钥",left+scale(55),144,right-left-scale(69),34,true,bold);
+            note(180);
+            item(accountFileName,recoveryFile.empty()?L"未选择文件":std::filesystem::path(recoveryFile).filename().wstring().substr(0,160),
+                left+scale(97),261,right-left-scale(224),36,true,detailFont);
+            action(accountChooseFile,L"选择文件",right-scale(110),261,110);
+            item(accountRecoveryCode,L"",left+scale(99),327,right-left-scale(184),28,usable);
+            action(accountShowCode,recoveryShown?L"隐藏":L"显示",right-scale(70),323,70);
+            action(accountSecondary,L"稍后恢复",right-scale(272),477,116);
+            action(accountPrimary,L"恢复并继续同步",right-scale(145),477,145,!recoveryFile.empty()&&GetWindowTextLengthW(child(window,accountRecoveryCode))>0);
+            break;
+        case Page::copies:{
+            back();const auto rows=account.copies();
+            if(rows.empty()){item(accountStatus,L"暂无待补码的副本",left,93,right-left,40);break;}
+            if(copyPage>=rows.size())copyPage=0;
+            copySelection=rows[copyPage].value("id","");
+            item(accountCopyText,accountText(rows[copyPage],"text",maxClipboard),left+scale(12),135,right-left-scale(24),142);
+            item(accountCopyCode,L"",left+scale(12),329,right-left-scale(24),29,usable);
+            if(rows.size()>1){action(accountPrevious,L"上一条",left,402,84,copyPage>0);action(accountNext,L"下一条",left+scale(94),402,84,copyPage+1<rows.size());}
+            action(accountPrimary,L"保存快捷码",right-scale(116),477,116,GetWindowTextLengthW(child(window,accountCopyCode))>0);
+            item(accountMessage,accountNote(),left,448,right-left-scale(128),43,true,detailFont);
+            break;}
+        }
+        for(int id=accountPrimary;id<=accountEnd;++id)if(!shown[id-accountPrimary]&&child(window,id))ShowWindow(child(window,id),SW_HIDE);
     }
     void createSettings(){
         INITCOMMONCONTROLSEX common{sizeof(common),ICC_BAR_CLASSES};
@@ -541,6 +792,7 @@ class Manager {
             }
         };
         layoutUpdate();
+        layoutAccount();
         if(settingsPage<0){
             hideOther();
             RemovePropW(window,L"ZapIME.SettingsPage");
@@ -549,11 +801,11 @@ class Manager {
             return;
         }
         SetPropW(window,L"ZapIME.SettingsPage",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(settingsPage+1)));
-        bool available=settingsPage==updatePage?updateKnown:settingsKnown&&!settingsBusy;
+        bool available=settingsPage==accountPage?account.known:settingsPage==updatePage?updateKnown:settingsKnown&&!settingsBusy;
         if(available)SetPropW(window,L"ZapIME.SettingsReady",reinterpret_cast<HANDLE>(1));
         else RemovePropW(window,L"ZapIME.SettingsReady");
         if(settingsPage!=4)RemovePropW(window,L"ZapIME.VersionState");
-        if(settingsPage==updatePage){hideOther();return;}
+        if(settingsPage==updatePage||settingsPage==accountPage){hideOther();return;}
         auto place=[&](int id,int fromRight,int y,int width,bool usable=true){
             shown[id-settingsAction]=true;
             put(window,id,right-scale(fromRight),scale(y),scale(width),scale(34));
@@ -705,6 +957,190 @@ class Manager {
                 PostMessageW(window,WM_COMMAND,MAKEWPARAM(id,BN_CLICKED),reinterpret_cast<LPARAM>(control));
         }
     }
+    void accountRequest(Json request,bool passive=false){
+        if(!accountWorker)return;
+        if(accountBusy){
+            if(!passive&&accountPassive&&!deferredAccount)deferredAccount=std::move(request);
+            return;
+        }
+        accountBusy=true;accountPassive=passive;
+        const auto task=request.value("op","")=="status"?Task::accountRead:Task::accountCommand;
+        accountWorker->start(task,[request=std::move(request)]() mutable{
+            struct EraseCode {
+                Json &request;
+                ~EraseCode(){
+                    if(request.contains("code")&&request["code"].is_string()){
+                        auto &text=request["code"].get_ref<std::string&>();
+                        if(!text.empty())SecureZeroMemory(text.data(),text.size());
+                    }
+                }
+            } erase{request};
+            return zapaccount::invoke(request);
+        });
+        if(!passive)layout();
+    }
+    bool accountScopeUnchanged(const Json &basis)const{
+        if(basis.value("account","")!=account.snapshot.value("account",""))return false;
+        for(auto key:zapaccountui::scopes)
+            if(basis.value(key,false)!=account.snapshot.value(key,false))return false;
+        return true;
+    }
+    void completeAccount(){
+        auto result=accountWorker->take();if(!result)return;
+        const auto priorPage=account.page;
+        const bool passive=accountPassive;
+        const auto priorSnapshot=account.snapshot;
+        const bool priorKnown=account.known;
+        accountBusy=false;accountPassive=false;
+        account.read(std::move(result->value));
+        if(account.page==zapaccountui::Page::copies&&priorPage==zapaccountui::Page::copies){
+            const auto rows=account.copies();size_t index=0;
+            while(index<rows.size()&&rows[index].value("id","")!=copySelection)++index;
+            if(index<rows.size())copyPage=index;
+            else{copyPage=0;copySelection.clear();SetWindowTextW(child(window,accountCopyCode),L"");}
+        }
+        if(account.page!=zapaccountui::Page::recovery&&priorPage==zapaccountui::Page::recovery)clearRecovery();
+        if(account.page!=zapaccountui::Page::copies&&priorPage==zapaccountui::Page::copies){
+            copySelection.clear();SetWindowTextW(child(window,accountCopyCode),L"");
+        }
+        if(deferredAccount){
+            auto request=std::move(*deferredAccount);deferredAccount.reset();
+            const auto op=request.value("op","");
+            if(op=="scopes"&&!accountScopeUnchanged(priorSnapshot)){
+                account.snapshot["message"]="同步范围已更新，请重新选择。";layout();
+            }else if(op=="recover"&&account.page!=zapaccountui::Page::recovery){
+                auto &code=request.at("code").get_ref<std::string&>();
+                if(!code.empty())SecureZeroMemory(code.data(),code.size());
+                layout();
+            }else accountRequest(std::move(request));
+        }
+        else if(!passive||priorKnown!=account.known||priorPage!=account.page||priorSnapshot!=account.snapshot)layout();
+    }
+    void openAccount(){
+        if(busy||dialog)return;
+        settingsPage=accountPage;accountVisited=true;KillTimer(window,searchTimer);
+        layout();accountRequest({{"op","status"}});
+    }
+    void chooseRecoveryFile(){
+        IFileOpenDialog *raw=nullptr;
+        if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&raw))))return;
+        struct Release { IFileOpenDialog *ptr; ~Release(){ptr->Release();} } release{raw};
+        FILEOPENDIALOGOPTIONS options{};raw->GetOptions(&options);
+        raw->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_PATHMUSTEXIST);
+        raw->SetTitle(L"选择账户恢复文件");
+        if(FAILED(raw->Show(window)))return;
+        IShellItem *item=nullptr;
+        if(FAILED(raw->GetResult(&item)))return;
+        PWSTR file=nullptr;
+        auto result=item->GetDisplayName(SIGDN_FILESYSPATH,&file);item->Release();
+        std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)> storage(file,&CoTaskMemFree);
+        if(SUCCEEDED(result)&&file)recoveryFile=file;
+        layout();
+    }
+    void accountCommand(int id,int notification){
+        using zapaccountui::Page;
+        if(id==accountFooter&&notification==BN_CLICKED){openAccount();return;}
+        if(settingsPage!=accountPage||dialog)return;
+        if((id==accountRecoveryCode||id==accountCopyCode)&&notification==EN_CHANGE){
+            const bool canSubmit=id==accountRecoveryCode?!recoveryFile.empty():true;
+            enable(window,accountPrimary,canSubmit&&GetWindowTextLengthW(child(window,id))>0&&(!accountBusy||accountPassive));
+            return;
+        }
+        if(notification!=BN_CLICKED||(accountBusy&&(!accountPassive||deferredAccount)))return;
+        auto ctrl=child(window,id);if(!ctrl||!IsWindowVisible(ctrl)||!IsWindowEnabled(ctrl))return;
+        if(id==accountBack||(id==accountSecondary&&(account.page==Page::conflict||account.page==Page::recovery))){
+            clearRecovery();SetWindowTextW(child(window,accountCopyCode),L"");account.back();layout();return;
+        }
+        if(id==accountLogout){
+            const int pending=std::max(0,account.snapshot.value("pending",0));
+            auto detail=pending?L"还有 "+std::to_wstring(pending)+L" 项本机修改待同步。可取消并先立即同步，或保留待同步资料并退出。只有原账户可以继续同步。":
+                L"将停止此设备的同步。现有本机资料会保留。";
+            confirmDialog(L"退出当前账户？",detail,[this]{accountRequest({{"op","logout"}});});return;
+        }
+        if(id>=accountScope0&&id<=accountScope2){
+            const size_t i=static_cast<size_t>(id-accountScope0);
+            if(account.page==Page::login){account.selection[i]=!account.selection[i];layout();return;}
+            if(account.page!=Page::home)return;
+            auto request=account.changeScope(i);
+            auto apply=[this,request,basis=account.snapshot]{
+                if(accountScopeUnchanged(basis)&&account.signedIn())accountRequest(request);
+                else{account.snapshot["message"]="同步范围已更新，请重新选择。";layout();}
+            };
+            if(account.enabled(i)){
+                confirmDialog(L"关闭此类同步？",L"此后停止收发该类资料。已经发出的请求可能完成，两端已有副本保留。",
+                    apply);
+            }else{
+                confirmDialog(L"开启此类同步？",L"资料由服务器托管，授权管理员可查看同步内容，操作会留痕。浏览器可能要求再次核对本人账户。",
+                    apply);
+            }
+            return;
+        }
+        if(id==accountCenter){accountRequest({{"op","center"}});return;}
+        if(id==accountDevices){account.page=Page::devices;devicePage=0;layout();accountRequest({{"op","devices"}});return;}
+        if(id>=accountRevoke&&id<accountRevoke+4&&account.page==Page::devices){
+            auto rows=accountDeviceRows();const auto index=devicePage*4+static_cast<size_t>(id-accountRevoke);
+            if(index>=rows.size()||rows[index].value("self",false)||rows[index].value("revoked",false)||rows[index].value("owner",false))return;
+            const auto row=rows[index];auto name=accountText(row,"name");
+            Json request={{"op","revoke"},{"id",row.at("id")}};
+            confirmDialog(L"撤销设备授权？",name+L" 将停止后续同步，已保存在该设备上的资料会保留。浏览器将要求本人验证。",
+                [this,request]{accountRequest(request);});return;
+        }
+        if(id==accountLocal||id==accountRemote||id==accountBoth){
+            account.choice=id==accountLocal?"local":id==accountRemote?"remote":"both";layout();return;
+        }
+        if(id==accountChooseFile){chooseRecoveryFile();return;}
+        if(id==accountShowCode){
+            recoveryShown=!recoveryShown;
+            SendMessageW(child(window,accountRecoveryCode),EM_SETPASSWORDCHAR,recoveryShown?0:0x25cf,0);
+            InvalidateRect(child(window,accountRecoveryCode),nullptr,TRUE);layout();return;
+        }
+        if(id==accountCopies){account.page=Page::copies;copyPage=0;layout();return;}
+        if(id==accountPrevious||id==accountNext){
+            auto &index=account.page==Page::copies?copyPage:devicePage;
+            if(id==accountPrevious&&index)--index;
+            if(id==accountNext)++index;
+            if(account.page==Page::copies)SetWindowTextW(child(window,accountCopyCode),L"");
+            layout();return;
+        }
+        if(id!=accountPrimary&&id!=accountSecondary)return;
+        switch(account.page){
+        case Page::login:
+            if(account.state()=="unconfigured")accountRequest({{"op","status"}});
+            else if(id==accountSecondary||account.any())accountRequest(account.login(id==accountSecondary));
+            break;
+        case Page::waiting:
+            accountRequest({{"op",id==accountPrimary?"reopen":"cancel"}});break;
+        case Page::home:
+            if(account.state()=="conflict"||account.state()=="recovery"||account.state()=="paused"){
+                account.review();layout();
+            }else accountRequest({{"op","sync"}});
+            break;
+        case Page::conflict:{
+            auto request=account.resolution();if(request.is_null())break;
+            if(account.choice=="both")accountRequest(std::move(request));
+            else{
+                const auto side=account.choice=="local"?L"这台电脑":L"远端设备";
+                auto c=account.conflict();const bool deleted=c.value(account.choice=="local"?"localDeleted":"remoteDeleted",false);
+                confirmDialog(L"只保留所选版本？",std::wstring(L"将以")+side+(deleted?L"的删除为准。":L"的内容为准，另一份内容将被替换。"),
+                    [this,request]{accountRequest(request);});
+            }
+            break;}
+        case Page::recovery:{
+            auto secret=windowText(child(window,accountRecoveryCode),256);
+            if(secret.empty()||recoveryFile.empty())break;
+            Json request={{"op","recover"},{"path",utf8(recoveryFile)},{"code",utf8(secret)}};
+            SecureZeroMemory(secret.data(),secret.size()*sizeof(wchar_t));
+            SetWindowTextW(child(window,accountRecoveryCode),L"");
+            recoveryShown=false;SendMessageW(child(window,accountRecoveryCode),EM_SETPASSWORDCHAR,0x25cf,0);
+            accountRequest(std::move(request));break;}
+        case Page::copies:{
+            auto copies=account.copies();if(copyPage>=copies.size()||copies[copyPage].value("id","")!=copySelection)break;
+            auto code=windowText(child(window,accountCopyCode),128);if(code.empty())break;
+            accountRequest({{"op","assign"},{"id",copies[copyPage].at("id")},{"code",utf8(code)}});
+            SetWindowTextW(child(window,accountCopyCode),L"");break;}
+        case Page::devices:break;
+        }
+    }
     void updateCommand(int id,int notification){
         if(settingsPage!=updatePage||busy||dialog||notification!=BN_CLICKED)return;
         const auto ctrl=child(window,id);
@@ -759,6 +1195,8 @@ class Manager {
     }
     void openSettingsPage(int pageIndex){
         if(busy||dialog)return;
+        if(pageIndex==accountPage){openAccount();return;}
+        if(settingsPage==accountPage)clearRecovery();
         settingsPage=pageIndex;
         fontDragging=false;demoExpanded=false;
         settingsNotice.clear();settingsRetryable=false;retryDraft.reset();
@@ -860,12 +1298,14 @@ class Manager {
         RECT area{};GetClientRect(window,&area);
         left=scale(223);right=area.right-scale(20);height=area.bottom;
         for(int i=0;i<settingsCount;++i){
-            int row=i==4?5:i==5?4:i;
-            put(window,settingsNav+i,scale(12),scale(22+45*row),scale(174),scale(39));
+            int row=i==accountPage?0:i==4?6:i==5?5:i+1;
+            put(window,settingsNav+i,scale(12),scale(13+40*row),scale(174),scale(38));
             enable(window,settingsNav+i,!busy);
         }
-        put(window,wordNav,scale(12),scale(308),scale(174),scale(42));
-        put(window,clipNav,scale(12),scale(355),scale(174),scale(42));
+        put(window,wordNav,scale(12),scale(303),scale(174),scale(38));
+        put(window,snippetNav,scale(12),scale(343),scale(174),scale(38));
+        put(window,clipNav,scale(12),scale(383),scale(174),scale(38));
+        enable(window,snippetNav,!busy||loading);
         enable(window,wordNav,!busy||loading);
         enable(window,clipNav,!busy||loading);
         layoutSettings();
@@ -880,19 +1320,19 @@ class Manager {
             InvalidateRect(window,nullptr,FALSE);
             return;
         }
-        caption(window,primary,clip?L"＋ 保存当前文本":L"＋ 添加词条");
+        caption(window,primary,snippet?L"＋ 添加短语":clip?L"＋ 保存当前文本":L"＋ 添加词条");
         put(window,primary,right-scale(164),scale(22),scale(164),scale(40));
         enable(window,primary,!busy);
         enable(window,wordNav,!busy||loading);
         enable(window,clipNav,!busy||loading);
         put(window,search,left+scale(35),scale(88),right-left-scale(47),scale(25));
         SendMessageW(child(window,search),EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(
-            clip?L"搜索已保存的文本":L"搜索词条或拼音"));
+            snippet?L"搜索短语或快捷码":clip?L"搜索已保存的文本":L"搜索词条或拼音"));
         static constexpr const wchar_t *wordTabs[]={L"全部词条",L"已置顶",L"最近使用"};
         static constexpr const wchar_t *clipTabs[]={L"临时记录",L"已置顶",L"收藏夹"};
         for(int i=0;i<3;++i){
-            caption(window,tab0+i,(clip?clipTabs:wordTabs)[i]);
-            put(window,tab0+i,left+i*scale(104),scale(128),scale(96),scale(37));
+            caption(window,tab0+i,snippet?L"全部短语":(clip?clipTabs:wordTabs)[i]);
+            put(window,tab0+i,left+i*scale(104),scale(128),scale(96),scale(37),!snippet||i==0);
             enable(window,tab0+i,!busy||loading);
         }
         firstY=scale(clip?174:211);
@@ -906,14 +1346,14 @@ class Manager {
             put(window,summaryBase+i,left+scale(10),y+(clip?scale(4):0),labelWidth,
                 clip?rowHeight*55/100:rowHeight,visible);
             put(window,rowBase+i*3,right-scale(clip?126:87),y+(rowHeight-scale(32))/2,
-                scale(34),scale(32),visible&&!favoritePage());
+                scale(34),scale(32),visible&&!favoritePage()&&!snippet);
             put(window,rowBase+i*3+1,right-scale(87),y+(rowHeight-scale(32))/2,
                 scale(34),scale(32),visible&&clip&&!favoritePage());
             put(window,rowBase+i*3+2,right-scale(46),y+(rowHeight-scale(32))/2,
                 scale(36),scale(32),visible);
         }
         caption(window,clearRecords,clip?L"清空临时记录":L"清除学习记录");
-        put(window,clearRecords,right-scale(128),height-scale(43),scale(128),scale(34),!favoritePage());
+        put(window,clearRecords,right-scale(128),height-scale(43),scale(128),scale(34),!favoritePage()&&!snippet);
         enable(window,clearRecords,ready&&!busy&&(clip?count:learned)>0);
         const bool paged=ready&&(page().part>0||total>static_cast<size_t>(pageSize));
         put(window,previous,right-scale(293),height-scale(43),scale(71),scale(34),paged);
@@ -940,7 +1380,9 @@ class Manager {
     void create(){
         dpi=GetDpiForWindow(window);theme();
         createSettings();
+        createAccount();
         button(window,wordNav,L"个人词库");button(window,clipNav,L"剪贴板");
+        button(window,snippetNav,L"常用短语");
         button(window,primary,L"");input(window,search,page().query,256);
         for(int i=0;i<3;++i)button(window,tab0+i,L"");
         button(window,clearRecords,L"");button(window,undo,L"撤销");button(window,retry,L"重试");
@@ -952,9 +1394,12 @@ class Manager {
             for(int k=0;k<3;++k)button(window,rowBase+i*3+k,k==2?L"更多操作":L"");
         }
         worker=std::make_unique<Worker>(window);
+        accountWorker=std::make_unique<Worker>(window,accountReadyMessage);
         SetTimer(window,expiryTimer,30000,nullptr);
         SetTimer(window,updateTimer,1500,nullptr);
+        SetTimer(window,accountTimer,1800,nullptr);
         readSettings();
+        accountRequest({{"op","status"}},true);
     }
     void send(Task task,std::function<Json()> callback){
         busy=true;
@@ -971,17 +1416,18 @@ class Manager {
         if(!page().id.empty())query["id"]=page().id;
         send(Task::list,[query=std::move(query)]{return request(query);});
     }
-    void switchPage(bool clipboard,size_t tab,bool forceTab=false){
+    void switchPage(bool clipboard,size_t tab,bool forceTab=false,bool shortPhrase=false){
         if(busy&&!loading)return;
+        if(settingsPage==accountPage)clearRecovery();
         settingsPage=-1;
-        clip=clipboard;
+        snippet=shortPhrase;clip=clipboard&&!snippet;
         if(forceTab){page().tab=tab;page().part=0;page().id.clear();}
         setQueryText(page().query);
         KillTimer(window,searchTimer);
         refresh();
     }
-    void findId(std::string id,bool clipboard,size_t tab){
-        clip=clipboard;page().tab=tab;page().part=0;page().query.clear();
+    void findId(std::string id,bool clipboard,size_t tab,bool shortPhrase=false){
+        snippet=shortPhrase;clip=clipboard&&!snippet;page().tab=tab;page().part=0;page().query.clear();
         page().id=std::move(id);highlight=page().id;
         setQueryText(L"");
         refresh();
@@ -1041,11 +1487,11 @@ class Manager {
                 bool added=editing.is_null();
                 closeDialog(false);
                 auto id=reply.value("id","");
-                if(added&&!id.empty()){findId(std::move(id),false,0);return;}
+                if(added&&!id.empty()){findId(std::move(id),false,0,snippet);return;}
                 highlight=id;
             }
             if(result->kind==Task::clipboard){
-                clip=true;page().tab=0;page().part=0;page().id.clear();page().query.clear();
+                snippet=false;clip=true;page().tab=0;page().part=0;page().id.clear();page().query.clear();
                 setQueryText(L"");
                 highlight=reply.value("id","");
             }
@@ -1076,7 +1522,18 @@ class Manager {
         const bool pressed=draw.itemState&ODS_SELECTED;
         COLORREF bg=palette.bg,fg=palette.ink,border=palette.bg;
         bool rounded=false,underline=false;
-        const bool nav=id==clipNav||id==wordNav||(id>=settingsNav&&id<settingsNav+settingsCount);
+        const bool nav=id==clipNav||id==wordNav||id==snippetNav||id==accountFooter||(id>=settingsNav&&id<settingsNav+settingsCount);
+        if(id>=accountScope0&&id<=accountScope2&&account.page==zapaccountui::Page::home){
+            const bool on=account.enabled(static_cast<size_t>(id-accountScope0));
+            paintBlock(draw.hDC,rect,palette.bg);
+            RECT track{rect.left+scale(9),rect.top+scale(6),rect.right-scale(9),rect.bottom-scale(6)};
+            auto trackColor=disabled?palette.line:(on?palette.blue:palette.line);
+            paintRounded(draw.hDC,track,scale(22),trackColor,trackColor);
+            const int dot=scale(15),cy=(track.top+track.bottom)/2,cx=on?track.right-scale(12):track.left+scale(12);
+            paintRounded(draw.hDC,{cx-dot/2,cy-dot/2,cx+dot/2,cy+dot/2},dot,RGB(255,255,255),RGB(255,255,255));
+            if(draw.itemState&ODS_FOCUS){InflateRect(&rect,-2,-2);DrawFocusRect(draw.hDC,&rect);}
+            return;
+        }
         if(id==updateAutomatic||id==updateDownload){
             bool on=updateInfo.value(id==updateAutomatic?"automatic":"download",false);
             paintBlock(draw.hDC,rect,palette.bg);
@@ -1090,8 +1547,10 @@ class Manager {
             return;
         }
         if(nav){
-            const bool current=id>=settingsNav?settingsPage==id-settingsNav:settingsPage<0&&(id==clipNav)==clip;
+            const bool current=id==accountFooter?false:id==snippetNav?settingsPage<0&&snippet:
+                id>=settingsNav?settingsPage==id-settingsNav:settingsPage<0&&!snippet&&(id==clipNav)==clip;
             bg=current?palette.pale:palette.nav;fg=current?palette.blueText:palette.muted;
+            if(id==accountFooter&&account.known&&account.signedIn())fg=accountAccent();
             border=bg;rounded=current;
         }else if(settingsPage>=0&&picked(id)){
             bg=palette.blue;fg=palette.onAccent;border=bg;rounded=true;
@@ -1101,6 +1560,12 @@ class Manager {
             fg=palette.blueText;border=palette.line;rounded=true;
         }else if(id==updateUninstall){
             fg=palette.warning;border=palette.line;rounded=true;
+        }else if(id==accountPrimary){
+            bg=disabled?palette.pale:palette.blue;fg=disabled?palette.muted:palette.onAccent;border=bg;rounded=true;
+        }else if(id>=accountRevoke&&id<accountRevoke+4){
+            fg=palette.warning;border=palette.warning;rounded=true;
+        }else if(id>=accountSecondary&&id<=accountEnd){
+            fg=palette.blueText;border=palette.line;rounded=true;
         }else if(id>=tab0&&id<=tab2){
             underline=static_cast<size_t>(id-tab0)==page().tab;
             fg=underline?palette.blueText:palette.muted;
@@ -1137,8 +1602,16 @@ class Manager {
         else paintBlock(draw.hDC,rect,bg);
         if(underline)paintBlock(draw.hDC,{rect.left+scale(8),rect.bottom-scale(3),
                 rect.right-scale(8),rect.bottom},palette.blue);
-        if(nav&&id>=settingsNav){
-            static const wchar_t *icons[]={L"≡",L"▣",L"⌨",L"◇",L"ⓘ",L"↻"};
+        if(id==accountFooter){
+            auto iconBox=rect;iconBox.right=rect.left+scale(31);
+            label(draw.hDC,iconBox,account.signedIn()?L"☁":L"◇",bold,fg,DT_CENTER);
+            rect.left+=scale(32);label(draw.hDC,rect,windowText(draw.hwndItem,200),detailFont,fg);
+        }else if(id==snippetNav){
+            auto iconBox=rect;iconBox.right=rect.left+scale(48);
+            label(draw.hDC,iconBox,L"▤",bold,fg,DT_CENTER);rect.left+=scale(49);
+            label(draw.hDC,rect,windowText(draw.hwndItem,200),bold,fg);
+        }else if(nav&&id>=settingsNav){
+            static const wchar_t *icons[]={L"≡",L"▣",L"⌨",L"◇",L"ⓘ",L"↻",L"♙"};
             auto iconBox=rect;iconBox.right=rect.left+scale(48);
             label(draw.hDC,iconBox,icons[id-settingsNav],bold,fg,DT_CENTER);
             rect.left+=scale(49);
@@ -1273,8 +1746,119 @@ class Manager {
         label(dc,{left,scale(467),right-scale(108),scale(493)},
               L"默认保留个人词库、剪贴板和设置",detailFont,palette.muted);
     }
+    void renderAccount(HDC dc){
+        using zapaccountui::Page;
+        const auto current=account.page;
+        const bool back=current==Page::devices||current==Page::conflict||current==Page::copies;
+        const auto title=current==Page::devices?L"设备管理":current==Page::conflict?L"解决同步冲突":
+            current==Page::copies?L"冲突副本补码":L"账户与同步";
+        label(dc,{left+(back?scale(47):0),scale(17),right,scale(67)},title,titleFont,palette.ink);
+        auto rule=[&](int y){paintBlock(dc,{left,scale(y),right,scale(y)+1},palette.line);};
+        auto card=[&](int y,int end,const wchar_t *icon){
+            paintRounded(dc,{left,scale(y),right,scale(end)},scale(13),accountCardColor(),accountCardColor());
+            auto color=accountAccent();
+            paintRounded(dc,{left+scale(11),scale(y+16),left+scale(43),scale(y+48)},scale(32),color,color);
+            label(dc,{left+scale(11),scale(y+16),left+scale(43),scale(y+48)},icon,bold,palette.onAccent,DT_CENTER);
+        };
+        auto profile=[&](){
+            auto name=accountText(account.snapshot,"account");
+            paintRounded(dc,{left,scale(72),left+scale(49),scale(121)},scale(49),palette.blue,palette.blue);
+            label(dc,{left,scale(72),left+scale(49),scale(121)},name.empty()?L"♙":name.substr(0,1),titleFont,palette.onAccent,DT_CENTER);
+            rule(128);
+        };
+        switch(current){
+        case Page::login:{
+            paintRounded(dc,{left,scale(80),right,scale(181)},scale(13),palette.pale,palette.pale);
+            label(dc,{left+scale(17),scale(92),right-scale(145),scale(125)},L"在电脑和手机间同步",bold,palette.ink);
+            label(dc,{left+scale(17),scale(120),right-scale(145),scale(145)},L"登录后，换台设备也能用熟悉的词库。",detailFont,palette.muted);
+            int x=right-scale(144);
+            paintRounded(dc,{x,scale(105),x+scale(70),scale(151)},scale(5),palette.pale,palette.blue);
+            paintRounded(dc,{x-scale(6),scale(150),x+scale(76),scale(157)},scale(7),palette.blue,palette.blue);
+            label(dc,{x,scale(108),x+scale(70),scale(146)},L"ϟ",titleFont,palette.blueText,DT_CENTER);
+            paintRounded(dc,{x+scale(91),scale(121),x+scale(120),scale(158)},scale(5),palette.pale,palette.blue);
+            label(dc,{x+scale(60),scale(88),x+scale(121),scale(117)},L"☁",bold,palette.blueText,DT_CENTER);
+            label(dc,{left,scale(190),right,scale(223)},L"选择同步内容",bold,palette.ink);
+            for(int i=0;i<4;++i)rule(225+48*i);
+            label(dc,{right-scale(190),scale(326),right,scale(359)},L"不含临时剪贴板记录",detailFont,palette.muted,DT_RIGHT);
+            break;}
+        case Page::waiting:
+            card(81,217,L"↗");break;
+        case Page::home:{
+            profile();
+            card(135,233,account.state()=="synced"?L"✓":account.state()=="conflict"||account.state()=="recovery"?L"!":L"↻");
+            if(account.state()=="syncing"){
+                const int workTotal=std::max(0,account.snapshot.value("total",0));
+                const int done=std::clamp(account.snapshot.value("done",0),0,workTotal);
+                RECT bar{left+scale(55),scale(181),right-scale(14),scale(191)};
+                paintRounded(dc,bar,scale(9),palette.line,palette.line);
+                if(workTotal&&done){bar.right=bar.left+MulDiv(bar.right-bar.left,done,workTotal);paintRounded(dc,bar,scale(9),palette.blue,palette.blue);}
+            }
+            label(dc,{left,scale(236),right,scale(266)},L"同步内容",bold,palette.blueText);
+            static const char *counts[]={"wordsCount","phrasesCount","favoritesCount"};
+            static const char *states[]={"wordsStatus","phrasesStatus","favoritesStatus"};
+            for(size_t i=0;i<3;++i){
+                const int y=265+static_cast<int>(i)*51;rule(y);
+                label(dc,{left,scale(y+1),right-scale(95),scale(y+26)},zapaccountui::scopeNames[i],bold,palette.ink);
+                std::wstring info=account.enabled(i)?L"已开启":L"仅本机";
+                if(account.snapshot.contains(counts[i])&&account.snapshot[counts[i]].is_number_integer())
+                    info=std::to_wstring(std::max(0,account.snapshot.value(counts[i],0)))+L" 条";
+                const auto category=accountText(account.snapshot,states[i]);
+                if(!category.empty())info+=L" · "+category;
+                else if(account.enabled(i)&&account.state()=="synced")info+=L" · 已同步";
+                else if(account.enabled(i)&&account.state()=="syncing")info+=L" · 正在核对";
+                else if(account.enabled(i)&&(account.state()=="offline"||account.state()=="conflict"||account.state()=="recovery"))info+=L" · 待处理";
+                label(dc,{left,scale(y+25),right-scale(95),scale(y+49)},info,detailFont,palette.muted);
+            }
+            rule(418);
+            label(dc,{left,scale(433),right-scale(155),scale(467)},L"设备管理",bold,palette.ink);
+            if(account.copies().empty())label(dc,{left,scale(476),right,scale(510)},L"临时剪贴板记录仅保存在本机。",detailFont,palette.muted);
+            else label(dc,{left+scale(180),scale(476),right,scale(510)},L"临时剪贴板记录仅本机。",detailFont,palette.muted);
+            break;}
+        case Page::devices:{
+            label(dc,{left,scale(76),right,scale(108)},L"这些设备可以同步当前账户的资料。",normal,palette.muted);rule(111);
+            auto rows=accountDeviceRows();
+            for(size_t i=0;i<4&&devicePage*4+i<rows.size();++i){
+                const int y=120+static_cast<int>(i)*73;
+                const bool revoked=rows[devicePage*4+i].value("revoked",false);
+                const auto color=revoked?palette.muted:palette.blueText;
+                paintRounded(dc,{left+scale(10),scale(y+8),left+scale(42),scale(y+36)},scale(5),palette.bg,color);
+                paintBlock(dc,{left+scale(6),scale(y+38),left+scale(46),scale(y+40)},color);rule(y+65);
+            }
+            if(account.state()!="error"&&account.state()!="offline"){
+                paintRounded(dc,{left,scale(466),right,scale(509)},scale(12),palette.pale,palette.pale);
+                label(dc,{left+scale(12),scale(466),right-scale(8),scale(509)},L"撤销后设备停止同步，已有本机资料会保留。",detailFont,palette.ink);
+            }
+            break;}
+        case Page::conflict:{
+            card(81,153,L"!");
+            auto c=account.conflict();if(!c.is_object())break;
+            const int kind=c.value("kind",0);
+            label(dc,{left,scale(162),right,scale(184)},kind==1?L"个人词库":kind==3?L"常用短语":L"收藏",bold,palette.ink);
+            auto code=accountText(c,"code");if(!code.empty())label(dc,{left,scale(184),right,scale(208)},L"快捷码 / 拼音  "+code,detailFont,palette.muted);
+            int middle=left+(right-left)/2;
+            paintRounded(dc,{left,scale(209),middle-scale(5),scale(381)},scale(10),palette.bg,account.choice=="local"?palette.blue:palette.line);
+            paintRounded(dc,{middle+scale(3),scale(209),right,scale(381)},scale(10),palette.bg,account.choice=="remote"?palette.blue:palette.line);
+            label(dc,{left+scale(12),scale(249),middle-scale(12),scale(274)},accountText(c,"localTime"),detailFont,palette.muted);
+            label(dc,{middle+scale(14),scale(249),right-scale(12),scale(274)},accountText(c,"remoteTime"),detailFont,palette.muted);
+            label(dc,{left+scale(8),scale(430),right,scale(457)},account.keepBoth()?L"另一条将另存为副本。":L"有一端已删除，请明确选择保留或删除。",detailFont,palette.muted);rule(466);
+            break;}
+        case Page::recovery:
+            profile();card(135,233,L"◇");
+            label(dc,{left,scale(261),left+scale(95),scale(297)},L"恢复文件",normal,palette.ink);
+            paintRounded(dc,{left+scale(88),scale(257),right-scale(120),scale(301)},scale(9),palette.bg,palette.line);
+            label(dc,{left,scale(323),left+scale(95),scale(362)},L"恢复码",normal,palette.ink);
+            paintRounded(dc,{left+scale(88),scale(319),right-scale(77),scale(362)},scale(9),palette.bg,palette.line);
+            label(dc,{left,scale(385),right,scale(434)},L"恢复前不会上传或覆盖资料，本机仍可正常输入。",detailFont,palette.muted);rule(466);break;
+        case Page::copies:
+            label(dc,{left,scale(78),right,scale(112)},L"为保留的副本补充快捷码后，可继续同步。",normal,palette.ink);
+            paintRounded(dc,{left,scale(120),right,scale(289)},scale(10),palette.bg,palette.line);
+            label(dc,{left,scale(293),right,scale(318)},L"快捷码",bold,palette.ink);
+            paintRounded(dc,{left,scale(321),right,scale(369)},scale(10),palette.bg,palette.line);break;
+        }
+    }
     void renderSettings(HDC dc){
         if(settingsPage==updatePage){renderUpdate(dc);return;}
+        if(settingsPage==accountPage){renderAccount(dc);return;}
         label(dc,{left,scale(17),right-scale(111),scale(67)},settingsTitles[settingsPage],titleFont,palette.ink);
         auto section=[&](int y,const wchar_t *captionText){
             label(dc,{left,scale(y),right,scale(y+34)},captionText,bold,palette.blueText);
@@ -1342,12 +1926,9 @@ class Manager {
         paintBlock(dc,area,palette.bg);
         paintBlock(dc,{0,0,scale(199),height},palette.nav);
         paintBlock(dc,{scale(199),0,scale(199)+1,height},palette.line);
-        paintRounded(dc,{scale(25),height-scale(34),scale(38),height-scale(23)},scale(3),palette.nav,palette.muted);
-        paintRounded(dc,{scale(27),height-scale(40),scale(36),height-scale(32)},scale(7),palette.nav,palette.muted);
-        label(dc,{scale(47),height-scale(50),scale(192),height-scale(14)},L"仅保存在本机",detailFont,palette.muted);
         paintBlock(dc,{scale(19),scale(294),scale(179),scale(294)+1},palette.line);
         if(settingsPage>=0){renderSettings(dc);return;}
-        label(dc,{left,scale(17),right-scale(169),scale(67)},clip?L"剪贴板":L"个人词库",titleFont,palette.ink);
+        label(dc,{left,scale(17),right-scale(169),scale(67)},snippet?L"常用短语":clip?L"剪贴板":L"个人词库",titleFont,palette.ink);
         paintRounded(dc,{left,scale(78),right,scale(119)},scale(12),palette.bg,
                      GetFocus()==child(window,search)?palette.blue:palette.line);
         POINT center{left+scale(16),scale(97)};
@@ -1360,16 +1941,16 @@ class Manager {
         paintBlock(dc,{left,scale(165),right,scale(165)+1},palette.line);
         auto width=right-left;
         if(!clip){
-            label(dc,{left+scale(10),scale(173),right,scale(204)},L"词条",detailFont,palette.muted);
-            label(dc,{left+width*28/100,scale(173),right,scale(204)},L"拼音",detailFont,palette.muted);
-            label(dc,{left+width*62/100,scale(173),right,scale(204)},L"来源",detailFont,palette.muted);
+            label(dc,{left+scale(10),scale(173),right,scale(204)},snippet?L"短语":L"词条",detailFont,palette.muted);
+            label(dc,{left+width*28/100,scale(173),right,scale(204)},snippet?L"快捷码":L"拼音",detailFont,palette.muted);
+            label(dc,{left+width*62/100,scale(173),right,scale(204)},snippet?L"状态":L"来源",detailFont,palette.muted);
             label(dc,{right-scale(84),scale(173),right,scale(204)},L"操作",detailFont,palette.muted);
         }
         if(!ready||records.empty()){
             std::wstring statement=loading?L"正在读取…":!ready?L"无法读取本机资料":
                 (!page().query.empty()||!page().id.empty())?L"没有匹配的记录":
                 clip?(favoritePage()?L"还没有收藏。点星标可另存一份。":L"还没有记录。点击「保存当前文本」开始。"):
-                L"还没有词条。点击「添加词条」开始。";
+                snippet?L"还没有短语。点击「添加短语」开始。":L"还没有词条。点击「添加词条」开始。";
             label(dc,{left,firstY+scale(42),right,firstY+scale(92)},statement,normal,palette.muted,DT_CENTER);
         }
         for(size_t i=0;ready&&i<records.size()&&i<pageSize;++i){
@@ -1385,11 +1966,11 @@ class Manager {
                 if(spell.empty())spell=field(row,"code");
                 label(dc,{left+width*28/100,y,left+width*60/100,y+rowHeight},spell,normal,palette.muted);
                 label(dc,{left+width*62/100,y,right-scale(90),y+rowHeight},
-                    row.value("learned",false)?L"输入学习":L"手动添加",detailFont,palette.muted);
+                    snippet?(spell.empty()?L"待补码":L"已设置"):row.value("learned",false)?L"输入学习":L"手动添加",detailFont,palette.muted);
             }
         }
         paintBlock(dc,{left,height-scale(51),right,height-scale(50)},palette.line);
-        auto footer=clip?(favoritePage()?L"收藏独立保存，长期保留":L"收藏会另存一份，长期保留"):
+        auto footer=snippet?L"输入快捷码后选择所需短语":clip?(favoritePage()?L"收藏独立保存，长期保留":L"收藏会另存一份，长期保留"):
                      L"共 "+std::to_wstring(count)+L" 个词条";
         int end=right-scale(142);
         if(total>pageSize||page().part)end=right-scale(307);
@@ -1421,8 +2002,8 @@ class Manager {
         put(dialog,dlgDuplicate,x,y,scale(138),scale(37),!duplicateId.empty());
         if(dialogEdit){
             put(dialog,dlgText,x+scale(71),scale(49),area.right-2*x-scale(79),
-                dialogWord?scale(28):area.bottom-scale(150));
-            if(dialogWord)put(dialog,dlgCode,x+scale(71),scale(104),area.right-2*x-scale(79),scale(28));
+                dialogSnippet?scale(110):dialogWord?scale(28):area.bottom-scale(150));
+            if(dialogWord)put(dialog,dlgCode,x+scale(71),scale(dialogSnippet?184:104),area.right-2*x-scale(79),scale(28));
         }
         for(int id:{dlgText,dlgCode,dlgSave,dlgCancel,dlgDuplicate})
             if(child(dialog,id))enable(dialog,id,!dialogSaving);
@@ -1432,15 +2013,16 @@ class Manager {
         paintBlock(dc,area,palette.bg);
         int x=scale(24),end=area.right-x;
         if(dialogEdit){
-            int textEnd=dialogWord?scale(83):area.bottom-scale(94);
+            int textEnd=dialogSnippet?scale(166):dialogWord?scale(83):area.bottom-scale(94);
             paintRounded(dc,{x+scale(61),scale(42),end,textEnd},scale(9),palette.bg,palette.line);
-            label(dc,{x,scale(42),x+scale(61),scale(80)},dialogWord?L"词条":L"文本",normal,palette.ink);
+            label(dc,{x,scale(42),x+scale(61),scale(80)},dialogSnippet?L"短语":dialogWord?L"词条":L"文本",normal,palette.ink);
             if(dialogWord){
-                paintRounded(dc,{x+scale(61),scale(96),end,scale(138)},scale(9),palette.bg,palette.line);
-                label(dc,{x,scale(96),x+scale(61),scale(138)},L"拼音",normal,palette.ink);
+                int codeY=dialogSnippet?176:96;
+                paintRounded(dc,{x+scale(61),scale(codeY),end,scale(codeY+42)},scale(9),palette.bg,palette.line);
+                label(dc,{x,scale(codeY),x+scale(61),scale(codeY+42)},dialogSnippet?L"快捷码":L"拼音",normal,palette.ink);
             }
             auto note=dialogSaving?L"正在保存…":dialogNote.empty()&&dialogWord?
-                L"请核对读音，音节之间用空格分隔。":dialogNote;
+                (dialogSnippet?L"快捷码支持英文字母、数字和单引号。":L"请核对读音，音节之间用空格分隔。"):dialogNote;
             int y=area.bottom-scale(94);
             label(dc,{x,y,end,area.bottom-scale(68)},note,detailFont,
                 dialogNote.empty()?palette.muted:palette.warning);
@@ -1455,7 +2037,7 @@ class Manager {
         paintBlock(dc,{x,area.bottom-scale(67),end,area.bottom-scale(67)+1},palette.line);
     }
     void openDialog(){
-        auto h=scale(dialogEdit?(dialogWord?244:344):190),w=scale(490);
+        auto h=scale(dialogEdit?(dialogWord&&!dialogSnippet?244:344):190),w=scale(490);
         RECT wh{0,0,w,h};
         AdjustWindowRectExForDpi(&wh,WS_CAPTION|WS_SYSMENU,FALSE,WS_EX_DLGMODALFRAME|WS_EX_CONTROLPARENT,dpi);
         RECT owner{};GetWindowRect(window,&owner);
@@ -1467,7 +2049,7 @@ class Manager {
         BOOL attribute=dark;
         DwmSetWindowAttribute(dialog,DWMWA_USE_IMMERSIVE_DARK_MODE,&attribute,sizeof(attribute));
         if(dialogEdit){
-            input(dialog,dlgText,originalText,dialogWord?128:maxClipboard,!dialogWord);
+            input(dialog,dlgText,originalText,dialogWord&&!dialogSnippet?128:maxClipboard,!dialogWord||dialogSnippet);
             if(dialogWord)input(dialog,dlgCode,originalCode,128);
         }
         button(dialog,dlgCancel,L"取消");
@@ -1479,16 +2061,18 @@ class Manager {
     }
     void openEdit(Json row){
         editing=std::move(row);
-        dialogEdit=true;dialogWord=editing.is_null()||editing.value("kind","")=="word";
+        dialogEdit=true;dialogSnippet=editing.is_null()?snippet:editing.value("kind","")=="snippet";
+        dialogWord=dialogSnippet||editing.is_null()||editing.value("kind","")=="word";
         dialogSaving=false;dialogNote.clear();duplicateId.clear();confirm={};
         originalText=editing.is_null()?L"":field(editing,"text");
         originalCode=editing.is_null()?L"":field(editing,"spelling");
         if(!editing.is_null()&&originalCode.empty())originalCode=field(editing,"code");
-        dialogTitle=editing.is_null()?L"添加词条":dialogWord?L"编辑词条":L"编辑文本";
+        dialogTitle=dialogSnippet?(editing.is_null()?L"添加短语":L"编辑短语"):
+            editing.is_null()?L"添加词条":dialogWord?L"编辑词条":L"编辑文本";
         openDialog();
     }
     void confirmDialog(std::wstring title,std::wstring details,std::function<void()> action){
-        dialogEdit=false;dialogSaving=false;duplicateId.clear();dialogNote.clear();
+        dialogEdit=false;dialogSnippet=false;dialogSaving=false;duplicateId.clear();dialogNote.clear();
         dialogTitle=std::move(title);dialogDetails=std::move(details);confirm=std::move(action);
         openDialog();
     }
@@ -1503,7 +2087,7 @@ class Manager {
         EnableWindow(window,TRUE);
         DestroyWindow(closing);
         SetActiveWindow(window);
-        SetFocus(child(window,settingsPage>=0?settingsAction:search));
+        SetFocus(child(window,settingsPage==accountPage?settingsNav+accountPage:settingsPage>=0?settingsAction:search));
         editing=nullptr;originalText.clear();originalCode.clear();confirm={};
     }
     void commitDialog(){
@@ -1518,16 +2102,16 @@ class Manager {
         auto code=dialogWord?windowText(child(dialog,dlgCode),128):L"";
         const bool validValue=std::any_of(value.begin(),value.end(),[](wchar_t c){return !iswspace(c);});
         if(!validValue||(dialogWord&&code.find_first_not_of(L" \r\t\n")==std::wstring::npos)){
-            dialogNote=dialogWord?L"请填写词条和拼音。":L"请输入要保存的文本。";
+            dialogNote=dialogSnippet?L"请填写短语和快捷码。":dialogWord?L"请填写词条和拼音。":L"请输入要保存的文本。";
             layoutDialog();return;
         }
         try{
             Json op={{"op",editing.is_null()?"add":"edit"},{"text",utf8(value)}};
             if(dialogWord)op["code"]=utf8(code);
-            if(editing.is_null())op["kind"]="word";
+            if(editing.is_null())op["kind"]=dialogSnippet?"snippet":"word";
             else{op["id"]=editing.at("id");op["rev"]=editing.at("rev");}
             dialogSaving=true;duplicateId.clear();layoutDialog();
-            mutate(Task::edit,std::move(op),dialogWord?L"已保存词条。":L"已更新这份文本。");
+            mutate(Task::edit,std::move(op),dialogSnippet?L"已保存短语。":dialogWord?L"已保存词条。":L"已更新这份文本。");
         }catch(...){
             dialogNote=L"无法保存当前字符，请检查后重试。";
             dialogSaving=false;layoutDialog();
@@ -1538,12 +2122,12 @@ class Manager {
     }
     void remove(const Json &row){
         auto query=withRow("delete",row);
-        if(!clip){
+        if(!clip&&!snippet){
             mutate(Task::mutation,std::move(query),L"已删除记录。");
             return;
         }
         auto summary=oneLine(field(row,"text"));
-        std::wstring title=favoritePage()?L"删除这份收藏？":L"删除这条临时记录？";
+        std::wstring title=snippet?L"删除这条短语？":favoritePage()?L"删除这份收藏？":L"删除这条临时记录？";
         confirmDialog(title,L"「"+summary+L"」\n\n只删除当前所选的这份文本。",
             [this,query=std::move(query)]{mutate(Task::mutation,query,L"已删除这份文本。");});
     }
@@ -1569,7 +2153,7 @@ class Manager {
         highlight=row.at("id").get<std::string>();
         switch((id-rowBase)%3){
         case 0:{
-            if(favoritePage())return;
+            if(favoritePage()||snippet)return;
             bool pin=!row.value("pinned",false);
             auto query=withRow("pin",row);query["pinned"]=pin;
             mutate(Task::mutation,std::move(query),pin?L"已置顶。":L"已取消置顶。");
@@ -1591,23 +2175,24 @@ class Manager {
             if(id==dlgCancel)closeDialog(true);
             if(id==dlgDuplicate&&!duplicateId.empty()){
                 auto duplicate=duplicateId;
-                closeDialog(false);findId(std::move(duplicate),false,0);
+                closeDialog(false);findId(std::move(duplicate),false,0,snippet);
             }
             return;
         }
         if(settingsPage==updatePage&&busy&&updatePassive&&notification==BN_CLICKED){
             const auto ctrl=child(window,id);
             if(ctrl&&IsWindowEnabled(ctrl)&&IsWindowVisible(ctrl)&&
-               (id==wordNav||id==clipNav||(id>=settingsNav&&id<settingsNav+settingsCount)||
+               (id==wordNav||id==clipNav||id==snippetNav||id==accountFooter||(id>=settingsNav&&id<settingsNav+settingsCount)||
                 (id>=updateAction&&id<=updateNext)))deferredUpdateClick=id;
             return;
         }
         if(id>=settingsNav&&id<settingsNav+settingsCount&&notification==BN_CLICKED){
             openSettingsPage(id-settingsNav);return;
         }
+        if(id>=accountFooter&&id<=accountEnd){accountCommand(id,notification);return;}
         if(id>=updateAction&&id<=updateNext){updateCommand(id,notification);return;}
         if(id>=settingsAction&&id<=374){settingsCommand(id,notification);return;}
-        if(settingsPage>=0&&id!=wordNav&&id!=clipNav)return;
+        if(settingsPage>=0&&id!=wordNav&&id!=clipNav&&id!=snippetNav)return;
         if(id==search&&notification==EN_CHANGE&&!internal){
             page().query=windowText(child(window,search),256);page().part=0;page().id.clear();
             ready=false;
@@ -1616,8 +2201,8 @@ class Manager {
             return;
         }
         if((busy&&!loading)||dialog)return;
-        if(id==wordNav||id==clipNav){switchPage(id==clipNav,0);return;}
-        if(id>=tab0&&id<=tab2){switchPage(clip,static_cast<size_t>(id-tab0),true);return;}
+        if(id==wordNav||id==clipNav||id==snippetNav){switchPage(id==clipNav,0,false,id==snippetNav);return;}
+        if(id>=tab0&&id<=tab2){switchPage(clip,static_cast<size_t>(id-tab0),true,snippet);return;}
         if(busy)return;
         if(id>=rowBase&&id<rowBase+pageSize*3){handleRow(id);return;}
         switch(id){
@@ -1632,12 +2217,12 @@ class Manager {
         case previous:if(page().part){--page().part;refresh();}break;
         case next:if((page().part+1)*pageSize<total){++page().part;refresh();}break;
         case locate:
-            if(!page().id.empty())switchPage(clip,page().tab,true);
+            if(!page().id.empty())switchPage(clip,page().tab,true,snippet);
             else switchPage(true,2,true);
             break;
         case undo:if(!undoToken.empty())mutate(Task::revert,{{"op","undo"},{"token",undoToken}},L"已撤销本次操作。");break;
         case clearRecords:{
-            if(!ready||favoritePage()||(clip?count:learned)==0)break;
+            if(!ready||favoritePage()||snippet||(clip?count:learned)==0)break;
             std::wstring action=clip?L"清空 ":L"清除 ";
             std::wstring title=action+std::to_wstring(clip?count:learned)+(clip?L" 条临时记录？":L" 条学习记录？");
             auto details=clip?L"将移除全部临时记录，其中有 "+std::to_wstring(pins)+L" 条已置顶。\n\n收藏与系统剪贴板会保留。此操作无法撤销。":
@@ -1701,6 +2286,20 @@ class Manager {
                 return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
             }
             if(id==updateChecked)SetTextColor(dc,updateCommandError?palette.warning:palette.muted);
+            if(id>=accountStatus&&id<=accountName){
+                const auto page=account.page;
+                bool inCard=(page==zapaccountui::Page::login&&id==accountStatus)||
+                    (page!=zapaccountui::Page::login&&page!=zapaccountui::Page::devices&&page!=zapaccountui::Page::copies&&
+                     (id==accountStatus||id==accountMessage));
+                if(id==accountStatus)SetTextColor(dc,accountAccent());
+                if(id==accountMessage)SetTextColor(dc,palette.muted);
+                if(inCard){auto bg=accountCardColor();SetBkColor(dc,bg);SetDCBrushColor(dc,bg);return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));}
+            }
+            if(id==accountProgress){
+                auto bg=accountCardColor();SetBkColor(dc,bg);SetDCBrushColor(dc,bg);return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+            }
+            if(id>=accountRowInfo&&id<accountRowInfo+4)SetTextColor(dc,palette.muted);
+            if(id==accountDisclosure)SetTextColor(dc,palette.muted);
             if(id==updateHistoryResult0||id==updateHistoryResult1){
                 auto value=windowText(reinterpret_cast<HWND>(l),280);
                 if(value.find(L"失败")!=std::wstring::npos||value.find(L"回退")!=std::wstring::npos)
@@ -1726,11 +2325,16 @@ class Manager {
             if(main&&w==searchTimer){KillTimer(hwnd,searchTimer);refresh();}
             if(main&&w==expiryTimer&&settingsPage<0&&clip&&!dialog&&!busy&&ready)refresh();
             if(main&&w==updateTimer&&settingsPage==updatePage&&!dialog&&!busy)readUpdates(true);
+            if(main&&w==accountTimer&&!dialog&&!accountBusy&&account.state()!="unconfigured"&&
+               (accountVisited||account.signedIn()||account.state()=="waiting"))accountRequest({{"op","status"}},true);
             return 0;
         case readyMessage:if(main)complete();return 0;
+        case accountReadyMessage:if(main)completeAccount();return 0;
         case WM_CLOSE:if(main){if(!dialog)DestroyWindow(hwnd);}else closeDialog(true);return 0;
         case WM_DESTROY:
-            if(main){KillTimer(hwnd,searchTimer);KillTimer(hwnd,expiryTimer);KillTimer(hwnd,updateTimer);PostQuitMessage(0);}
+            if(main){
+                clearRecovery();KillTimer(hwnd,searchTimer);KillTimer(hwnd,expiryTimer);KillTimer(hwnd,updateTimer);KillTimer(hwnd,accountTimer);PostQuitMessage(0);
+            }
             return 0;
         case WM_NCDESTROY:
             SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);break;
@@ -1760,6 +2364,11 @@ public:
         if(session.value("general",false))settingsPage=0;
     }
     ~Manager(){
+        if(deferredAccount&&deferredAccount->contains("code")&&(*deferredAccount)["code"].is_string()){
+            auto &secret=(*deferredAccount)["code"].get_ref<std::string&>();
+            if(!secret.empty())SecureZeroMemory(secret.data(),secret.size());
+        }
+        accountWorker.reset();
         worker.reset();
         for(auto font:{normal,detailFont,bold,titleFont})if(font)DeleteObject(font);
         if(brush)DeleteObject(brush);

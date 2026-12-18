@@ -11,6 +11,7 @@ use uuid::Uuid;
 const TTL_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const MAX_WORDS: i64 = 100_000;
 const MAX_PAGE: i64 = 100;
+#[cfg(test)]
 const APPLICATION_ID: i64 = 0x5a_41_50_57;
 const CONFIRMATION_LIMIT: i64 = 8;
 const CONFIRMATION_THRESHOLD: i64 = 3;
@@ -48,6 +49,7 @@ thread_local! {
 
 static UNDO: Mutex<Option<Undo>> = Mutex::new(None);
 
+#[cfg(test)]
 const SCHEMA: &str = "
     CREATE TABLE library_state(version INTEGER NOT NULL CHECK(version >= 0));
     INSERT INTO library_state VALUES (0);
@@ -71,13 +73,6 @@ const SCHEMA: &str = "
     CREATE UNIQUE INDEX library_word ON library_records(code,text) WHERE kind='word';
     CREATE UNIQUE INDEX library_top ON library_records(code) WHERE kind='word' AND pinned=1;
     CREATE UNIQUE INDEX library_origin ON library_records(origin) WHERE kind='favorite';
-";
-
-// These optional v1 columns keep existing Windows hosts able to open and use
-// the same library. Prior learning has no evidence of exact-pinyin repetition.
-const LEARNING_COLUMNS: &str = "
-    ALTER TABLE library_records ADD COLUMN confirmations INTEGER NOT NULL DEFAULT 0 CHECK(confirmations >= 0);
-    ALTER TABLE library_records ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0 CHECK(confirmed >= 0);
 ";
 
 const FIELDS: &str = "r.id,r.rev,r.kind,r.text,r.code,r.spelling,r.learned,r.pinned,r.expires,r.created,r.used,r.origin,r.confirmations,r.confirmed";
@@ -152,13 +147,18 @@ impl Record {
     }
 
     fn write(&self, db: &Connection) -> Result<()> {
+        let table = if self.kind == "snippet" {
+            "library_snippets"
+        } else {
+            "library_records"
+        };
         db.execute(
-            "INSERT INTO library_records
+            &format!("INSERT INTO {table}
                 (id,rev,kind,text,code,spelling,learned,pinned,expires,created,used,origin,confirmations,confirmed)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
              ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,text=excluded.text,
                  code=excluded.code,spelling=excluded.spelling,pinned=excluded.pinned,
-                 used=excluded.used,confirmations=excluded.confirmations,confirmed=excluded.confirmed",
+                 used=excluded.used,confirmations=excluded.confirmations,confirmed=excluded.confirmed"),
             params![
                 self.id,
                 self.rev,
@@ -263,13 +263,20 @@ fn library_version(db: &Connection) -> Result<i64> {
 }
 
 fn select_record(db: &Connection, id: &str) -> Result<Option<Record>> {
-    db.query_row(
-        &format!("SELECT {FIELDS} FROM library_records r WHERE id=?1"),
-        [id],
-        Record::read,
-    )
-    .optional()
-    .storage()
+    for table in ["library_records", "library_snippets"] {
+        let record = db
+            .query_row(
+                &format!("SELECT {FIELDS} FROM {table} r WHERE id=?1"),
+                [id],
+                Record::read,
+            )
+            .optional()
+            .storage()?;
+        if record.is_some() {
+            return Ok(record);
+        }
+    }
+    Ok(None)
 }
 
 fn current(db: &Connection, request: &Value, now: i64) -> Result<Record> {
@@ -312,7 +319,7 @@ fn favorite_id(db: &Connection, id: &str) -> Result<String> {
 }
 
 fn is_kind(kind: &str) -> bool {
-    matches!(kind, "word" | "clip" | "favorite")
+    matches!(kind, "word" | "clip" | "favorite" | "snippet")
 }
 
 fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Value> {
@@ -336,10 +343,17 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
     {
         return Err("invalid");
     }
+    let table = if kind == "snippet" {
+        "library_snippets"
+    } else {
+        "library_records"
+    };
     let (count, pins): (i64, i64) = db
         .query_row(
-            "SELECT count(*),COALESCE(sum(pinned),0) FROM library_records
-         WHERE kind=?1 AND (expires=0 OR expires>?2)",
+            &format!(
+                "SELECT count(*),COALESCE(sum(pinned),0) FROM {table}
+         WHERE kind=?1 AND (expires=0 OR expires>?2)"
+            ),
             params![kind, now],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -361,11 +375,11 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
     };
     let condition = format!(
         "kind=?1 AND (expires=0 OR expires>?2) AND (?5='' OR id=?5)
-          AND (?3='' OR instr(lower(text),?3)>0 OR (?1='word' AND instr(code,?4)>0)){filter_sql}"
+          AND (?3='' OR instr(lower(text),?3)>0 OR (?1 IN ('word','snippet') AND instr(code,?4)>0)){filter_sql}"
     );
     let total: i64 = db
         .query_row(
-            &format!("SELECT count(*) FROM library_records WHERE {condition}"),
+            &format!("SELECT count(*) FROM {table} WHERE {condition}"),
             params![kind, now, query, code, id],
             |r| r.get(0),
         )
@@ -376,7 +390,7 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
         "pinned DESC,created DESC,id"
     };
     let sql = format!(
-        "SELECT {PREVIEW_FIELDS},{FAVORITE} FROM library_records r
+        "SELECT {PREVIEW_FIELDS},{FAVORITE} FROM {table} r
                        WHERE {condition} ORDER BY {order} LIMIT ?6 OFFSET ?7"
     );
     let mut statement = db.prepare_cached(&sql).storage()?;
@@ -405,7 +419,7 @@ fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Va
              created DESC,id LIMIT 40"
     );
     let mut statement = db.prepare_cached(&sql).storage()?;
-    let rows = statement
+    let mut rows = statement
         .query_map(params![code, now], |r| {
             let mut row = Record::read(r)?.json(String::new());
             let score: i64 = r.get(14)?;
@@ -419,7 +433,22 @@ fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Va
         .storage()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .storage()?;
-    Ok(json!({"rows":rows,"version":version}))
+    let sql = format!(
+        "SELECT {FIELDS} FROM library_snippets r WHERE code=?1 ORDER BY created DESC,id LIMIT 40"
+    );
+    let mut snippets = db.prepare_cached(&sql).storage()?;
+    let mut matching = snippets
+        .query_map([&code], |r| {
+            let mut row = Record::read(r)?.json(String::new());
+            row["learning_priority"] = json!(0);
+            Ok(row)
+        })
+        .storage()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .storage()?;
+    matching.append(&mut rows);
+    matching.truncate(40);
+    Ok(json!({"rows":matching,"version":version}))
 }
 
 struct Change {
@@ -485,6 +514,13 @@ fn add(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change> {
             record
         }
         "clip" => Record::new(kind, clip_text(text)?, rev, now),
+        "snippet" => {
+            let mut record = Record::new(kind, clip_text(text)?, rev, now);
+            record.code = zapime_data::windows::shortcut_code(string(request, "code")?)
+                .map_err(|_| "invalid")?;
+            record.spelling = record.code.clone();
+            record
+        }
         _ => return Err("invalid"),
     };
     record.write(db)?;
@@ -540,6 +576,11 @@ fn edit(db: &Connection, request: &Value, mut record: Record, rev: i64) -> Resul
         record.code = code;
     } else {
         record.text = clip_text(text)?.into();
+        if record.kind == "snippet" {
+            record.code = zapime_data::windows::shortcut_code(string(request, "code")?)
+                .map_err(|_| "invalid")?;
+            record.spelling = record.code.clone();
+        }
     }
     record.rev = rev;
     record.write(db)?;
@@ -632,7 +673,7 @@ fn record_change(db: &Connection, request: &Value, op: &str, now: i64, rev: i64)
     match op {
         "edit" => edit(db, request, record, rev),
         "pin" => {
-            if record.kind == "favorite" {
+            if matches!(record.kind.as_str(), "favorite" | "snippet") {
                 return Err("invalid");
             }
             let mut before = vec![record.clone()];
@@ -648,7 +689,12 @@ fn record_change(db: &Connection, request: &Value, op: &str, now: i64, rev: i64)
             }
         }
         "delete" => {
-            db.execute("DELETE FROM library_records WHERE id=?1", [&record.id])
+            let table = if record.kind == "snippet" {
+                "library_snippets"
+            } else {
+                "library_records"
+            };
+            db.execute(&format!("DELETE FROM {table} WHERE id=?1"), [&record.id])
                 .storage()?;
             if record.kind == "word" {
                 Ok(Change::undoable(record.id.clone(), vec![record], None))
@@ -675,54 +721,8 @@ fn record_change(db: &Connection, request: &Value, op: &str, now: i64, rev: i64)
 
 impl Library {
     fn open(path: &Path) -> Result<Self> {
-        let mut db = Connection::open(path).storage()?;
-        db.busy_timeout(Duration::from_millis(30)).storage()?;
-        db.pragma_update(None, "secure_delete", true).storage()?;
-        let app_id: i64 = db
-            .pragma_query_value(None, "application_id", |r| r.get(0))
-            .storage()?;
-        if app_id == 0 {
-            let tx = db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .storage()?;
-            let current: i64 = tx
-                .pragma_query_value(None, "application_id", |r| r.get(0))
-                .storage()?;
-            if current == 0 {
-                let objects: i64 = tx
-                    .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))
-                    .storage()?;
-                if objects != 0 {
-                    return Err("storage");
-                }
-                tx.execute_batch(SCHEMA).storage()?;
-                tx.execute_batch(LEARNING_COLUMNS).storage()?;
-                tx.pragma_update(None, "application_id", APPLICATION_ID)
-                    .storage()?;
-                tx.pragma_update(None, "user_version", 1).storage()?;
-            }
-            tx.commit().storage()?;
-        }
-        let app_id: i64 = db
-            .pragma_query_value(None, "application_id", |r| r.get(0))
-            .storage()?;
-        let schema: i64 = db
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .storage()?;
-        if app_id != APPLICATION_ID || schema != 1 {
-            return Err("storage");
-        }
-        if learning_column_count(&db)? != 2 {
-            let tx = db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .storage()?;
-            match learning_column_count(&tx)? {
-                0 => tx.execute_batch(LEARNING_COLUMNS).storage()?,
-                2 => (),
-                _ => return Err("storage"),
-            }
-            tx.commit().storage()?;
-        }
+        let db = zapime_data::windows::open_library(path, Duration::from_millis(30))
+            .map_err(|_| "storage")?;
         Ok(Self {
             path: path.into(),
             db,
@@ -839,6 +839,7 @@ impl Library {
     }
 }
 
+#[cfg(test)]
 fn learning_column_count(db: &Connection) -> Result<i64> {
     db.query_row(
         "SELECT count(*) FROM pragma_table_info('library_records')
@@ -886,6 +887,52 @@ mod tests {
 
     fn first(lib: &mut Library, kind: &str, now: i64) -> Value {
         run(lib, json!({"op":"list","kind":kind}), now)["rows"][0].clone()
+    }
+
+    #[test]
+    fn snippets_use_existing_library_entry_points() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::open(&directory.path().join("library.sqlite3")).unwrap();
+        let created = run(
+            &mut library,
+            json!({"op":"add","kind":"snippet","code":"Cs","text":"合成短语"}),
+            NOW,
+        );
+        let row = first(&mut library, "snippet", NOW);
+        assert_eq!(row["id"], created["id"]);
+        assert_eq!(row["code"], "cs");
+        assert_eq!(
+            run(&mut library, json!({"op":"lookup","code":"cs"}), NOW)["rows"][0]["text"],
+            "合成短语"
+        );
+        run(
+            &mut library,
+            json!({"op":"edit","id":row["id"],"rev":row["rev"],"code":"wx","text":"更新短语"}),
+            NOW + 1,
+        );
+        assert_eq!(
+            run(&mut library, json!({"op":"lookup","code":"cs"}), NOW + 1)["rows"],
+            json!([])
+        );
+        let edited = first(&mut library, "snippet", NOW + 1);
+        assert_eq!(edited["code"], "wx");
+        assert_eq!(
+            run(
+                &mut library,
+                json!({"op":"get","id":edited["id"],"rev":edited["rev"]}),
+                NOW + 1
+            )["row"]["text"],
+            "更新短语"
+        );
+        run(
+            &mut library,
+            json!({"op":"delete","id":edited["id"],"rev":edited["rev"]}),
+            NOW + 1,
+        );
+        assert_eq!(
+            run(&mut library, json!({"op":"list","kind":"snippet"}), NOW + 1)["count"],
+            0
+        );
     }
 
     #[test]

@@ -13,7 +13,9 @@ out=Path(sys.argv[2])
 metadata=json.loads(subprocess.check_output(["cargo","metadata","--locked","--format-version","1","--filter-platform",platform],cwd=root,text=True))
 packages={p["id"]:p for p in metadata["packages"]}
 nodes={n["id"]:n for n in metadata["resolve"]["nodes"]}
-queue=[p["id"] for p in metadata["packages"] if p["name"]=="zapime-core"]
+roots={"zapime-core"}
+if platform=="x86_64-pc-windows-msvc":roots.add("zapime-sync")
+queue=[p["id"] for p in metadata["packages"] if p["name"] in roots]
 seen=set()
 while queue:
     item=queue.pop()

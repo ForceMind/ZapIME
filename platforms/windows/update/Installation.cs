@@ -97,7 +97,7 @@ namespace ZapIME
             return result.ToString();
         }
 
-        private static bool HostName(string name)
+        internal static bool HostName(string name)
         {
             return name.StartsWith("ZapIMEHost-", StringComparison.Ordinal) &&
                    name.EndsWith(".exe", StringComparison.Ordinal) &&
@@ -121,9 +121,19 @@ namespace ZapIME
             }
             return name == "ZapIMETsf.dll" || name == "current.txt" || name == "LICENSE" ||
                    name == "nlohmann-json-LICENSE.MIT" || HostName(name) ||
+                   name == "ZapIMEAccountData.exe" || name == "account-config.json" ||
                    name.StartsWith("EngineResources/", StringComparison.Ordinal) ||
                    name.StartsWith("third_party/", StringComparison.Ordinal) ||
                    name.StartsWith("rust-licenses/", StringComparison.Ordinal);
+        }
+
+        internal static bool AccountConfigured(string dir)
+        {
+            var files = ReadPayload(dir);
+            if (!files.ContainsKey("account-config.json")) return false;
+            foreach (string name in new[] { "ZapIMEAccountData.exe", "account-config.json" })
+                if (Sha(Path.Combine(dir, name)) != files[name]) throw new CryptographicException();
+            return true;
         }
 
         // The digest of this exact manifest is compiled into the installer.
@@ -818,6 +828,8 @@ namespace ZapIME
             SafePath(data);
             string database = Path.Combine(data, "library.sqlite3");
             return new string[] { database + "-wal", database + "-shm", database + "-journal", database,
+                                  Path.Combine(data, "account.dat"), Path.Combine(data, "account.dat.tmp"),
+                                  Path.Combine(data, "material.dat"), Path.Combine(data, "material.dat.tmp"),
                                   Path.Combine(data, "settings", "input.json"),
                                   Path.Combine(data, "settings", "pending.json"),
                                   Path.Combine(data, "settings", "write.lock") };

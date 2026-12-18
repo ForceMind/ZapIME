@@ -3,6 +3,7 @@
 #include "../Library.h"
 #include "../Settings.h"
 #include "../CandidateBar.h"
+#include "../AccountPage.h"
 #include <tlhelp32.h>
 #include <inputscope.h>
 #include <iostream>
@@ -79,6 +80,44 @@ inline void combo(HWND focus,WORD vk,bool shift){
     if(shift)sendKey(VK_LSHIFT,true);
     sendKey(VK_LCONTROL,true);
     expect(SendInput(n,keys,sizeof(INPUT))==n,"shortcut_send");
+}
+inline void accountViews(){
+    using namespace zapaccountui;
+    View view;
+    view.read({{"status","unconfigured"}});
+    expect(view.page==Page::login&&!view.signedIn(),"account_unconfigured_view");
+    view.read({{"status","signedOut"}});view.selection[1]=false;
+    view.read({{"status","signedOut"}});expect(!view.selection[1],"account_poll_keeps_scope_draft");
+    expect(view.login(false)==Json{{"op","login"},{"only",false},{"words",true},{"phrases",false},{"favorites",true}},"account_selected_scopes");
+    expect(view.login(true)==Json{{"op","login"},{"only",true},{"words",false},{"phrases",false},{"favorites",false}},"account_only_login");
+    view.read({{"status","waiting"}});expect(view.page==Page::waiting,"account_waiting_view");
+    auto snapshot=Json{{"status","local"},{"account","SYNTHETIC_ACCOUNT"},{"words",false},{"phrases",false},{"favorites",false}};
+    view.read(snapshot);
+    expect(view.page==Page::home&&view.signedIn()&&!view.any()&&view.changeScope(1).at("phrases")==true,"account_local_scopes");
+    snapshot["status"]="syncing";snapshot["words"]=true;snapshot["done"]=4;snapshot["total"]=9;
+    view.read(snapshot);expect(view.page==Page::home&&view.any()&&view.state()=="syncing","account_progress_view");
+    view.page=Page::devices;snapshot["status"]="synced";
+    snapshot["devices"]=Json::array({{{"id","self"},{"self",true}},{{"id","other"},{"revoked",true}}});
+    view.read(snapshot);expect(view.page==Page::devices&&view.devices().size()==2,"account_devices_view");
+    snapshot["status"]="conflict";
+    snapshot["conflict"]={{"id","synthetic_conflict"},{"version","v1"},{"kind",3},{"local","a"},{"remote","b"}};
+    view.read(snapshot);
+    expect(view.page==Page::conflict&&view.resolution().at("choice")=="both"&&view.resolution().at("version")=="v1","account_keep_both_default");
+    view.back();view.read(snapshot);expect(view.page==Page::home,"account_conflict_defer");
+    view.review();view.choice="local";snapshot["conflict"]["version"]="v2";
+    view.read(snapshot);expect(view.resolution().at("choice")=="both"&&view.resolution().at("version")=="v2","account_conflict_version_change");
+    snapshot["conflict"]["version"]="v3";snapshot["conflict"]["remoteDeleted"]=true;
+    view.read(snapshot);expect(!view.keepBoth()&&view.resolution().is_null(),"account_remote_delete_choice");
+    view.choice="remote";expect(view.resolution().at("choice")=="remote","account_explicit_delete_choice");
+    snapshot["status"]="recovery";snapshot["conflict"]=nullptr;
+    view.read(snapshot);expect(view.page==Page::recovery,"account_recovery_view");
+    view.back();view.read(snapshot);expect(view.page==Page::home,"account_recovery_later");
+    view.review();expect(view.page==Page::recovery,"account_recovery_return");
+    snapshot["status"]="offline";view.read(snapshot);expect(view.page==Page::home&&view.state()=="offline","account_offline_view");
+    view.read({{"status","error"},{"message","fixture"}});
+    expect(view.signedIn()&&view.enabled(0)&&view.page==Page::home,"account_ipc_failure_preserves_snapshot");
+    snapshot["status"]="expired";view.read(snapshot);expect(view.page==Page::login&&!view.signedIn(),"account_expired_view");
+    std::cout<<"PASS W8 synthetic account state views, scope requests and versioned conflict choices\n";
 }
 template<class Wait,class Pump,class Button,class Confirm>
 void settingsPages(HWND m,Wait wait,Pump pump,Button button,Confirm confirm){
@@ -162,6 +201,13 @@ void settingsPages(HWND m,Wait wait,Pump pump,Button button,Confirm confirm){
     expect(preferences().correction&&!preferences().chineseMarks,"no_stale_overwrite");
     button(m,311);wait(ready,"read_latest");
     std::cout<<"PASS W6 privacy management, active version and stale settings recovery\n";
+    accountViews();
+    button(m,307);
+    wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountPage")==1;},"account_page_loaded");
+    expect(prop(m,L"ZapIME.AccountStatus")==2&&!IsWindowEnabled(GetDlgItem(m,410)),"account_unconfigured_no_login");
+    button(m,411);
+    wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountStatus")==2;},"account_status_reread");
+    std::cout<<"PASS W8 unconfigured native account page and disabled login\n";
 }
 template<class Key,class Pump,class Body,class Candidate,class Save>
 void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave){
@@ -344,6 +390,16 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     wait([&]{return !IsWindow(d)&&words("hechengcitiao").size()==1;},"create_word");
     expect(body()==prefix,"manager_leaked");
     settingsPages(m,wait,pump,button,dialog);
+    button(m,308);wait([&]{return prop(m,L"ZapIME.LibraryPage")==4&&rows(0);},"snippet_page");
+    button(m,103);d=dialog();
+    send(GetDlgItem(d,201),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"合成快捷短语"));
+    send(GetDlgItem(d,202),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"wfixture"));
+    button(d,203);
+    wait([&]{auto snippets=list("snippet");return !IsWindow(d)&&snippets.size()==1&&snippets[0].value("code","")=="wfixture";},"create_snippet");
+    expect(list("snippet")[0].at("text")=="合成快捷短语","snippet_saved_text");
+    auto shortRows=words("wfixture");
+    expect(shortRows.size()==1&&shortRows[0].at("kind")=="snippet"&&shortRows[0].at("text")=="合成快捷短语","snippet_lookup");
+    std::cout<<"PASS W8 native short phrase add and database readback\n";
     expect(body()==prefix,"settings_leaked");
     PostMessageW(m,WM_CLOSE,0,0);wait([&]{return !IsWindow(m);},"manager_exit");
     std::cout<<"PASS W4 W5 manager add word, pin, favorite and clear temporary only\n";

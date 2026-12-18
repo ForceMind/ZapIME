@@ -1,5 +1,29 @@
 # Windows TSF 开发宿主
 
+<a id="w8"></a>
+
+### W8 账户与同步
+
+进入「管理 → 账户与同步」。可选仅登录，或勾选手动个人词、常用短语、收藏后登录并开启。用户中心打开同源托管页面。临时剪贴板和自动学习不传输。关闭设置后账户进程继续检查，正常每 30 秒一轮，首次启用及手动同步立即检查。当前设备退出后停止自动任务，DPAPI 保留原绑定、安装身份和原密钥，已撤销或过期不会在后台自动申请新设备。账户服务未配置时显示本机状态，不发请求。
+
+构建入口为 `scripts/build_windows.ps1 -AccountConfig <本地公开配置文件>`。缺省构建不含账户服务配置。配置只含七个公开字段，构建清单同时校验配置和数据程序。示意值不可用于真实登录。
+
+```json
+{
+  "server": "https://sync.example",
+  "issuer": "https://id.example/issuer",
+  "audience": "https://sync.example",
+  "client_id": "desktop-client",
+  "authorization_endpoint": "https://id.example/authorize",
+  "token_endpoint": "https://id.example/token",
+  "user_center": "https://sync.example/console/"
+}
+```
+
+服务须包含 [W8 接口](https://github.com/ForceMind/ZapIME/pull/140)，启用自动设备授权、Console 及托管密钥。使用公开 OIDC 客户端、授权码 + PKCE S256、动态临时端口 `http://127.0.0.1:{port}/callback` 和 `openid zapime.device_enrollment`。撤销其他设备用新鲜访问令牌的 auth_time 和 jti。服务未提供资料修改时间，冲突双方显示设备和各自修订。仅在服务明确要求原密钥时进入恢复；本机核对旧包账户及恢复码，再由服务核验原登记密钥。
+
+隔离验收入口为 `cargo test --locked -p zapime-sync --test windows` 以及构建期间的 `ZapIMEAccountTests.exe`。后者使用临时目录、合成身份和网络响应，实际执行 Windows CNG、DPAPI、Rust 数据程序和 SQLite。真实浏览器、正式身份提供方、双机联网、安装及部署均需另行验收。
+
 ### 四模型体验包升级
 
 2026-12-18 UTC · `windows-context-ranking` 的 `173aa3a` 已通过 [隔离 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/50221362285/job/154889463922)，含真实 RichEdit 同音词上屏、确认学习与隐私排除。升级夹具使用同版文件模拟已安装包，验证清单拒绝、切换维护入口后取消与恢复。断电中断未测。
