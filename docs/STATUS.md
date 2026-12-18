@@ -1,5 +1,15 @@
 # ZapIME 项目执行状态
 
+## 2026-12-18 · S1–S6 交付
+
+[安装向导与操作步骤](SERVER_DEPLOY.md#内置账号首装)固定在 `303ccb9`，实际构建 [c308489](https://github.com/ForceMind/ZapIME/actions/runs/50309676546)。公开入口与安装脚本均已比对 Git 原件，验证向导参数和摘要不符拒绝执行。此后只改了验证脚本和文档。上海服务器由用户自行部署，未连接真实 R2 或生产邮件。
+
+- [Android 2366db0](https://github.com/ForceMind/ZapIME/actions/runs/50315220829) API35/36 系统 Chrome 内置登录、已验证 App Link、自动登记和首次分类检查通过。仅选常用短语，保存前服务器零操作，保存后本机一条、PostgreSQL 仅一条 kind=3。临时进程及隧道清理通过。外部登录与文件恢复另测通过，API28 为原有验收。
+- [Windows 1e19926](https://github.com/ForceMind/ZapIME/actions/runs/50306940083) 构建与系统验收通过。客户端合成登录、回环和双库联调与[服务端 Chrome 注册、登录及回环换码](https://github.com/ForceMind/ZapIME/actions/runs/50312631977)分开通过，未在用户电脑串联默认浏览器或安装新包。两端分别连接隔离服务，未用实体双机互传。
+- [共享核心](https://github.com/ForceMind/ZapIME/actions/runs/50315220576) 三个平台通过。[Android 完整输入与 VoiceKey](https://github.com/ForceMind/ZapIME/actions/runs/50315220675) 六项通过，[同步服务](https://github.com/ForceMind/ZapIME/actions/runs/50315220621) 同提交复验通过。源码在草稿 PR [#144](https://github.com/ForceMind/ZapIME/pull/144) 和 [#143](https://github.com/ForceMind/ZapIME/pull/143)。未合并或发布正式版本。安装后按域名配置打包客户端。
+
+### 实施与排查记录
+
 **2026-12-18 · 内置账号** 从服务 `e98e6cd` 独立接续。`7459772` 两张效果图已确认。[S1–S6 八页交互线稿](DEVELOPMENT_PLAN.md#内置账号-s1s6) （`3bec64b`）已确认，S1 在本地 Go 1.27.5 与隔离 PostgreSQL 17.12 通过注册、重置、原生 PKCE 换码、两种回跳地址的设备登记及旧凭据失效测试。HTTP 测试尚不代表真实浏览器回跳。S1 提交 `0bd8a14`。S2 用户中心和管理员页面的 57 项 Node DOM 与请求测试通过，实际浏览器回跳和安装联调待验。Windows `5e509a2` 已用本地测试程序经临时证书固定的 Go HTTPS 服务、真实回环监听和 PostgreSQL 17.12 通过账号密码登录、仅登录不登记、双资料库三类同步、重启续传和排除学习词与临时剪贴板。合成登录请求替代浏览器启动，系统浏览器另验。S5 向导与签名包首次安装和升级已分开，8 项本地 Python 测试通过，12 项 Linux 专项待 CI。Android 已接入内置账号、独立类别选择、设备管理与冲突处理，API 35/36 的系统浏览器回跳待验。初验 `045b04d` 双架构原生首装、重复执行与内置管理员登录通过。可选外部身份初始化受空库限制，已调整为先绑定外部身份再开通内置管理员，待重测。`07ba850` 的 Chrome 注册、管理目录、Windows 回环回跳和 API28 旧链路通过。API35/36 新版已回跳，未观察到分类同步成功。已隔离分类游标、回执与旧绑定元数据，本地冲突和类别专项通过，待 CI 重验。Windows `1e19926` 与 Android 通过显式请求读取内置用户名，旧身份协议保持三字段。因原 VoiceKey 仓库返回 404，Android、候选、VoiceKey 和源码归档工作流仅检出时使用 DoingDog/voicekey，已取回固定提交 `3ba017826eef7fac405198510b03859eb5b6c8c4`，源码树 `1f916fd8553b78e31d4f36925cdfc3ce95689a4c` 与本地原副本一致。第二轮 `fede017` amd64 在线内置与外部身份均通过，签名包的测试代理被启动器固定 PATH 排除。arm64 退出码 0，但验收程序漏读终端尾部回执。调整仅限隔离夹具。`1618045` 共享核心三个系统、源归档通过，现代模拟器外部登录夹具在域名关联或受限路由检查阶段失败，仍需核验。[双架构安装验收](https://github.com/ForceMind/ZapIME/actions/runs/50309676546) 在 `c308489` 通过在线首装、外部 OIDC、签名安装、重复执行、升级与恢复，使用隔离 PostgreSQL 和 MinIO。Windows `1e19926` 五项检查通过。旧 W8 验收和安装入口不覆盖内置登录。`c308489` API35 已实测内置回跳、登记和首次分类同步，随后未定位短语控件。API36 未观察到回跳。改为验证浏览器焦点和明确回到首页后逐项记录操作阶段，仍要求数据库仅出现一条短语。`303ccb9` 固定入口已远程回读、比对和拒绝篡改。服务 CI 50312631977 通过。API35 在保存后未观察到上传，API36 临时关联文件未就绪。增加资料库就绪、字段及本机保存结果核验，保留独立的数据库上传判断。
 
 **2026-12-18 · W8 客户端联调通过** Windows `654368b` 与服务 `a21e9f3` 在本地临时 TestWindowsWorkerInterop 中使用两个独立资料目录、Go 1.27.5、真实 PostgreSQL 17.12、内存对象替身。测试提供合成身份和密钥，通过回环 HTTP 适配器连接服务。实际执行 AccountWorker、DPAPI 重启读取、Transfer、Rust 数据进程和 SQLite。第二端只启用短语时没有词库和收藏，后续开启全部三类后内容一致。再启动同步后仅三条操作，未上传学习词和临时剪贴板。测试进程已退出。未验证正式 OIDC、产品 HTTPS 传输或实体双机。
