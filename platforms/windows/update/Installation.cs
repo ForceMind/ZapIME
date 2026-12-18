@@ -28,6 +28,7 @@ namespace ZapIME
         private const string PriorId = "b4d8aea";
         private const string PriorHash = "2ffa36ddd288c9b057eeab8b2df2471ea24bdedd380358f88b338eeb0744475e";
         private const string PriorW7 = "b6f685c";
+        private const string PriorRanking = "173aa3a";
         private static readonly Regex Digest = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
         private static readonly Regex Id = new Regex(@"\A[0-9a-f]{7}\z", RegexOptions.CultureInvariant);
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -448,7 +449,7 @@ namespace ZapIME
             MaintenanceValue(Removal, "NoModify", 1, null, null);
             MaintenanceValue(Removal, "NoRepair", 1, null, null);
             MaintenanceValue(Run, RunName, WatchCommand(old), target == null ? null : WatchCommand(target), undo);
-            MaintenanceValue(Removal, "DisplayVersion", "开发版 " + PriorW7, target == null ? null : Build.Version, undo);
+            MaintenanceValue(Removal, "DisplayVersion", "开发版 " + Path.GetFileName(old), target == null ? null : Build.Version, undo);
             MaintenanceValue(Removal, "DisplayIcon", Path.Combine(old, Setup), target == null ? null : Path.Combine(target, Setup), undo);
             MaintenanceValue(Removal, "UninstallString", UninstallCommand(old), target == null ? null : UninstallCommand(target), undo);
             MaintenanceValue(Removal, "InstallLocation", old, target, undo);
@@ -461,8 +462,13 @@ namespace ZapIME
 #if W7_TEST
             string manifestHash = Build.PayloadHash, setupHash = Sha(SetupPath());
 #else
-            const string manifestHash = "9461654b25b77de226c201caca2a79ca5f2a52219053564a938f5ec185c36723";
-            const string setupHash = "1b17b6ee008939e4cd67f18a3a534109faacadbf9c7a2a6c5d07b0a025312e82";
+            bool ranking = Path.GetFileName(dir) == PriorRanking;
+            string manifestHash = ranking
+                ? "c9c74e4f5a5d84be4c429652224c8c87b21364b124f13b4386b9979007bb9180"
+                : "9461654b25b77de226c201caca2a79ca5f2a52219053564a938f5ec185c36723";
+            string setupHash = ranking
+                ? "7c1dabd9d2fda8a79f3d07fb4f5166238bf47d175eb5ff08b3f54b3a1e644879"
+                : "1b17b6ee008939e4cd67f18a3a534109faacadbf9c7a2a6c5d07b0a025312e82";
 #endif
             var files = ReadPayload(dir, manifestHash);
             if (Sha(Path.Combine(dir, Setup)) != setupHash ||
@@ -476,12 +482,12 @@ namespace ZapIME
 #if W7_TEST
         internal static string PrepareManagedFixture()
         {
-            string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorW7);
+            string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorRanking);
             Directory.Move(dir, old);
             SetRegistrationPath(Path.Combine(dir, "ZapIMETsf.dll"), Path.Combine(old, "ZapIMETsf.dll"));
             RegisterMaintenance(old);
             using (var key = Registry.CurrentUser.OpenSubKey(Removal, true))
-                key.SetValue("DisplayVersion", "开发版 " + PriorW7, RegistryValueKind.String);
+                key.SetValue("DisplayVersion", "开发版 " + PriorRanking, RegistryValueKind.String);
             VerifyPreviousW7(old);
             return old;
         }
@@ -566,6 +572,8 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
+            string ranked = Path.Combine(BaseDirectory(), PriorRanking);
+            if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
             bool managed = SamePath(prior, Path.Combine(previous, "ZapIMETsf.dll"));
             if (managed) VerifyPreviousW7(previous);
             else if (migrating && (!SamePath(prior, old) || Sha(old) != PriorHash))

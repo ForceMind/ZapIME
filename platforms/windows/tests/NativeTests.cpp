@@ -11,6 +11,7 @@
 #include <utility>
 #include <nlohmann/json.hpp>
 #include "../ChineseMarks.h"
+#include "../CandidateBar.h"
 #include "../Identity.h"
 #include "PersonalRanking.h"
 #include "../Ranking.h"
@@ -98,6 +99,23 @@ int main(){
             zaplib::PersonalRows rows;
             rows.initialize(projected);
             require(rows.rankablePrefix()==3,"completions stay outside comparison");
+            std::vector<std::wstring> visible;
+            for(auto &row:rows.entries)visible.push_back(zapipc::widen(row.text));
+            auto quick=zaprank::firstFrame(visible,rows.rankablePrefix(),L"号为什么");
+            require(quick==1&&visible[quick]==L"限流"&&zaprank::Order{quick}.original(0)==1&&
+                    zaprank::Order{quick}.original(1)==0,"fast space and digit mapping before model completion");
+            require(zaprank::firstFrame(visible,1,L"号为什么")==0&&
+                    zaprank::firstFrame(visible,3,L"仙剑系列我最喜欢")==0&&
+                    zaprank::firstFrame(visible,3,L"检查甲状")==2,"first-frame eligibility and context");
+            require(zaprank::firstFrame({L"甲乙",L"丙丁"},2,L"")==0,"unknown pair stays stable");
+            std::vector<unsigned> indices{0,1,2,3,4};
+            size_t prior=0;
+            for(size_t leader:{1u,2u,1u,0u}){
+                zapui::changeLeader(indices,prior,leader);
+                for(size_t i=0;i<indices.size();++i)
+                    require(indices[i]==zaprank::Order{leader}.original(i),"two-stage selection mapping");
+                prior=leader;
+            }
             Json words=Json::array();
             for(size_t i=0;i<rows.rankablePrefix();++i)words.push_back(rows.entries[i].text);
             for(auto [prefix,expected]:std::initializer_list<std::pair<const char*,const char*>>{

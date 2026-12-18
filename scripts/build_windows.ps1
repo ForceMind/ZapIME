@@ -8,6 +8,7 @@ function Checked([scriptblock]$Command) {
 Checked { python scripts/verify_upstream.py }
 $Stage = 'target/windows-native/Release'
 Checked { python scripts/fetch_resources.py --windows --stage "$Stage/EngineResources" }
+Checked { python scripts/windows_first_frame.py "$Stage/EngineResources/msime-pinyin.db" "target/windows-native/FirstFrame.inc" }
 Checked { cargo build --release --locked -p zapime-core }
 Checked { cmake -S platforms/windows -B target/windows-native -A x64 }
 Checked { cmake --build target/windows-native --config Release }

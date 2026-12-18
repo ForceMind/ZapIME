@@ -3,6 +3,8 @@
 #include "Channel.h"
 #include "../common/zapime.h"
 #include <atomic>
+#include <algorithm>
+#include <string_view>
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -11,6 +13,27 @@
 
 namespace zaprank {
 using zapipc::Json;
+
+#include "FirstFrame.inc"
+
+// No file access, model initialization or waiting on the scoring worker.
+// Inspect only the already eligible prefix. A known collocation wins over
+// the fallback, and a repeated lead character protects topic-specific names.
+inline size_t firstFrame(const std::vector<std::wstring>& words,size_t count,std::wstring_view context){
+    if(count<2||count>8||count>words.size()||context.size()>32)return 0;
+    auto pair=[](std::wstring_view s){return (uint64_t(s[0])<<16)|s[1];};
+    for(size_t i=0;i<count;++i)if(words[i].size()!=2)return 0;
+    if(context.size()>=2){
+        const auto left=pair(context.substr(context.size()-2))<<32;
+        for(size_t i=0;i<count;++i)
+            if(std::binary_search(std::begin(contexts),std::end(contexts),left|pair(words[i])))return i;
+    }
+    if(context.find(words.front()[0])!=std::wstring_view::npos)return 0;
+    const auto lead=pair(words.front())<<32;
+    for(size_t i=1;i<count;++i)
+        if(std::binary_search(std::begin(alternatives),std::end(alternatives),lead|pair(words[i])))return i;
+    return 0;
+}
 
 // Only the popup changes order. The engine and TSF keep their original,
 // generation-bound indices, including menu commands and partial selections.
@@ -70,11 +93,11 @@ public:
         std::lock_guard<std::mutex> guard(mutex);
         next=nullptr;
     }
-    void submit(Json words,std::string context,Publish publish){
+    void submit(Json words,std::string context,Publish publish,size_t initial=0){
         if(!thread.joinable())return;
         cancel();
         current=std::make_shared<std::atomic<bool>>(true);
-        auto job=[this,words=std::move(words),context=std::move(context),publish=std::move(publish),live=current]{
+        auto job=[this,words=std::move(words),context=std::move(context),publish=std::move(publish),live=current,initial]{
             if(!live->load())return;
             Json input={{"resources",resources},{"words",words},{"context",context},{"stage","desktop"}};
             auto result=score(input);
@@ -85,7 +108,7 @@ public:
                 result=score(input);
             }
             size_t pick=result.value("pick",size_t{0});
-            if(live->load()&&result.value("ready",false)&&pick&&pick<words.size())publish(live,pick);
+            if(live->load()&&result.value("scored",false)&&pick!=initial&&pick<words.size())publish(live,pick);
         };
         {std::lock_guard<std::mutex> guard(mutex);next=std::move(job);}
         wake.notify_one();
