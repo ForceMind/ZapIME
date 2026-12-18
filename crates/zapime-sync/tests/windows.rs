@@ -6,6 +6,15 @@ use uuid::Uuid;
 use zapime_data::sync::UploadOperation;
 use zapime_sync::{windows, workspace::Material, Change};
 
+fn fixture() -> tempfile::TempDir {
+    // macOS TMPDIR can traverse /var -> /private/var. Resolve the temporary
+    // parent only, preserving SQLite NOFOLLOW for every database open.
+    let parent = std::env::temp_dir();
+    #[cfg(unix)]
+    let parent = parent.canonicalize().unwrap();
+    tempfile::tempdir_in(parent).unwrap()
+}
+
 fn call(root: &Path, key: &Material, request: Value, body: &[u8]) -> Value {
     windows::handle(root, key.profile, key, &request, body).unwrap()
 }
@@ -101,8 +110,8 @@ fn count(db: &Connection, sql: &str) -> i64 {
 
 #[test]
 fn categories_freeze_ack_and_learning_privacy() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
+    let a = fixture();
+    let b = fixture();
     let account = Uuid::new_v4();
     let key = Material::generate(account).unwrap();
     let da = Uuid::new_v4();
@@ -203,8 +212,8 @@ fn categories_freeze_ack_and_learning_privacy() {
 
 #[test]
 fn conflict_stale_freeze_and_local_only_snippet_copy() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
+    let a = fixture();
+    let b = fixture();
     let account = Uuid::new_v4();
     let key = Material::generate(account).unwrap();
     let da = Uuid::new_v4();
@@ -281,8 +290,8 @@ fn conflict_stale_freeze_and_local_only_snippet_copy() {
 
 #[test]
 fn malformed_second_change_rolls_back_and_remote_learning_collision_is_local() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
+    let a = fixture();
+    let b = fixture();
     let account = Uuid::new_v4();
     let key = Material::generate(account).unwrap();
     let da = Uuid::new_v4();
@@ -334,8 +343,8 @@ fn malformed_second_change_rolls_back_and_remote_learning_collision_is_local() {
 
 #[test]
 fn manual_conversion_and_favorites_have_independent_history() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
+    let a = fixture();
+    let b = fixture();
     let account = Uuid::new_v4();
     let key = Material::generate(account).unwrap();
     let device = Uuid::new_v4();
@@ -409,8 +418,8 @@ fn manual_conversion_and_favorites_have_independent_history() {
 #[test]
 fn explicit_single_version_conflict_choices() {
     for choice in ["local", "remote"] {
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
+        let a = fixture();
+        let b = fixture();
         let account = Uuid::new_v4();
         let key = Material::generate(account).unwrap();
         let device = Uuid::new_v4();

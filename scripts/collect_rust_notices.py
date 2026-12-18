@@ -28,6 +28,12 @@ for item in sorted(seen):
     package=packages[item]
     source=Path(package["manifest_path"]).parent
     texts=sorted({p for pattern in ["LICENSE*","LICENCE*","COPYING*","NOTICE*","COPYRIGHT*","Copyright*","AUTHORS*"] for p in source.glob(pattern) if p.is_file()})
+    if source == root/"crates"/"zapime-sync":
+        # The account executable's own crate declares the repository GPL file.
+        declared = (source / package["license_file"]).resolve()
+        if declared != root/"LICENSE" or not declared.is_file():
+            raise SystemExit("Unexpected zapime-sync license file")
+        texts.append(declared)
     destination=out/(package["name"]+"-"+package["version"])
     destination.mkdir(parents=True,exist_ok=True)
     for path in texts:shutil.copyfile(path,destination/path.name)
