@@ -21,6 +21,7 @@
 #include "Session.h"
 #include "Settings.h"
 #include "ChineseMarks.h"
+#include "CandidateAnchor.h"
 using Microsoft::WRL::ComPtr;
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -126,6 +127,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     HWND richEdit=nullptr;
     RECT richBounds{};
+    zapui::CandidateAnchor candidateAnchor;
     // RichEdit 5 can terminate the composition before dispatching a TSF
     // mouse notification. Only intercept a plain press inside the active
     // ASCII preedit in the focused control on this apartment.
@@ -270,6 +272,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     Json engine(const Json &op){return call({{"action","engine"},{"operation",op},{"personal",personalComposition}});}
     void hide()noexcept{
+        candidateAnchor.clear();
         hint=false;
         try{if(session)call({{"action","hide"}});}catch(...){}
     }
@@ -646,12 +649,25 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         traceStage(3);
         if(!mode&&(!composing()||view.at("candidates").empty())){hide();return;}
         traceStage(4);
-        ComPtr<ITfContextView> contextView;RECT rect{};BOOL clipped=FALSE;
-        if(context->GetActiveView(&contextView)!=S_OK||!contextView||
-           contextView->GetTextExt(cookie,range,&rect,&clipped)!=S_OK||clipped){hide();return;}
-        HWND focus=GetFocus();
+        ComPtr<ITfContextView> contextView;RECT rect{},bounds{};BOOL clipped=FALSE;
+        const HWND focus=GetFocus();
+        const auto stamp=epoch;
+        if(!focus||context->GetActiveView(&contextView)!=S_OK||!contextView){hide();return;}
+        const auto result=contextView->GetTextExt(cookie,range,&rect,&clipped);
+        if(mode||focus==richEdit||!GetWindowRect(focus,&bounds)){
+            candidateAnchor.clear();
+            if(result!=S_OK||clipped||rect.bottom<=rect.top){hide();return;}
+        }else if(!candidateAnchor.locate(focus,bounds,stamp,GetTickCount64(),result,clipped,rect,
+            [&](RECT &point,BOOL &cut)->HRESULT{
+                ComPtr<ITfRange> start;
+                if(range->Clone(&start)!=S_OK||!start||start->Collapse(cookie,TF_ANCHOR_START)!=S_OK)
+                    return E_FAIL;
+                return contextView->GetTextExt(cookie,start.Get(),&point,&cut);
+            })){hide();return;}
+        if(stamp!=epoch||focus!=GetFocus()||(!mode&&(!composition||activeContext.Get()!=context))){
+            hide();return;
+        }
         POINT a{rect.left,rect.top},b{rect.right,rect.bottom};
-        if(!focus){hide();return;}
         if(focus==richEdit&&!mode){
             richBounds=rect;
             MapWindowPoints(HWND_DESKTOP,focus,reinterpret_cast<POINT*>(&richBounds),2);
@@ -707,6 +723,7 @@ public:
         }catch(...){Deactivate();return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
+        candidateAnchor.clear();
         detachQuick();unwatchEditor();pendingTerm.clear();personalComposition=false;menu=false;
         stopMouse();stopShiftObserver();english=false;
         if(source && sourceCookie!=TF_INVALID_COOKIE)source->UnadviseSink(sourceCookie);
@@ -1008,6 +1025,7 @@ public:
             reset();return S_OK;
         };
         if(!prefix.empty()&&!preedit.empty()){
+            candidateAnchor.clear();
             LONG moved=0;
             auto count=static_cast<LONG>(prefix.size());
             if(FAILED(range->ShiftStart(cookie,count,&moved,nullptr))||moved!=count)return failAfterWrite();
@@ -1024,6 +1042,7 @@ public:
             ending=true;hr=composition->EndComposition(cookie);ending=false;composition.Reset();
             if(FAILED(hr))return failAfterWrite();
         }else if(!preedit.empty()&&!composition){
+            candidateAnchor.clear();
             ComPtr<ITfContextComposition> composer;
             if(FAILED(context->QueryInterface(IID_PPV_ARGS(&composer)))||
                FAILED(composer->StartComposition(cookie,range.Get(),this,&composition))||!composition)

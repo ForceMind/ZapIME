@@ -17,7 +17,7 @@ namespace ZapIME
         static bool Configured { get { return Build.Url.Length > 0 && Build.PublicKey.Length > 0; } }
         internal static void Init(string dir, bool automatic) { new Updates(dir).Init(automatic, Configured); }
 
-        static bool Installed()
+        internal static bool Installed()
         {
             return String.Equals(Application.ExecutablePath, Path.Combine(Home, "ZapIMESetup.exe"), StringComparison.OrdinalIgnoreCase)
                 && String.Equals(Installation.RegisteredPath(), Path.Combine(Home, "ZapIMETsf.dll"), StringComparison.OrdinalIgnoreCase);
@@ -49,6 +49,7 @@ namespace ZapIME
         }
         internal static string Remove(bool erase, Action<int,string> progress)
         {
+            ZapIMEAccount.AccountServer.Stop();
             EventWaitHandle stop;
             if (EventWaitHandle.TryOpenExisting(Channel + "-stop", out stop))
             {
@@ -114,7 +115,11 @@ namespace ZapIME
                 var updates = new Updates(Home);
                 switch (action)
                 {
-                    case "--watch": Watch(updates); break;
+                    case "--account": ZapIMEAccount.AccountServer.Run(); break;
+                    case "--watch":
+                        if (File.Exists(Path.Combine(Home, "account-config.json")))
+                            Start(Path.Combine(Home, "ZapIMESetup.exe"), "--account");
+                        Watch(updates); break;
                     case "--check": case "--download": case "--recover":
                         updates.Run(action, Build.Url, Build.PublicKey);
                         break;
@@ -124,6 +129,7 @@ namespace ZapIME
             }
             catch (Exception error)
             {
+                if (action == "--account") return 1;
                 if (action == "" || action == "--uninstall" || action == "--confirm-uninstall")
                     MessageBox.Show(error.Message, "闪电输入法", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 else

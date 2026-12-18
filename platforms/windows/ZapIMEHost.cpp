@@ -164,7 +164,7 @@ class Host {
                 if(!check.contains("row")||check.at("row").at("text")!=entry.text)
                     return {{"error","stale_record"}};
             }
-            if(personal&&active.learning&&entry.complete&&rows.available){
+            if(personal&&active.learning&&entry.complete&&rows.available&&!entry.snippet()){
                 previousCode=rows.code;
                 chosen=entry.text;
                 exact=(entry.exact||entry.single)&&entry.source!=SIZE_MAX;

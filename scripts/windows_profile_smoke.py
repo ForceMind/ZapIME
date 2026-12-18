@@ -32,11 +32,18 @@ def main():
     if language_refused.returncode != 1 or "dedicated_github_hosted_runner_required_language_fixture" not in language_refused.stderr:
         raise SystemExit("Language fixture did not reject self-hosted before current-user settings access")
     print("PASS actual language-fixture refusal in self-hosted environment before language settings access", flush=True)
+    # The combined account, desktop and two-browser suite can reach the old
+    # 120s cutoff after uninstall but before PowerShell restores languages.
+    # Leave room within the 3-minute CI step for that mandatory final check.
     try:
         result = subprocess.run(fixture_command, cwd=directory, capture_output=True,
-                                text=True, encoding="utf-8", errors="replace", timeout=120)
+                                text=True, encoding="utf-8", errors="replace", timeout=150)
     except subprocess.TimeoutExpired as error:
-        (directory / "profile-probe.log").write_bytes((error.stdout or b"") + (error.stderr or b""))
+        # Windows can return decoded output and an absent stream on timeout.
+        def captured(stream):
+            return stream.encode("utf-8") if isinstance(stream, str) else (stream or b"")
+
+        (directory / "profile-probe.log").write_bytes(captured(error.stdout) + captured(error.stderr))
         raise SystemExit("TSF language/profile fixture timed out; cleanup and language restoration are NOT verified")
     (directory / "profile-probe.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
@@ -45,6 +52,8 @@ def main():
     if (result.returncode != 0 or "profile_probe cleanup=PASS" not in lines
             or "profile_probe editor_cleanup=PASS" not in lines
             or "PASS independent RichEdit TSF composition, candidate 1 and committed text after blur" not in lines
+            or "PASS Chrome TSF candidate continuity, commit and exit" not in lines
+            or "PASS Edge TSF candidate continuity, commit and exit" not in lines
             or "PASS held Shift UI and unchanged Chinese mode" not in lines
             or "PASS left and right bare Shift switch English and Chinese" not in lines
             or "PASS mixed preedit, Shift+Space and shifted punctuation" not in lines
@@ -71,6 +80,9 @@ def main():
             or "PASS W7 deferred switch and verified persistent rollback" not in lines
             or "PASS W7 update and version management status=19" not in lines
             or "PASS W7 install, signed updates, cancellation, retention and explicit removal" not in lines
+            or "PASS W8 synthetic account state views, scope requests and versioned conflict choices" not in lines
+            or "PASS W8 unconfigured native account page and disabled login" not in lines
+            or "PASS W8 native short phrase add and database readback" not in lines
             or "PASS candidate keyboard and mouse pages, stale clicks, selection and blur" not in lines
             or "PASS temporary Chinese user-language fixture restored and verified" not in result.stdout):
         raise SystemExit("TSF profile registration/activation/cleanup failed; inspect raw profile-probe.log")

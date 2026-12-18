@@ -1,5 +1,29 @@
 # Windows TSF 开发宿主
 
+<a id="w8"></a>
+
+### W8 账户与同步
+
+进入「管理 → 账户与同步」。可选仅登录，或勾选手动个人词、常用短语、收藏后登录并开启。用户中心打开同源托管页面。临时剪贴板和自动学习不传输。关闭设置后账户进程继续检查，正常每 30 秒一轮，首次启用及手动同步立即检查。当前设备退出后停止自动任务，DPAPI 保留原绑定、安装身份和原密钥，已撤销或过期不会在后台自动申请新设备。账户服务未配置时显示本机状态，不发请求。
+
+构建入口为 `scripts/build_windows.ps1 -AccountConfig <本地公开配置文件>`。缺省构建不含账户服务配置。配置只含七个公开字段，构建清单同时校验配置和数据程序。示意值不可用于真实登录。
+
+```json
+{
+  "server": "https://sync.example",
+  "issuer": "https://id.example/issuer",
+  "audience": "https://sync.example",
+  "client_id": "desktop-client",
+  "authorization_endpoint": "https://id.example/authorize",
+  "token_endpoint": "https://id.example/token",
+  "user_center": "https://sync.example/console/"
+}
+```
+
+服务须包含 [W8 接口](https://github.com/ForceMind/ZapIME/pull/140)，启用自动设备授权、Console 及托管密钥。使用公开 OIDC 客户端、授权码 + PKCE S256、动态临时端口 `http://127.0.0.1:{port}/callback` 和 `openid zapime.device_enrollment`。撤销其他设备用新鲜访问令牌的 auth_time 和 jti。服务未提供资料修改时间，冲突双方显示设备和各自修订。仅在服务明确要求原密钥时进入恢复；本机核对旧包账户及恢复码，再由服务核验原登记密钥。
+
+隔离验收入口为 `cargo test --locked -p zapime-sync --test windows` 以及构建期间的 `ZapIMEAccountTests.exe`。后者使用临时目录、合成身份和网络响应，实际执行 Windows CNG、DPAPI、Rust 数据程序和 SQLite。真实浏览器、正式身份提供方、双机联网、安装及部署均需另行验收。
+
 ### 四模型体验包升级
 
 2026-12-18 UTC · `windows-context-ranking` 的 `173aa3a` 已通过 [隔离 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/50221362285/job/154889463922)，含真实 RichEdit 同音词上屏、确认学习与隐私排除。升级夹具使用同版文件模拟已安装包，验证清单拒绝、切换维护入口后取消与恢复。断电中断未测。
@@ -259,6 +283,16 @@ W4、W5 验收时安装了未签名开发版 `c040c3f`，保留旧目录 `077d84
 本机已核对完整归档并按当前用户更新到 `85ccd0e`，保留 `39db304`。旧记事本的多个窗口共用已加载旧 DLL 的进程，正常退出后重新启动，确认新窗口加载新版。144 DPI 记事本专用空白页从 ni 继续输入 hao、退格、补 o、退格三次再补 hao，11 次候选文本变化，98 次采样中窗口隐藏和首选蓝底缺失均为 0。采样不能排除间隔内的瞬时闪烁。鼠标展开及收起通过，主体为 810 × 69 和 810 × 195 像素。PgDn 翻页后 PgUp 返回，点击第 2 项正文为“你好吗”，候选收起，输入法恢复为微软拼音。补充行点选由 Actions 覆盖。本机未验证深色模式及跨屏。
 
 ### 版本与闪烁排查
+
+<a id="browser-93e5702"></a>
+
+2026-12-18 · 本机当前升级基线为未签名开发版 `93e5702`。安装包 `ZapIME-W7-93e5702-x64.zip` 的 SHA-256 为 `6b29ec1f3030be1f631121d4de7a4f8dd02c238168f44685d0fd3b7cdfba6695`，安装器为 `c2495f70f94132fe0f73b2b909fdc822198e8b03bceefa0d2cbe4a59d4711271`，`payload.txt` 为 `61bfd8a1307e4b980dcd02c01456382f70303b25ff9d5d9cea1c33ba52940dfb`。与已核验的 `2db710c` 相比，清单只变更了接入层。后续安装保留完整的清单、安装器和服务验证。
+
+本机 Chrome 158.0.8127.108、Edge 159.0.4402.55 在独立用户数据目录与本地合成页实测，核对浏览器实际加载的 DLL 路径及候选服务映像、窗口隐藏事件、逐键代次和选词后的真实值。[实测结果](STATUS.md#windows-浏览器候选窗--2026-12-18)。已有浏览器进程不会因写入新版注册路径而切换 DLL。
+
+先核对浏览器实际加载的 `ZapIMETsf.dll` 所在版本目录，再核对注册路径。旧单体版（含 `39db304`、`85ccd0e`）不会在切换时加载独立服务。保存网页内容，正常退出全部对应浏览器进程再打开，避免强行结束进程。新接入层本身变更同样需要宿主重新加载，纯服务升级可继续切换启用。
+
+非 RichEdit 组字范围暂时无布局或高度为零时，在同一编辑锁内回查组字起点。若仍无布局，只复用同一组字、相邻编辑、同一焦点且窗口边界未变的最近有效坐标，距测量不超过 180 ms。复用不刷新时间，不缓存旧候选。裁剪、错误、换框、失焦或结束组字清除定位。原生测试分别检查合成定位和 RichEdit 窗口隐藏事件。
 
 本机记事本使用的 `39db304` 在 144 DPI 下通过了专用空白页系统指针测试。首页 810 × 69，下一页 594 × 69，返回后顺序相同，点击第二项后正文为“你好吗”，候选收起。用户观察到逐键闪烁。该版 [apply](https://github.com/ForceMind/ZapIME/blob/39db3046c9896e1cd2488592b465ede903341657/platforms/windows/ZapIMETsf.cpp#L333-L361) 在请求引擎前隐藏候选窗，更新组字后才再次显示。
 

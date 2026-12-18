@@ -32,6 +32,8 @@ namespace ZapIME
         private const string PriorFast = "f01ee78";
         private const string PriorSingle = "c173234";
         private const string PriorForecast = "a32b63c";
+        private const string PriorPaste = "2db710c";
+        private const string PriorBrowser = "93e5702";
         private static readonly Regex Digest = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
         private static readonly Regex Id = new Regex(@"\A[0-9a-f]{7}\z", RegexOptions.CultureInvariant);
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -101,7 +103,7 @@ namespace ZapIME
             return result.ToString();
         }
 
-        private static bool HostName(string name)
+        internal static bool HostName(string name)
         {
             return name.StartsWith("ZapIMEHost-", StringComparison.Ordinal) &&
                    name.EndsWith(".exe", StringComparison.Ordinal) &&
@@ -125,9 +127,19 @@ namespace ZapIME
             }
             return name == "ZapIMETsf.dll" || name == "current.txt" || name == "LICENSE" ||
                    name == "nlohmann-json-LICENSE.MIT" || HostName(name) ||
+                   name == "ZapIMEAccountData.exe" || name == "account-config.json" ||
                    name.StartsWith("EngineResources/", StringComparison.Ordinal) ||
                    name.StartsWith("third_party/", StringComparison.Ordinal) ||
                    name.StartsWith("rust-licenses/", StringComparison.Ordinal);
+        }
+
+        internal static bool AccountConfigured(string dir)
+        {
+            var files = ReadPayload(dir);
+            if (!files.ContainsKey("account-config.json")) return false;
+            foreach (string name in new[] { "ZapIMEAccountData.exe", "account-config.json" })
+                if (Sha(Path.Combine(dir, name)) != files[name]) throw new CryptographicException();
+            return true;
         }
 
         // The digest of this exact manifest is compiled into the installer.
@@ -487,6 +499,16 @@ namespace ZapIME
                 manifestHash = "42aa64eefba73acc5dbc3321ab4f09e2434e3ddb31452a04081e2665e7769372";
                 setupHash = "786e4ff42a809cb8ce6ed217aa4c884d38f3dbf27824a9d7d86b514a013de132";
             }
+            if (Path.GetFileName(dir) == PriorPaste)
+            {
+                manifestHash = "b4144530c173dc48890ca822679defc7e0b60c28fced9910a21d5573f97e8f1b";
+                setupHash = "e9f9928dfcb98af94db271663d01699eec7a9236f42f410d5e4874b9b838e1a3";
+            }
+            if (Path.GetFileName(dir) == PriorBrowser)
+            {
+                manifestHash = "61bfd8a1307e4b980dcd02c01456382f70303b25ff9d5d9cea1c33ba52940dfb";
+                setupHash = "c2495f70f94132fe0f73b2b909fdc822198e8b03bceefa0d2cbe4a59d4711271";
+            }
 #endif
             var files = ReadPayload(dir, manifestHash);
             if (Sha(Path.Combine(dir, Setup)) != setupHash ||
@@ -500,12 +522,12 @@ namespace ZapIME
 #if W7_TEST
         internal static string PrepareManagedFixture()
         {
-            string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorForecast);
+            string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorBrowser);
             Directory.Move(dir, old);
             SetRegistrationPath(Path.Combine(dir, "ZapIMETsf.dll"), Path.Combine(old, "ZapIMETsf.dll"));
             RegisterMaintenance(old);
             using (var key = Registry.CurrentUser.OpenSubKey(Removal, true))
-                key.SetValue("DisplayVersion", "开发版 " + PriorForecast, RegistryValueKind.String);
+                key.SetValue("DisplayVersion", "开发版 " + PriorBrowser, RegistryValueKind.String);
             VerifyPreviousW7(old);
             return old;
         }
@@ -590,7 +612,7 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast })
+            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser })
             {
                 string ranked = Path.Combine(BaseDirectory(), id);
                 if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
@@ -847,6 +869,8 @@ namespace ZapIME
             SafePath(data);
             string database = Path.Combine(data, "library.sqlite3");
             return new string[] { database + "-wal", database + "-shm", database + "-journal", database,
+                                  Path.Combine(data, "account.dat"), Path.Combine(data, "account.dat.tmp"),
+                                  Path.Combine(data, "material.dat"), Path.Combine(data, "material.dat.tmp"),
                                   Path.Combine(data, "settings", "input.json"),
                                   Path.Combine(data, "settings", "pending.json"),
                                   Path.Combine(data, "settings", "write.lock") };

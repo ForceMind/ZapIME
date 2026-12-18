@@ -13,7 +13,9 @@ out=Path(sys.argv[2])
 metadata=json.loads(subprocess.check_output(["cargo","metadata","--locked","--format-version","1","--filter-platform",platform],cwd=root,text=True))
 packages={p["id"]:p for p in metadata["packages"]}
 nodes={n["id"]:n for n in metadata["resolve"]["nodes"]}
-queue=[p["id"] for p in metadata["packages"] if p["name"]=="zapime-core"]
+roots={"zapime-core"}
+if platform=="x86_64-pc-windows-msvc":roots.add("zapime-sync")
+queue=[p["id"] for p in metadata["packages"] if p["name"] in roots]
 seen=set()
 while queue:
     item=queue.pop()
@@ -26,6 +28,12 @@ for item in sorted(seen):
     package=packages[item]
     source=Path(package["manifest_path"]).parent
     texts=sorted({p for pattern in ["LICENSE*","LICENCE*","COPYING*","NOTICE*","COPYRIGHT*","Copyright*","AUTHORS*"] for p in source.glob(pattern) if p.is_file()})
+    if source == root/"crates"/"zapime-sync":
+        # The account executable's own crate declares the repository GPL file.
+        declared = (source / package["license_file"]).resolve()
+        if declared != root/"LICENSE" or not declared.is_file():
+            raise SystemExit("Unexpected zapime-sync license file")
+        texts.append(declared)
     destination=out/(package["name"]+"-"+package["version"])
     destination.mkdir(parents=True,exist_ok=True)
     for path in texts:shutil.copyfile(path,destination/path.name)

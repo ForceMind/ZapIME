@@ -1,5 +1,52 @@
 # ZapIME 项目执行状态
 
+<a id="w8-results"></a>
+
+## 2026-12-18 · Windows W8
+
+[`7ab61f2` Windows 集成复测](https://github.com/ForceMind/ZapIME/actions/runs/50271963812/job/155056331393) 通过。Chrome、Edge 各连续观察到第 6 至 10 代候选、零隐藏、一次提交和退出。RichEdit、四模型升级、篡改拒绝、回退、账户与短语、隔离资料、语言和注册恢复均通过。[三平台共享核心](https://github.com/ForceMind/ZapIME/actions/runs/50271963763) 通过。[Windows 开发包](https://github.com/ForceMind/ZapIME/actions/runs/50271963812/artifacts/17215562501) 未配置正式登录，未安装。本机仍为 `93e5702`。
+
+此 Windows 分支[自带的旧服务](https://github.com/ForceMind/ZapIME/actions/runs/50271963758/job/155056331325) 仍未通过 Go 漏洞检查。独立服务 #140 检出 VoiceKey 失败，两条证据分开。下一步须获准调整服务工作流的子模块检出和 Go 补丁版本，保留安全、竞态、对象存储和安装检查。未部署。
+
+[`b55d85c` 复测](https://github.com/ForceMind/ZapIME/actions/runs/50270583113/job/155051637594) 已确认注册和语言恢复。Chrome 文本框获得焦点但四次切换均未观察到激活，首键前失败。测试在切换之间核实浏览器 UI 线程响应，等待实际激活和前台焦点，输出语言 ID，保留最多四次切换及所有输入和清理断言。未确定该次未激活的根因。
+
+[`4f53b26` Windows 首次集成验收](https://github.com/ForceMind/ZapIME/actions/runs/50269026630/job/155046324706) 失败。归档 profile-probe.log 显示 W8 账户页面、短语、Chrome 和 Edge 各五代候选（隐藏均为 0）、TSF 注销及 W7 升级、回退、卸载通过。120 秒总时限前没有语言恢复回读，不能判为通过。合并套件的外层等待改为 150 秒，保留 3 分钟作业步骤限制、所有单项时限、实际语言列表比对和失败退出。
+
+`4f53b26` 的 Windows 数据程序与服务 `9fb0b04` 本地互通通过。临时 Go overlay 的 TestWindowsWorkerInterop 使用两个独立 SQLite 资料库、同一合成账户的两份设备凭据、服务实际 HTTP 处理器（httptest）、隔离 PostgreSQL 17.12 和内存对象替身。首端分别暂存个人词、短语、收藏并重放同一密文，核对相同回执、确认后回拉和无剩余上传。另一端先只取短语，验证词库与收藏未写入，再取收藏和个人词，解密内容一致，不含自动学习和临时剪贴板。首次探针将无上传的 wire 误判为空字符串，按协议改为核对字段存在且为 null 后通过。测试库进程已停止。未覆盖真实 HTTPS、OIDC、S3、C# 网络调度或实体双机。
+
+在 `e30189f` 上集成浏览器修复 `3137032`。使用未定义 W7_TEST 的 C# 安装器执行只读预检，实际注册指向 `93e5702`，VerifyPreviousW7 对该版清单、安装器、DLL、current.txt、服务及维护入口校验通过。未运行本机安装、登录或同步。Actions 中升级和回退使用新构建的隔离替身，不能替代真实旧包的预检。
+
+`f2f6f86` 的 [Windows 完整复测](https://github.com/ForceMind/ZapIME/actions/runs/50236966824/job/154940164233) 通过。RichEdit 上下文排序、候选与上屏、清空临时记录保留收藏、账户与短语、四模型升级和清理均通过。[三个平台共享核心](https://github.com/ForceMind/ZapIME/actions/runs/50236966849) 通过。[x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/50236966824/artifacts/17199783089) 未配置正式服务，登录按钮禁用。联网身份与服务器响应仍使用合成夹具，未部署、未改装本机。
+
+仅改文档的 `f594bc3` [首次复测及重跑](https://github.com/ForceMind/ZapIME/actions/runs/50235012116) 分别在编辑器候选窗和清空临时记录后失败。后者数据库为临时 0、收藏 1，原管理窗口已失效。隔离桌面合成操作未复现。将确认动作排到按钮消息返回后，避免在点击栈里销毁控件，并在超时时读取原进程退出码。尚未确认两次失败的根因。
+
+`5dd0f93` 的 [Windows 原生验收](https://github.com/ForceMind/ZapIME/actions/runs/50234048852/job/154930659789) 通过。覆盖临时用户的安装、切换、回退、四模型、整句上屏、剪贴板清空保留收藏、未配置账户页、短语保存查询及合成账户流程。上一次清空超时未复现，未确认根因。[Windows、Linux、macOS 共享核心](https://github.com/ForceMind/ZapIME/actions/runs/50234048919) 均通过。[开发包](https://github.com/ForceMind/ZapIME/actions/runs/50234048852/artifacts/17199640207) 不包含正式服务配置。
+
+服务端独立分支的 [Actions](https://github.com/ForceMind/ZapIME/actions/runs/50229431519) 未能检出 VoiceKey 子模块。Windows 分支自带的旧服务在 [Go 漏洞检查](https://github.com/ForceMind/ZapIME/actions/runs/50234048868/job/154930660062) 失败，不能用于验收 #140。两处均保留门禁。服务端尚未完成竞态、真实 S3 兼容存储和安装升级联验。
+
+从四模型分支 `4500874` 继续。[交互与进度](DEVELOPMENT_PLAN.md#windows-w8) · [配置和验收](WINDOWS_NATIVE.md#w8)。服务端草稿 [#140](https://github.com/ForceMind/ZapIME/pull/140) 的 `efac788` 已推送，尚未部署。未替换本机输入法。
+
+已验证 Windows 程序的 C# 严格编译、CNG 签名、合成账户取消回跳、DPAPI、实际 SQLite 分类与离线重启、撤销回读和退出。Rust 全工作区测试通过，四模型资源专项在默认命令下为 ignored。五项 Windows 数据专项与二进制恢复包核对通过，覆盖冻结重试、冲突两份及补码、删除、学习与临时记录排除、整页认证回滚。已通过格式与严格 Clippy 检查。原生管理页与探针已通过 MSVC 语法检查和状态机合成验收。正式 OIDC、浏览器、双机未验。
+
+[Windows 草稿 #141](https://github.com/ForceMind/ZapIME/pull/141) `e23b62f` 初版已回读。已合入输入分支 `d4aa62c` 的首屏和整句排序及 `c173234` 的单字学习与简拼。保留本机安装。
+
+[34279f0 的 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/50232851673) 已通过原生编译、许可证收集、UTF-8 管道及临时库账户测试，随后在旧剪贴板清空用例超时。独立临时桌面实测清空后 0 条临时、1 条收藏，原生短语新增和回读通过。保留原验收条件，补充失败时的非正文状态。
+
+## Windows 浏览器候选窗 · 2026-12-18
+
+本机已由 `2db710c` 升级至未签名开发版 `93e5702`，安装器返回 0。安装前后核对 321 项文件、注册路径、登录更新入口和卸载入口通过，保留旧版。[安装摘要与浏览器验证](WINDOWS_NATIVE.md#browser-93e5702)。
+
+本机 Chrome 158 和 Edge 159 的独立测试进程均实际加载 `93e5702` 和主服务。逐键输入 `nihao`，Chrome 候选代次 6–10，Edge 3–7，每次均可见且是同一窗口，隐藏事件均为零。按 1 后网页分别只完成一次组字并实际写入“你好”，通过测试的两个进程已退出，测试程序已恢复输入源。Edge 首次启动时进程交接导致窗口探测失败，重新按独立目录和页面标识核实归属后通过。日常浏览器的旧进程保留，需正常退出重开才加载新版。
+
+[`2032eab` 双浏览器原生验收](https://github.com/ForceMind/ZapIME/actions/runs/50256992871/job/155005960420) 和 [`747fb32` 复测](https://github.com/ForceMind/ZapIME/actions/runs/50257967369/job/155012479156) 通过。隔离 Chrome、Edge 分别在本地 textarea 输入 `nihao`，两次均观察到同一候选窗口从第 6 代更新到第 10 代，中间隐藏事件为零。按 1 后窗口收起，DOM 各报告一次组字开始、一次结束，实际值为“你好”。浏览器退出、资料隔离、粘贴预测、隐私、四模型及系统配置恢复通过。测试检查窗口连续性，未逐帧测量屏幕亮度。相较本地开发包 `93e5702` 只改测试和文档。
+
+[`4dac479` Chrome 实测](https://github.com/ForceMind/ZapIME/actions/runs/50255861425/job/155002114994) 通过。先点击本地测试页，使用 DOM 事件监听器读组字，`nihao` 对应同一窗口的 6–10 代候选，隐藏 0 次，按 1 后组字仅结束一次，文本框实际为“你好”，浏览器退出及测试注册清理通过。此前 `f2981fb` 一次未获焦，另一次窗口连续但页面未报告组字。Edge 沿用相同断言。隔离结果不代表已替换用户已有浏览器进程。
+
+1. 已核对安装基线 `2db710c` 和两份升级校验值。现有 Chrome 加载 `85ccd0e`，Edge 加载 `39db304`。后者会在每次编辑前主动隐藏候选窗。两个旧单体版本都需要宿主完全退出后重新加载。
+2. 已实现组字起点回查和限时定位，保留四模型。原生合成测试通过，覆盖缺失布局、过期、失焦后清理、换框、窗口移动和裁剪，离线引擎、个人排序及 COM 生命周期通过。升级只增加已核验的 `2db710c`，保留旧版完整性检查。
+3. [修复分支 #142](https://github.com/ForceMind/ZapIME/pull/142) 的 `2db9222` 三平台共享核心和原生合成定位通过，首次 Windows 系统输入夹具 120 秒超时，原日志拼接混用文本和字节。已修复超时日志保存，未放宽验收。原生 Actions 使用窗口事件跟踪首字母至整段拼音，要求连续同一窗口且隐藏次数为零。另需在真实浏览器核对新进程加载的接入层和按键表现。旧进程未操作，合成布局测试不代表已验证具体网页。
+4. [`93e5702` Windows 复测](https://github.com/ForceMind/ZapIME/actions/runs/50251448493/job/154987545010) 通过。同一 RichEdit 实例从第一键到全拼共五次更新，未记录隐藏事件，实际选词和退出清理通过。一次性 Windows 环境中的 [Chrome 首测](https://github.com/ForceMind/ZapIME/actions/runs/50252988854/job/154992642897) 在首字母后未找到候选窗，进程已退出。接续核对输入框实际焦点、浏览器 UI 线程的 TSF 状态、每一键候选代次和网页提交。
+
 ## 2026-12-18 · Windows 粘贴后的单字快打
 
 1. `a32b63c` 本机隔离 RichEdit 用内存合成数据对象调用原生 Paste。确认 TSF 报告正文变更且变更终点为光标。粘贴后等待 100 ms 仍误选，学习其他首项后 90、33、20 ms 也均误选。正常前词选词命中。未使用系统剪贴板，已恢复原输入源。

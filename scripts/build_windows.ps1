@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+param([string]$AccountConfig = '')
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 function Checked([scriptblock]$Command) {
@@ -9,7 +10,8 @@ Checked { python scripts/verify_upstream.py }
 $Stage = 'target/windows-native/Release'
 Checked { python scripts/fetch_resources.py --windows --stage "$Stage/EngineResources" }
 Checked { python scripts/windows_first_frame.py "$Stage/EngineResources/msime-pinyin.db" "target/windows-native/FirstFrame.inc" }
-Checked { cargo build --release --locked -p zapime-core }
+Checked { cargo build --release --locked -p zapime-core -p zapime-sync }
+Copy-Item 'target/release/zapime-account-data.exe' "$Stage/ZapIMEAccountData.exe" -Force
 Checked { cmake -S platforms/windows -B target/windows-native -A x64 }
 Checked { cmake --build target/windows-native --config Release }
 $Versions = foreach ($Name in 'ZapIMEHost','ZapIMEHostBaseline') {
@@ -25,5 +27,5 @@ Copy-Item LICENSE "$Stage/LICENSE" -Force
 Checked { python scripts/collect_rust_notices.py x86_64-pc-windows-msvc "$Stage/rust-licenses" }
 Push-Location $Stage
 try { Checked { ./ZapIMEWindowsTests.exe } } finally { Pop-Location }
-& "$PSScriptRoot/build_windows_update.ps1" -Stage $Stage
+& "$PSScriptRoot/build_windows_update.ps1" -Stage $Stage -AccountConfig $AccountConfig
 Write-Output "Built Windows x64 TSF development DLL and two service builds; not signed or system-input accepted."
