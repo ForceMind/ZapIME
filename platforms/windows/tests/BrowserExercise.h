@@ -14,14 +14,15 @@ static void browserExercise(){
     <textarea autofocus spellcheck="false" rows="6" cols="60"></textarea>
     <script>
     const box=document.querySelector("textarea");
-    let composing=false;
+    let starts=0,ends=0;
     function report(){
       document.title=document.activeElement!==box?"ZapIME-blur":
-        composing?"ZapIME-composing":box.value==="\u4f60\u597d"?"ZapIME-committed":
+        starts>ends?"ZapIME-composing":box.value==="\u4f60\u597d"&&starts===1&&ends===1?"ZapIME-committed":
+        ends?"ZapIME-ended":box.value==="nihao"?"ZapIME-raw":
         box.value?"ZapIME-other":"ZapIME-ready";
     }
-    box.oncompositionstart=()=>{composing=true;report()};
-    box.oncompositionend=()=>{composing=false;report()};
+    box.addEventListener("compositionstart",()=>{++starts;report()});
+    box.addEventListener("compositionend",()=>{++ends;report()});
     box.oninput=box.onfocus=box.onblur=report;
     window.onload=()=>{box.focus();report()};
     </script>)HTML";
@@ -61,7 +62,7 @@ static void browserExercise(){
                 if(!owns(h)||!IsWindowVisible(h))continue;
                 window=h;
                 if(GetForegroundWindow()!=h)SetForegroundWindow(h);
-                if(GetForegroundWindow()==h&&titled(h,L"ZapIME-ready"))return true;
+                if(GetForegroundWindow()==h&&(titled(h,L"ZapIME-ready")||titled(h,L"ZapIME-blur")))return true;
             }
             return false;
         },12000),"browser_autofocus");
@@ -79,7 +80,9 @@ static void browserExercise(){
             std::cout<<"browser_probe stage="<<stage()<<" visible="<<(editorPopup(pi.dwProcessId)!=nullptr)
                      <<" focus="<<(gui.hwndFocus&&GetAncestor(gui.hwndFocus,GA_ROOT)==window)
                      <<" ready="<<titled(window,L"ZapIME-ready")<<" composing="<<titled(window,L"ZapIME-composing")
-                     <<" other="<<titled(window,L"ZapIME-other")<<" blur="<<titled(window,L"ZapIME-blur")<<std::endl;
+                     <<" other="<<titled(window,L"ZapIME-other")<<" blur="<<titled(window,L"ZapIME-blur")
+                     <<" ended="<<titled(window,L"ZapIME-ended")<<" raw="<<titled(window,L"ZapIME-raw")
+                     <<" committed="<<titled(window,L"ZapIME-committed")<<std::endl;
         };
         auto press=[&](WORD key,bool switching=false){
             require(window==GetForegroundWindow()&&titled(window,L"ZapIME-"),"browser_focus");
@@ -115,6 +118,7 @@ static void browserExercise(){
         std::cout<<"browser_probe activation="<<stage()<<std::endl;
         require(stage()!=0&&titled(window,L"ZapIME-ready"),"browser_active_zapime");
         uintptr_t last=0;
+        bool composing=false;
         {
             std::optional<VisibilityTrace> trace;
             for(auto key:std::string("NIHAO")){
@@ -134,11 +138,13 @@ static void browserExercise(){
                 trace->check();last=current;
             }
             pumpFor(200);trace->check();
-            require(titled(window,L"ZapIME-composing"),"browser_composition");
+            composing=titled(window,L"ZapIME-composing");
         }
         press('1');
-        require(wait([&]{return titled(window,L"ZapIME-committed")&&!editorPopup(pi.dwProcessId);},2000),
-                "browser_committed_value");
+        bool committed=wait([&]{return titled(window,L"ZapIME-committed")&&!editorPopup(pi.dwProcessId);},2000);
+        report();
+        require(composing,"browser_composition");
+        require(committed,"browser_committed_value");
     }catch(...){
         std::cout<<"browser_probe closed_after_failure="<<close()<<std::endl;
         throw;
