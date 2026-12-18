@@ -65,6 +65,7 @@ jobs:
           cd services/sync
           test -z "$(gofmt -l .)"
           go test -race -count=1 -v ./... | tee ../../sync-service-tests.log
+          grep -q '^--- PASS: TestBuiltinDynamicClient ' ../../sync-service-tests.log
           go vet ./...
       - name: Check console authentication and installation wizard
         run: |

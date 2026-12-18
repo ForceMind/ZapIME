@@ -75,6 +75,19 @@ func TestBuiltinDynamicClient(t *testing.T) {
 	if _, err := api.verifyLogin(ctx, token, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	other := NewAPI(migrationDatabase(t))
+	other.Console = &Console{Origin: "https://second.example"}
+	other.ConsoleVault = consoleTestVault(t)
+	other.AllowAutomaticEnrollment = true
+	if err := other.EnableLocalAccounts(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Store.BootstrapLocalAdmin(ctx, other.local.issuer, user, pw, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.verifyLogin(ctx, token, time.Now()); err == nil {
+		t.Fatal("another server accepted the first server's native identity")
+	}
 	var count int
 	if err := s.DB.QueryRow("SELECT count(*) FROM zapime_automatic_devices").Scan(&count); err != nil || count != 0 {
 		t.Fatal("login enrolled a device")

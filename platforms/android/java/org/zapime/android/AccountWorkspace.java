@@ -87,7 +87,9 @@ final class AccountWorkspace {
     }
 
     private static Context base(Context context) {
-        return context instanceof Scoped ? ((Scoped)context).getBaseContext() : context.getApplicationContext();
+        // Preserve the caller's storage context. The application context can point
+        // at a different database and preferences than this transaction's guard.
+        return context instanceof Scoped ? ((Scoped)context).getBaseContext() : context;
     }
 
     private static File directory(Context context) { return new File(base(context).getNoBackupFilesDir(), DIRECTORY); }
