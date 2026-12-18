@@ -1,5 +1,7 @@
 # ZapIME 项目执行状态
 
+**2026-12-18 · 内置账号** 从服务 `e98e6cd` 独立接续。[计划和两张效果图](DEVELOPMENT_PLAN.md#内置账号-s1s6) 待视觉确认，下一步为交互线稿。旧 W8 验收和安装入口不覆盖内置登录。
+
 **2026-12-18 · W8 客户端联调通过** Windows `654368b` 与服务 `a21e9f3` 在本地临时 TestWindowsWorkerInterop 中使用两个独立资料目录、Go 1.27.5、真实 PostgreSQL 17.12、内存对象替身。测试提供合成身份和密钥，通过回环 HTTP 适配器连接服务。实际执行 AccountWorker、DPAPI 重启读取、Transfer、Rust 数据进程和 SQLite。第二端只启用短语时没有词库和收藏，后续开启全部三类后内容一致。再启动同步后仅三条操作，未上传学习词和临时剪贴板。测试进程已退出。未验证正式 OIDC、产品 HTTPS 传输或实体双机。
 
 <a id="w8-service-ci"></a>
