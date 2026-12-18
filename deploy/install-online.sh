@@ -3,7 +3,7 @@
 # Online entry for the installer and configuration wizard verified in CI.
 
 zapime_install_online() {
-  local revision=bd29e738da889efdbbf2fd47c290e8d9038a0eac
+  local revision=a21e9f361b510c37b2940be6f82506ca30984585
   local digest=c4bd3dfd4bdc2e0e6ffd668f56df7330ff2d6569c2c267df078398a1cedebfb8
   local -a elevate=()
   if (( EUID != 0 )); then
