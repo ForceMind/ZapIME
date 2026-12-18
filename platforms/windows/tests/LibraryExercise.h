@@ -266,7 +266,9 @@ void settingsPages(HWND m,Wait wait,Pump pump,Button button,Confirm confirm){
     wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountPage")==8;},"account_page_loaded");
     expect(prop(m,L"ZapIME.AccountStatus")==2&&!IsWindowEnabled(GetDlgItem(m,410))&&IsWindowVisible(GetDlgItem(m,452)),"account_unconfigured_server_address");
     send(GetDlgItem(m,452),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"https://synthetic.example.test"));
-    expect(GetWindowTextLengthW(GetDlgItem(m,452))==30,"account_server_address_entered");
+    wchar_t entered[64]{};
+    send(GetDlgItem(m,452),WM_GETTEXT,64,reinterpret_cast<LPARAM>(entered));
+    expect(std::wstring(entered)==L"https://synthetic.example.test","account_server_address_entered");
     expect(IsWindowEnabled(GetDlgItem(m,456))&&!IsWindowEnabled(GetDlgItem(m,410)),"account_requires_detection_before_login");
     button(m,411);
     wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountStatus")==2;},"account_status_reread");
