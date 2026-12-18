@@ -134,6 +134,18 @@ class Host {
         struct Guard{ZapBuffer buffer;~Guard(){zapime_buffer_free(buffer);}} guard{buffer};
         return Json::parse(buffer.data,buffer.data+buffer.len);
     }
+    void predict(const Json &in,bool afterSelection=false)noexcept{
+        forecast.reset();
+        try{
+            const auto prefs=settings.snapshot();
+            if(!prefs.learning||(afterSelection&&active.revision!=prefs.revision)||!view.value("code","").empty()||
+               !in.contains("context")||!in.contains("editor"))return;
+            auto window=reinterpret_cast<HWND>(in.at("editor").get<uintptr_t>());
+            DWORD pid=0;
+            if(GetWindowThreadProcessId(window,&pid)&&pid==owner)
+                forecast=ranking.predict(window,prefs.revision,in.at("context").get<std::string>());
+        }catch(...){}
+    }
     Json process(Json op,bool personal){
         proposed=nullptr;
         // Freeze rendering, decoder and selection mapping for one composition.
@@ -236,6 +248,11 @@ public:
     }
     Json dispatch(const Json &in){
         auto action=in.at("action").get<std::string>();
+        // No selection, learning, popup, or engine changes for an editor paste.
+        if(action=="predict"){
+            if(proposed.is_null()&&view.value("code","").empty())predict(in);
+            return true;
+        }
         ranking.cancel();
         if(queuedFrame){
             if(action=="engine"&&in.at("operation").at("op")=="key")
@@ -259,16 +276,7 @@ public:
         if(action=="learn"){
             if(proposed.is_null()||in.at("generation")!=view.at("generation"))return false;
             auto ack=std::move(proposed);proposed=nullptr;
-            try{
-                const auto prefs=settings.snapshot();
-                if(view.value("predict",false)&&prefs.learning&&active.revision==prefs.revision&&
-                   in.contains("context")&&in.contains("editor")){
-                    auto window=reinterpret_cast<HWND>(in.at("editor").get<uintptr_t>());
-                    DWORD pid=0;
-                    if(GetWindowThreadProcessId(window,&pid)&&pid==owner)
-                        forecast=ranking.predict(window,prefs.revision,in.at("context").get<std::string>());
-                }
-            }catch(...){forecast.reset();}
+            if(view.value("predict",false))predict(in,true);
             return library.post([ack,revision=active.revision]{zapset::learn(ack,revision);});
         }
         if(action=="quickKey"){
