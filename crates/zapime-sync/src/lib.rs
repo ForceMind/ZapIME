@@ -46,6 +46,16 @@ pub struct Page {
     pub next_cursor: u64,
     pub head: u64,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopedPage {
+    kind: u8,
+    after: u64,
+    next_cursor: u64,
+    head: u64,
+    #[serde(deserialize_with = "bounded_changes")]
+    changes: Vec<Change>,
+}
 fn bounded_changes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Change>, D::Error> {
     struct Bounded;
     impl<'de> Visitor<'de> for Bounded {
@@ -244,15 +254,42 @@ fn apply_encrypted_page_in_scope<'key, F>(
     profile: Uuid,
     after: u64,
     bytes: &[u8],
-    mut key_for: F,
+    key_for: F,
     workspace: Option<&WorkspaceBinding>,
 ) -> Result<ApplyReport, Error>
 where
     F: FnMut(Uuid) -> Option<&'key SecretKey>,
 {
     let page = parse_page(profile, after, bytes)?;
-    let mut verified = Vec::with_capacity(page.changes.len());
-    for change in page.changes {
+    let verified = authenticate_changes(profile, page.changes, key_for)?;
+    match workspace {
+        Some(binding) => Ok(store.apply_verified_workspace_pull(
+            binding,
+            after,
+            page.next_cursor,
+            page.head,
+            &verified,
+        )?),
+        None => Ok(store.apply_verified_pull(
+            profile,
+            after,
+            page.next_cursor,
+            page.head,
+            &verified,
+        )?),
+    }
+}
+
+fn authenticate_changes<'key, F>(
+    profile: Uuid,
+    changes: Vec<Change>,
+    mut key_for: F,
+) -> Result<Vec<RemoteRecord>, Error>
+where
+    F: FnMut(Uuid) -> Option<&'key SecretKey>,
+{
+    let mut verified = Vec::with_capacity(changes.len());
+    for change in changes {
         let op = &change.operation;
         let binding = Binding {
             profile_id: profile,
@@ -279,20 +316,56 @@ where
             record,
         });
     }
-    match workspace {
-        Some(binding) => Ok(store.apply_verified_workspace_pull(
-            binding,
-            after,
-            page.next_cursor,
-            page.head,
-            &verified,
-        )?),
-        None => Ok(store.apply_verified_pull(
-            profile,
-            after,
-            page.next_cursor,
-            page.head,
-            &verified,
-        )?),
+    Ok(verified)
+}
+
+/// Authenticated per-category page. The ordinal is separate from global
+/// revisions; excluded records are never present in the page.
+pub fn apply_scoped_workspace_page(
+    store: &mut Store,
+    material: &workspace::Material,
+    kind: u8,
+    after: u64,
+    bytes: &[u8],
+) -> Result<(ApplyReport, u64), Error> {
+    let binding = material.binding();
+    if bytes.len() > MAX_PAGE || ![1, 3, 4].contains(&kind) || binding.profile_id.is_nil() {
+        return Err(Error::Invalid);
     }
+    let page: ScopedPage = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+    if page.kind != kind
+        || page.after != after
+        || page.head > i64::MAX as u64
+        || after.checked_add(page.changes.len() as u64) != Some(page.next_cursor)
+        || page.next_cursor > page.head
+        || (page.changes.is_empty() && page.head != after)
+    {
+        return Err(Error::Invalid);
+    }
+    let mut previous = 0;
+    for change in &page.changes {
+        if change.account_id != binding.profile_id
+            || change.device_id.is_nil()
+            || change.revision <= previous
+            || change.revision > i64::MAX as u64
+            || change.operation.kind != kind
+            || change.operation.base_revision >= change.revision
+        {
+            return Err(Error::Invalid);
+        }
+        previous = change.revision;
+        change.operation.to_wire()?;
+    }
+    let verified = authenticate_changes(binding.profile_id, page.changes, |key| {
+        (key == binding.key_id).then_some(&material.key)
+    })?;
+    let report = store.apply_verified_scoped_pull(
+        &binding,
+        kind,
+        after,
+        page.next_cursor,
+        page.head,
+        &verified,
+    )?;
+    Ok((report, page.head))
 }

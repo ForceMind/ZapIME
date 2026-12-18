@@ -14,6 +14,7 @@ pub mod panel;
 pub mod pull;
 pub mod quarantine;
 pub mod schedule;
+pub mod scoped_conflicts;
 pub mod sync;
 mod sync_origin;
 

@@ -97,6 +97,27 @@ final class SyncConnectionStore {
             }
         }
     }
+    static void promoteReplacement(Context context,SyncConnection revoked,SyncConnection replacement,
+            SyncHttp.Cancellation cancel)throws IOException {
+        worker();
+        synchronized(SyncConnectionStore.class){
+            cancel.check();
+            SyncDatabase.check(context,replacement.account);
+            if(!replacement.validEnrollmentSession() || !revoked.account.equals(replacement.account)
+                    || !revoked.server.equals(replacement.server) || revoked.device.equals(replacement.device))
+                throw new IOException("sync_enrollment_session");
+            try(SyncConnection current=load(context)){
+                if(current==null || !revoked.matchesSnapshot(current))throw new IOException("sync_connection_changed");
+            }
+            byte[] bytes=replacement.encode();
+            try{cancel.check();SyncSecrets.saveConnection(context,replacement.account,bytes);}
+            finally{Arrays.fill(bytes,(byte)0);}
+            cancel.check();
+            try(SyncConnection committed=load(context)){
+                if(!replacement.matchesSnapshot(committed))throw new IOException("sync_connection_commit");
+            }
+        }
+    }
     private static void activate(Context context,UUID account)throws IOException {
         if(!context.getSharedPreferences("sync_connection",Context.MODE_PRIVATE).edit().putString("active_account",account.toString()).commit()){
             throw new IOException("sync_connection_index");

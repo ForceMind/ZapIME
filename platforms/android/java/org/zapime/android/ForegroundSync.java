@@ -230,6 +230,7 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
             if ("revision_conflict".equals(code)) return "revision_conflict";
         }
         if (failure != null && "sync_operation_origin_unverified".equals(failure.getMessage())) return "origin_unverified";
+        if (failure != null && "sync_local_conflict".equals(failure.getMessage())) return "local_conflict";
         return "incomplete";
     }
 

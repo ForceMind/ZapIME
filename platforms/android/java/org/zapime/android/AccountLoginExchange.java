@@ -77,6 +77,15 @@ final class AccountLoginExchange {
             } catch (SyncHttp.Failure failed) {
                 if (!requestSync || !"unauthorized".equals(failed.code)) throw failed;
                 SyncDatabase.check(context, scope.account);
+                if (exchange.config.builtin()) {
+                    SyncConsentStore.requireLoginAttempt(context, attempt, cancel);
+                    try (SyncEnrollmentVault.Pending replacement = SyncEnrollmentVault.prepareReplacement(context,scope,saved.device);
+                         SyncConnection verified = new SyncEnrollmentRequest(replacement).authorize(token,cancel)) {
+                        SyncConsentStore.requireLoginAttempt(context,attempt,cancel);
+                        SyncConnectionStore.promoteReplacement(context,saved,verified,cancel);
+                        return new Identity(scope,verified.device,null);
+                    }
+                }
                 try (SyncEnrollmentVault.Pending pending = SyncEnrollmentVault.loadAutomatic(context, scope)) {
                     if (pending == null) throw failed;
                     char[] credential = pending.credential();
@@ -114,7 +123,7 @@ final class AccountLoginExchange {
         }
     }
 
-    private static String accessToken(byte[] reply) throws SyncHttp.Failure {
+    static String accessToken(byte[] reply) throws SyncHttp.Failure {
         String token = null;
         String type = null;
         Set<String> fields = new HashSet<>();

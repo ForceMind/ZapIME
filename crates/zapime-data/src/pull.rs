@@ -27,6 +27,24 @@ pub struct ApplyReport {
     /// Highest server revision of an outstanding local write first confirmed by this committed page.
     pub acknowledged_revision: u64,
 }
+struct PullPosition {
+    after: u64,
+    next: u64,
+    head: u64,
+    kind: Option<u8>,
+}
+
+fn metadata_revision(tx: &rusqlite::Transaction<'_>, key: &str) -> Result<u64, Error> {
+    let value: Option<String> = tx
+        .query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    value.map_or(Ok(0), |value| {
+        value.parse::<u64>().map_err(|_| Error::Invalid)
+    })
+}
+
 impl Store {
     /// All records MUST already have passed AEAD and outer/body binding checks.
     /// A conflict rejects the entire page and retains local edits and cursor.
@@ -39,7 +57,17 @@ impl Store {
         head: u64,
         changes: &[RemoteRecord],
     ) -> Result<ApplyReport, Error> {
-        self.apply_pull(profile, after, next, head, changes, None)
+        self.apply_pull(
+            profile,
+            PullPosition {
+                after,
+                next,
+                head,
+                kind: None,
+            },
+            changes,
+            None,
+        )
     }
 
     /// The crypto-verifying caller must additionally prove every operation uses
@@ -54,9 +82,50 @@ impl Store {
     ) -> Result<ApplyReport, Error> {
         self.apply_pull(
             binding.profile_id,
-            after,
-            next,
-            head,
+            PullPosition {
+                after,
+                next,
+                head,
+                kind: None,
+            },
+            changes,
+            Some(binding),
+        )
+    }
+
+    pub fn scoped_cursor(&mut self, binding: &WorkspaceBinding, kind: u8) -> Result<u64, Error> {
+        crate::sync::scoped_content_type(kind)?;
+        workspace_budget(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            require_profile(&tx, binding.profile_id)?;
+            if workspace_binding(&tx)?.as_ref() != Some(binding) {
+                return Err(Error::SyncWorkspace);
+            }
+            metadata_revision(&tx, &format!("sync_scoped_cursor_{kind}"))
+        })
+    }
+
+    /// Each selected category has its own ordinal and a monotone account
+    /// revision. A previous full pull may be replayed only against an identical
+    /// receipt. The legacy global cursor never advances on a scoped response.
+    pub fn apply_verified_scoped_pull(
+        &mut self,
+        binding: &WorkspaceBinding,
+        kind: u8,
+        after: u64,
+        next: u64,
+        head: u64,
+        changes: &[RemoteRecord],
+    ) -> Result<ApplyReport, Error> {
+        crate::sync::scoped_content_type(kind)?;
+        self.apply_pull(
+            binding.profile_id,
+            PullPosition {
+                after,
+                next,
+                head,
+                kind: Some(kind),
+            },
             changes,
             Some(binding),
         )
@@ -65,12 +134,16 @@ impl Store {
     fn apply_pull(
         &mut self,
         profile: Uuid,
-        after: u64,
-        next: u64,
-        head: u64,
+        position: PullPosition,
         changes: &[RemoteRecord],
         binding: Option<&WorkspaceBinding>,
     ) -> Result<ApplyReport, Error> {
+        let PullPosition {
+            after,
+            next,
+            head,
+            kind,
+        } = position;
         if after > i64::MAX as u64
             || head > i64::MAX as u64
             || changes.len() > 100
@@ -80,11 +153,15 @@ impl Store {
         {
             return Err(Error::SyncHistory);
         }
+        let mut previous = 0;
         for (index, change) in changes.iter().enumerate() {
             change.operation.validate()?;
             let record = &change.record;
             if change.publisher_id.is_nil()
-                || change.revision != after + index as u64 + 1
+                || kind.map_or(change.revision != after + index as u64 + 1, |kind| {
+                    change.revision <= previous || change.operation.kind != kind
+                })
+                || change.revision > i64::MAX as u64
                 || change.operation.base_revision >= change.revision
                 || record.id != change.operation.record_id
                 || record.id.is_nil()
@@ -98,8 +175,10 @@ impl Store {
                 return Err(Error::SyncHistory);
             }
             record.content.validate()?;
+            previous = change.revision;
         }
-        workspace_budget(&mut self.db, |db| {
+        let mut blocked = None;
+        let result = workspace_budget(&mut self.db, |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             require_profile(&tx, profile)?;
             if let Some(binding) = binding {
@@ -110,12 +189,16 @@ impl Store {
                     crate::sync_origin::prepare(&tx)?;
                 }
             }
-            let saved: String = tx.query_row(
-                "SELECT value FROM metadata WHERE key='sync_cursor'",
-                [],
-                |r| r.get(0),
-            )?;
-            if saved.parse::<u64>().map_err(|_| Error::Invalid)? != after {
+            let cursor_key = kind.map_or_else(
+                || "sync_cursor".to_string(),
+                |kind| format!("sync_scoped_cursor_{kind}"),
+            );
+            let revision_key = kind.map(|kind| format!("sync_scoped_revision_{kind}"));
+            let mut last = match &revision_key {
+                Some(key) => metadata_revision(&tx, key)?,
+                None => after,
+            };
+            if metadata_revision(&tx, &cursor_key)? != after {
                 return Err(Error::SyncCursor);
             }
             let mut report = ApplyReport {
@@ -124,17 +207,34 @@ impl Store {
             };
             for change in changes {
                 let op = &change.operation;
-                let received: Option<String> = tx
+                if change.revision <= last {
+                    return Err(Error::SyncHistory);
+                }
+                last = change.revision;
+                let fingerprint = hex::encode(Sha256::digest(serde_json::to_vec(&(
+                    profile,
+                    change.publisher_id,
+                    change.revision,
+                    op,
+                    &change.record,
+                ))?));
+                let received: Option<(i64, String)> = tx
                     .query_row(
-                        "SELECT fingerprint FROM sync_received WHERE operation_id=?1",
+                        "SELECT server_revision,fingerprint FROM sync_received WHERE operation_id=?1",
                         [op.operation_id.to_string()],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
                 // Never let an old authenticated operation resurrect a record under
                 // a newly assigned outer revision. Cursor alone is insufficient.
-                if received.is_some() {
-                    return Err(Error::SyncHistory);
+                if let Some((revision, prior_fingerprint)) = received {
+                    if revision != change.revision as i64 || prior_fingerprint != fingerprint {
+                        return Err(Error::SyncHistory);
+                    }
+                    // When switching between global and scoped transport, a
+                    // receipt may precede this transport's separate cursor.
+                    report.unchanged += 1;
+                    continue;
                 }
                 let canonical: Option<String> = tx
                     .query_row(
@@ -190,20 +290,45 @@ impl Store {
                         return Err(Error::SyncHistory);
                     }
                     let pending:Option<i64>=tx.query_row("SELECT 1 FROM operations WHERE pending=1 AND json_extract(result,'$.id')=?1 LIMIT 1",[op.record_id.to_string()],|r|r.get(0)).optional()?;
-                    if pending.is_some() {
-                        return Err(Error::SyncLocalConflict);
-                    }
                     let adopt = current.as_ref().is_some_and(|local| {
                         known == 0
                             && local.content == change.record.content
                             && local.deleted == change.record.deleted
                     });
-                    if current.as_ref().is_some_and(|local| {
-                        local.content.kind() != op.kind || (known == 0 && !adopt)
-                    }) {
-                        return Err(Error::SyncLocalConflict);
+                    if current
+                        .as_ref()
+                        .is_some_and(|local| local.content.kind() != op.kind)
+                    {
+                        return Err(Error::SyncHistory);
                     }
-                    if adopt {
+                    let mut resolution = None;
+                    if pending.is_some() || (current.is_some() && known == 0 && !adopt) {
+                        let Some(local) = current.as_ref().filter(|_| kind.is_some()) else {
+                            return Err(Error::SyncLocalConflict);
+                        };
+                        let candidate = crate::scoped_conflicts::ScopedConflict::new(
+                            local.clone(),
+                            change.record.clone(),
+                            change.revision,
+                            &fingerprint,
+                        )?;
+                        let Some(choice) = crate::scoped_conflicts::choice(&tx, &candidate)? else {
+                            blocked = Some(candidate);
+                            return Err(Error::SyncLocalConflict);
+                        };
+                        if !["local", "remote", "both"].contains(&choice.as_str())
+                            || (choice == "both" && (local.deleted || change.record.deleted))
+                        {
+                            return Err(Error::SyncLocalConflict);
+                        }
+                        // This different remote successor of the known server
+                        // revision excludes every competing local request at it.
+                        // Leave their request, ciphertext and origin rows intact.
+                        tx.execute("UPDATE operations SET pending=0 WHERE pending=1 AND json_extract(result,'$.id')=?1",
+                            [op.record_id.to_string()])?;
+                        resolution = Some((candidate, choice));
+                    }
+                    if adopt && resolution.is_none() {
                         report.unchanged += 1;
                     } else {
                         if !change.record.deleted {
@@ -222,18 +347,50 @@ impl Store {
                         if let Some(binding) = binding {
                             crate::sync_origin::mark_pulled_record(&tx, binding, &record)?;
                         }
+                        if let Some((item, choice)) = resolution {
+                            if choice == "local" {
+                                crate::scoped_conflicts::new_local_revision(
+                                    &tx,
+                                    Some(&record),
+                                    record.id,
+                                    &item.local,
+                                    item.local.content.clone(),
+                                    item.local.deleted,
+                                )?;
+                            } else if choice == "both" {
+                                match &item.local.content {
+                                    crate::Content::Snippet { .. } => {
+                                        crate::scoped_conflicts::copy_local(&tx, &item.local)?
+                                    }
+                                    _ => match Self::validate_unique(
+                                        &tx,
+                                        Uuid::nil(),
+                                        &item.local.content,
+                                    ) {
+                                        Ok(()) => {
+                                            crate::scoped_conflicts::new_local_revision(
+                                                &tx,
+                                                None,
+                                                Uuid::new_v4(),
+                                                &item.local,
+                                                item.local.content.clone(),
+                                                false,
+                                            )?;
+                                        }
+                                        Err(Error::Duplicate) => {
+                                            crate::scoped_conflicts::copy_local(&tx, &item.local)?
+                                        }
+                                        Err(error) => return Err(error),
+                                    },
+                                }
+                            }
+                            crate::scoped_conflicts::complete(&tx, &item)?;
+                        }
                         // Applying a download never enqueues a new upload.
                         report.applied += 1;
                     }
                     tx.execute("INSERT INTO sync_versions VALUES(?1,?2) ON CONFLICT(record_id) DO UPDATE SET server_revision=excluded.server_revision",params![op.record_id.to_string(),change.revision as i64])?;
                 }
-                let fingerprint = hex::encode(Sha256::digest(serde_json::to_vec(&(
-                    profile,
-                    change.publisher_id,
-                    change.revision,
-                    op,
-                    &change.record,
-                ))?));
                 tx.execute(
                     "INSERT INTO sync_received VALUES(?1,?2,?3)",
                     params![
@@ -244,11 +401,46 @@ impl Store {
                 )?;
             }
             tx.execute(
-                "UPDATE metadata SET value=?1 WHERE key='sync_cursor'",
-                [next.to_string()],
+                "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![cursor_key, next.to_string()],
             )?;
+            if let Some(key) = revision_key {
+                tx.execute("INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![key,last.to_string()])?;
+            }
             tx.commit()?;
             Ok(report)
-        })
+        });
+        if let (Err(Error::SyncLocalConflict), Some(conflict), Some(binding)) =
+            (&result, blocked, binding)
+        {
+            workspace_budget(&mut self.db, |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                require_profile(&tx, profile)?;
+                if workspace_binding(&tx)?.as_ref() != Some(binding) {
+                    return Err(Error::SyncWorkspace);
+                }
+                let current: Option<String> = tx
+                    .query_row(
+                        "SELECT body FROM records WHERE id=?1",
+                        [conflict.local.id.to_string()],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if current
+                    .as_deref()
+                    .map(serde_json::from_str::<Record>)
+                    .transpose()?
+                    .as_ref()
+                    != Some(&conflict.local)
+                {
+                    return Err(Error::SyncLocalConflict);
+                }
+                crate::scoped_conflicts::remember(&tx, &conflict)?;
+                tx.commit()?;
+                Ok(())
+            })?;
+        }
+        result
     }
 }

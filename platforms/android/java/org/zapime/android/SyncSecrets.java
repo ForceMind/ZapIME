@@ -155,6 +155,9 @@ final class SyncSecrets {
     static byte[] loadAutomaticDevice(Context context,UUID account)throws IOException {
         worker();synchronized(SyncSecrets.class){return loadLocked(context,account,Purpose.AUTOMATIC_DEVICE);}
     }
+    static void forgetAutomaticDevice(Context context,UUID account)throws IOException {
+        worker();synchronized(SyncSecrets.class){forgetLocked(context,account,Purpose.AUTOMATIC_DEVICE);}
+    }
     static void createInitialKey(Context context,UUID account,byte[] bytes)throws IOException {
         worker();synchronized(SyncSecrets.class){createLocked(context,account,bytes,Purpose.INITIAL_KEY);}
     }

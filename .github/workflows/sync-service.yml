@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: sync-service-${{ github.head_ref || github.ref_name }}
+  group: sync-service-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
   postgres:
@@ -70,6 +70,12 @@ jobs:
         run: |
           node --test services/sync/internal/syncapi/consoleweb/app.test.cjs
           sudo python3 -B -m unittest discover -s scripts -p test_console_setup.py -v
+      - name: Verify built-in browser login and Windows loopback
+        if: matrix.architecture == 'amd64'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/console-ci" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          cd services/sync
+          ZAPIME_BROWSER_TEST=1 NODE_PATH="$RUNNER_TEMP/console-ci/node_modules" go test -count=1 -v -run '^TestBuiltinBrowser$' ./internal/syncapi
       - name: Verify container build
         run: docker build -t zapime-sync:ci services/sync
       - name: Known Go vulnerability gate

@@ -1,7 +1,7 @@
 name: Android isolated OIDC login and key recovery
 on:
   pull_request:
-    branches: [main]
+    branches: [main, sync-w8-account-device]
     paths:
       - '.github/workflows/a3-android-oidc.yml'
       - 'platforms/android/oidc-probe/**'
@@ -16,6 +16,8 @@ on:
       - 'scripts/android_account_login_config.py'
       - 'scripts/android_a3_oidc.py'
       - 'scripts/android_a3_modern_oidc.py'
+      - 'scripts/android_builtin_login.py'
+      - 'services/sync/internal/syncapi/local*.go'
       - 'scripts/build_android_a3_source_fixture.sh'
       - 'platforms/android/java/org/zapime/android/SyncPreparation*.java'
       - 'scripts/run_android_a3_oidc_suite.sh'
@@ -54,8 +56,8 @@ jobs:
       ZAPIME_REQUIRE_DATABASE: '1'
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
+      - name: Check out pinned core dependency
+        run: git submodule update --init -- vendor/msime
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -182,7 +184,9 @@ jobs:
           force-avd-creation: true
           emulator-options: -no-window -gpu swiftshader_indirect -wipe-data -no-snapshot -noaudio -no-boot-anim
           emulator-boot-timeout: 300
-          script: python3 scripts/android_a3_modern_oidc.py ${{ matrix.api }}
+          script: |
+            python3 scripts/android_a3_modern_oidc.py ${{ matrix.api }}
+            python3 scripts/android_builtin_login.py ${{ matrix.api }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -196,4 +200,5 @@ jobs:
             target/a3-android-oidc/automatic-report.json
             target/a3-android-oidc/automatic-recovery-report.json
             target/a3-android-oidc/modern-report.json
+            target/a3-android-oidc/builtin-report.json
           if-no-files-found: error

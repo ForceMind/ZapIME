@@ -124,6 +124,25 @@ final class SyncEnrollmentVault {
         return prepare(context, scope, "Android", true);
     }
 
+    /** Reached only from explicit authentication of the same account after a
+     * server denial of the previously verified credential. A replacement
+     * created before an interrupted promotion is reused. */
+    static Pending prepareReplacement(Context context, Scope scope, UUID revoked) throws IOException {
+        worker();
+        synchronized (SyncEnrollmentVault.class) {
+            try (Pending current = loadLocked(context,scope,true)) {
+                if (current != null && !current.id.equals(revoked)) return prepareAutomatic(context,scope);
+                if (current != null) SyncSecrets.forgetAutomaticDevice(context,scope.account);
+                try {
+                    keyStore().deleteEntry(signingAlias(scope.account,true));
+                } catch (GeneralSecurityException failure) {
+                    throw new IOException("sync_enrollment_key");
+                }
+            }
+            return prepareAutomatic(context,scope);
+        }
+    }
+
     private static Pending prepare(Context context, Scope scope, String name, boolean automatic) throws IOException {
         worker();
         synchronized (SyncEnrollmentVault.class) {

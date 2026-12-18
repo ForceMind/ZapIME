@@ -211,7 +211,7 @@ pub fn stage_next(
     else {
         return Ok(None);
     };
-    stage_pending(store, profile, material, pending, None).map(Some)
+    stage_pending(store, profile, material, pending, None, None).map(Some)
 }
 
 /// Preserve the oldest immutable snapshot and require its recorded source.
@@ -226,7 +226,34 @@ pub fn stage_next_automatic(
     let Some(pending) = store.automatic_pending(&binding).map_err(Error::Storage)? else {
         return Ok(None);
     };
-    stage_pending(store, profile, material, pending, Some(&binding)).map(Some)
+    stage_pending(store, profile, material, pending, Some(&binding), None).map(Some)
+}
+
+/// Staging a selected category leaves other categories' original snapshots
+/// and frozen requests in the queue without transferring them.
+pub fn stage_next_scoped(
+    store: &mut Store,
+    profile: Uuid,
+    material: &workspace::Material,
+    kind: u8,
+) -> Result<Option<UploadOperation>, Error> {
+    material.validate(profile).map_err(Error::Workspace)?;
+    let binding = material.binding();
+    let Some(pending) = store
+        .automatic_pending_kind(&binding, kind)
+        .map_err(Error::Storage)?
+    else {
+        return Ok(None);
+    };
+    stage_pending(
+        store,
+        profile,
+        material,
+        pending,
+        Some(&binding),
+        Some(kind),
+    )
+    .map(Some)
 }
 
 fn stage_pending(
@@ -235,6 +262,7 @@ fn stage_pending(
     material: &workspace::Material,
     pending: PendingOperation,
     automatic: Option<&WorkspaceBinding>,
+    kind: Option<u8>,
 ) -> Result<UploadOperation, Error> {
     // Reuse a frozen request before invoking the random source. A lost network
     // response must remain retryable even if new encryption cannot proceed.
@@ -243,9 +271,11 @@ fn stage_pending(
         .map_err(Error::Storage)?
     {
         if let Some(binding) = automatic {
-            frozen.operation = store
-                .stage_automatic_upload(binding, frozen.operation)
-                .map_err(Error::Storage)?;
+            frozen.operation = match kind {
+                Some(kind) => store.stage_scoped_upload(binding, kind, frozen.operation),
+                None => store.stage_automatic_upload(binding, frozen.operation),
+            }
+            .map_err(Error::Storage)?;
         }
         checked_frozen(store, profile, material, &frozen.operation)?;
         return Ok(frozen.operation);
@@ -278,9 +308,11 @@ fn stage_pending(
         )
         .map_err(|_| Error::Ciphertext)?,
     };
-    upload = match automatic {
-        Some(binding) => store.stage_automatic_upload(binding, upload),
-        None => store.stage_upload(profile, upload),
+    upload = match (automatic, kind) {
+        (Some(binding), Some(kind)) => store.stage_scoped_upload(binding, kind, upload),
+        (Some(binding), None) => store.stage_automatic_upload(binding, upload),
+        (None, None) => store.stage_upload(profile, upload),
+        (None, Some(_)) => return Err(Error::Storage(zapime_data::Error::Invalid)),
     }
     .map_err(Error::Storage)?;
     // Authenticate the persisted encrypted body and compare its original
@@ -311,6 +343,67 @@ pub fn pull_cursor(
 ) -> Result<u64, Error> {
     guard(store, profile, material)?;
     store.sync_cursor(profile).map_err(Error::Storage)
+}
+
+pub fn scoped_cursor(
+    store: &mut Store,
+    profile: Uuid,
+    material: &workspace::Material,
+    kind: u8,
+) -> Result<u64, Error> {
+    guard(store, profile, material)?;
+    store
+        .scoped_cursor(&material.binding(), kind)
+        .map_err(Error::Storage)
+}
+
+pub fn scoped_conflicts(
+    store: &mut Store,
+    profile: Uuid,
+    material: &workspace::Material,
+    kind: u8,
+) -> Result<Vec<zapime_data::scoped_conflicts::ScopedConflict>, Error> {
+    guard(store, profile, material)?;
+    store
+        .scoped_conflicts(&material.binding(), kind)
+        .map_err(Error::Storage)
+}
+
+pub fn choose_scoped_conflict(
+    store: &mut Store,
+    profile: Uuid,
+    material: &workspace::Material,
+    token: &str,
+    choice: &str,
+) -> Result<(), Error> {
+    guard(store, profile, material)?;
+    store
+        .choose_scoped_conflict(&material.binding(), token, choice)
+        .map_err(Error::Storage)
+}
+
+pub fn scoped_local_copies(
+    store: &mut Store,
+    profile: Uuid,
+    material: &workspace::Material,
+) -> Result<Vec<zapime_data::scoped_conflicts::LocalCopy>, Error> {
+    guard(store, profile, material)?;
+    store
+        .scoped_local_copies(&material.binding())
+        .map_err(Error::Storage)
+}
+
+pub fn assign_scoped_snippet_copy(
+    store: &mut Store,
+    profile: Uuid,
+    material: &workspace::Material,
+    id: Uuid,
+    code: String,
+) -> Result<(), Error> {
+    guard(store, profile, material)?;
+    store
+        .assign_scoped_snippet_copy(&material.binding(), id, code)
+        .map_err(Error::Storage)
 }
 
 /// Server identity, device and complete operation must match the exact locally

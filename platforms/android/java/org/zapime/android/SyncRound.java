@@ -16,9 +16,14 @@ final class SyncRound {
     static final class Page {
         final long cursor,head,reconciledRevision;
         final int applied,echoed,unchanged;
+        final boolean scoped;
         Page(long cursor,long head,int applied,int echoed,int unchanged){this(cursor,head,applied,echoed,unchanged,0);}
         Page(long cursor,long head,int applied,int echoed,int unchanged,long reconciledRevision){
+            this(cursor,head,applied,echoed,unchanged,reconciledRevision,false);
+        }
+        Page(long cursor,long head,int applied,int echoed,int unchanged,long reconciledRevision,boolean scoped){
             this.cursor=cursor;this.head=head;this.applied=applied;this.echoed=echoed;this.unchanged=unchanged;this.reconciledRevision=reconciledRevision;
+            this.scoped=scoped;
         }
     }
     static final class Result {
@@ -26,6 +31,13 @@ final class SyncRound {
         long cursor,head,lastAcknowledgedRevision,lastReconciledRevision;
         boolean uploadBudgetReached,downloadBudgetReached;
         long confirmedRevision(){return Math.max(lastAcknowledgedRevision,lastReconciledRevision);}
+        void merge(Result other){
+            uploaded+=other.uploaded;applied+=other.applied;echoed+=other.echoed;unchanged+=other.unchanged;pages+=other.pages;
+            cursor=other.cursor;head=other.head;
+            lastAcknowledgedRevision=Math.max(lastAcknowledgedRevision,other.lastAcknowledgedRevision);
+            lastReconciledRevision=Math.max(lastReconciledRevision,other.lastReconciledRevision);
+            uploadBudgetReached|=other.uploadBudgetReached;downloadBudgetReached|=other.downloadBudgetReached;
+        }
     }
     static final class Failure extends IOException {
         final Result completed;
@@ -35,7 +47,7 @@ final class SyncRound {
         for(int i=0;i<MAX_PULL_PAGES;i++){
             backend.check();Page page=backend.pull();
             if(page==null||page.cursor<0||page.head<page.cursor||page.applied<0||page.echoed<0||page.unchanged<0)throw new IOException("sync_round_page_invalid");
-            if(page.reconciledRevision<0||page.reconciledRevision>page.cursor
+            if(page.reconciledRevision<0||(!page.scoped&&page.reconciledRevision>page.cursor)
                     ||page.reconciledRevision>0&&page.echoed==0)throw new IOException("sync_round_page_invalid");
             result.pages++;result.applied+=page.applied;result.echoed+=page.echoed;result.unchanged+=page.unchanged;
             result.cursor=page.cursor;result.head=page.head;

@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 /** Exact browser callback and one-shot PKCE state. Tokens are verified by the configured sync service. */
 final class AccountLoginProtocol {
     static final String SCOPE = "openid zapime.device_enrollment";
+    static final String BUILTIN_CLIENT = "zapime-native";
     private static final long LIFETIME = TimeUnit.MINUTES.toMillis(5);
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -40,7 +41,19 @@ final class AccountLoginProtocol {
                     || !visible(clientId, 255)) {
                 throw new SyncHttp.Failure("login_config");
             }
+            if (builtin()) {
+                String base = this.syncServer.toString();
+                if (!this.issuer.toString().equals(base + "/account")
+                        || !this.authorization.toString().equals(base + "/console/auth/authorize")
+                        || !this.token.toString().equals(base + "/console/auth/token")
+                        || !this.callback.toString().equals(base + "/account-login/callback")
+                        || !this.resource.toString().equals(base)) {
+                    throw new SyncHttp.Failure("login_config");
+                }
+            }
         }
+
+        boolean builtin() { return BUILTIN_CLIENT.equals(clientId); }
 
         private static URI https(String value) throws SyncHttp.Failure {
             if (!visible(value, 1024)) throw new SyncHttp.Failure("login_config");
@@ -68,11 +81,17 @@ final class AccountLoginProtocol {
         private final long created;
         private final String state = random();
         private final String verifier = random();
+        private final boolean fresh;
         private boolean finished;
 
         Attempt(Config config, long elapsedRealtime) {
+            this(config,elapsedRealtime,false);
+        }
+
+        Attempt(Config config, long elapsedRealtime, boolean fresh) {
             this.config = config;
             this.created = elapsedRealtime;
+            this.fresh = fresh;
         }
 
         URI authorization() {
@@ -80,7 +99,7 @@ final class AccountLoginProtocol {
                     "response_type", "code", "client_id", config.clientId, "redirect_uri", config.callback.toString(),
                     "scope", SCOPE, "resource", config.resource.toString(), "state", state,
                     "code_challenge", base64(sha256(verifier.getBytes(StandardCharsets.US_ASCII))),
-                    "code_challenge_method", "S256"));
+                    "code_challenge_method", "S256") + (fresh ? "&prompt=login&max_age=0" : ""));
         }
 
         // Called by the main thread. Invalid intents do not consume an active attempt.

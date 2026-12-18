@@ -96,6 +96,15 @@ final class SyncConnection implements AutoCloseable {
     byte[] pull(long after,int limit,SyncHttp.Cancellation cancellation)throws SyncHttp.Failure {
         if(closed)throw new SyncHttp.Failure("credential");return SyncHttp.pull(server,token,after,limit,cancellation);
     }
+    byte[] scopedPull(int kind,long after,int limit,SyncHttp.Cancellation cancellation)throws SyncHttp.Failure {
+        if(closed)throw new SyncHttp.Failure("credential");return SyncHttp.scopedPull(server,token,kind,after,limit,cancellation);
+    }
+    byte[] devices(SyncHttp.Cancellation cancel)throws SyncHttp.Failure {
+        if(closed)throw new SyncHttp.Failure("credential");return SyncHttp.devices(server,token,cancel);
+    }
+    byte[] revoke(String accessToken,UUID target,SyncHttp.Cancellation cancel)throws SyncHttp.Failure {
+        if(closed||device.equals(target))throw new SyncHttp.Failure("credential");return SyncHttp.revoke(server,token,accessToken,target,cancel);
+    }
     /** Compare the live protected credential as well as its public identity.
      * A token rotation or role/expiry update invalidates an in-flight snapshot.
      */

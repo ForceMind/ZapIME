@@ -68,19 +68,27 @@ final class SyncConsentController {
 
     static Assessment enable(Context context, AccountLoginProtocol.Config config, SyncConsentStore.State confirmed,
             SyncHttp.Cancellation cancel, Runnable initializing) throws IOException {
+        return enable(context,config,confirmed,cancel,initializing,SyncConsentStore.LEGACY_SCOPE);
+    }
+
+    static Assessment enable(Context context, AccountLoginProtocol.Config config, SyncConsentStore.State confirmed,
+            SyncHttp.Cancellation cancel, Runnable initializing, int selectedScopes) throws IOException {
         if (confirmed.account == null || confirmed.device == null || confirmed.expectedKey != null) {
             throw new IOException("sync_consent_identity");
         }
-        return check(context, config, confirmed, cancel, true, initializing);
+        if (!SyncConsentStore.validScopes(selectedScopes)
+                || config.builtin() && selectedScopes == SyncConsentStore.LEGACY_SCOPE)
+            throw new IOException("sync_consent_identity");
+        return check(context, config, confirmed, cancel, true, initializing, selectedScopes);
     }
 
     private static Assessment check(Context context, AccountLoginProtocol.Config config, SyncConsentStore.State state,
             SyncHttp.Cancellation cancel, boolean confirm) throws IOException {
-        return check(context, config, state, cancel, confirm, () -> {});
+        return check(context, config, state, cancel, confirm, () -> {}, state.selectedScopes);
     }
 
     private static Assessment check(Context context, AccountLoginProtocol.Config config, SyncConsentStore.State state,
-            SyncHttp.Cancellation cancel, boolean confirm, Runnable initializing) throws IOException {
+            SyncHttp.Cancellation cancel, boolean confirm, Runnable initializing, int selectedScopes) throws IOException {
         current(context, state, cancel);
         SyncEnrollmentVault.Scope scope = state.verifiedDeployment(config);
         try (SyncConnection saved = SyncConnectionStore.load(context)) {
@@ -126,7 +134,7 @@ final class SyncConsentController {
             }
             current(context, state, cancel);
             if (confirm) {
-                state = SyncConsentStore.enable(context, state.generation, scope, saved.device, remote, cancel);
+                state = SyncConsentStore.enable(context, state.generation, scope, saved.device, remote, cancel, selectedScopes);
             }
             return new Assessment(state, status, saved.capabilities.consoleMaterial);
         } catch (SyncHttp.Failure failure) {
