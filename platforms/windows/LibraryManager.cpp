@@ -4,6 +4,7 @@
 #include "Settings.h"
 #include "SettingsDialog.h"
 #include "Version.h"
+#include "UpdateClient.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <array>
@@ -19,13 +20,20 @@
 namespace zaplib {
 namespace {
 constexpr UINT readyMessage=WM_APP+192;
-constexpr UINT_PTR searchTimer=1, expiryTimer=2;
+constexpr UINT_PTR searchTimer=1, expiryTimer=2, updateTimer=3;
 constexpr wchar_t managerClass[]=L"ZapIME.LibraryManager", dialogClass[]=L"ZapIME.LibraryDialog";
 constexpr int wordNav=101, clipNav=102, primary=103, search=104, tab0=105, tab1=106, tab2=107;
 constexpr int clearRecords=108, undo=109, retry=110, previous=111, next=112, status=113, locate=114;
 constexpr int dlgText=201, dlgCode=202, dlgSave=203, dlgCancel=204, dlgDuplicate=205;
 constexpr int settingsNav=301, settingsAction=310, settingsRetry=311, settingsStatus=312;
-constexpr const wchar_t *settingsTitles[]={L"常规",L"外观",L"快捷键",L"隐私",L"关于"};
+// Keep the existing About control ID 305. Update is displayed before About.
+constexpr int updatePage=5, settingsCount=6;
+constexpr const wchar_t *settingsTitles[]={L"常规",L"外观",L"快捷键",L"隐私",L"关于",L"更新"};
+constexpr int updateAction=380, updateAutomatic=381, updateDownload=382, updateManage=383,
+    updateBack=384, updateUninstall=385, updateTitle=386, updateDetail=387,
+    updateInstalled=388, updateRunning=389, updateChecked=390, updateHistory0=391,
+    updateHistory1=392, updateProgress=393, updatePrevious=394, updateNext=395,
+    updateHistoryResult0=396,updateHistoryResult1=397,updateEnd=397;
 constexpr int rowBase=1000, summaryBase=1500, pageSize=6, maxClipboard=8192;
 constexpr uint64_t dayMs=86400000;
 
@@ -159,7 +167,8 @@ std::wstring issue(const Json &reply){
     return L"操作未完成，请重试。";
 }
 
-enum class Task { list, get, mutation, edit, clear, revert, clipboard, settingsRead, settingsSave, about };
+enum class Task { list, get, mutation, edit, clear, revert, clipboard, settingsRead, settingsSave, about,
+                  updateRead, updateCommand };
 struct Result { Task kind; Json value; };
 class Worker {
     using Job=std::pair<Task,std::function<Json()>>;
@@ -212,6 +221,11 @@ class Manager {
     std::optional<zapset::Settings> retryDraft;
     std::wstring settingsNotice;
     Json sessionInfo,versions=Json::object();
+    Json updateInfo=Json::object();
+    bool updateKnown=false,versionManagement=false,updateCommandError=false,updateLayoutPending=false,updatePassive=false;
+    size_t historyPage=0;
+    ULONGLONG updatePendingUntil=0;
+    int deferredUpdateClick=0;
     std::unique_ptr<Worker> worker;
     std::array<Page,2> pages{};
     bool clip=false,loading=false,busy=false,ready=false,deferred=false,internal=false,dark=false;
@@ -334,7 +348,7 @@ class Manager {
     void createSettings(){
         INITCOMMONCONTROLSEX common{sizeof(common),ICC_BAR_CLASSES};
         if(!InitCommonControlsEx(&common))throw std::runtime_error("settings controls");
-        for(int i=0;i<5;++i)button(window,settingsNav+i,settingsTitles[i]);
+        for(int i=0;i<settingsCount;++i)button(window,settingsNav+i,settingsTitles[i]);
         static const std::pair<int,const wchar_t*> buttons[]={
             {settingsAction,L"恢复默认"},{settingsRetry,L"重试"},
             {320,L"中文"},{321,L"英文"},{322,L"中文标点"},{323,L"英文标点"},
@@ -342,7 +356,10 @@ class Manager {
             {330,L"跟随系统"},{331,L"浅色"},{332,L"深色"},
             {335,L"−"},{336,L"＋"},{337,L"横排"},{338,L"竖排"},
             {339,L"⌄"},{340,L"⌃"},{350,L""},{351,L""},{352,L""},
-            {360,L"开启"},{361,L"去管理　›"},{362,L"去管理　›"}
+            {360,L"开启"},{361,L"去管理　›"},{362,L"去管理　›"},
+            {updateAction,L"检查更新"},{updateAutomatic,L"关闭"},{updateDownload,L"关闭"},
+            {updateManage,L"版本管理　›"},{updateBack,L"‹"},{updateUninstall,L"卸载"},
+            {updatePrevious,L"上一页"},{updateNext,L"下一页"}
         };
         for(auto [id,labelText]:buttons)button(window,id,labelText);
         auto slider=control(window,TRACKBAR_CLASSW,333,L"候选字号",WS_TABSTOP|TBS_NOTICKS);
@@ -352,6 +369,158 @@ class Manager {
             auto style=id==374?SS_LEFT|SS_NOPREFIX:SS_LEFT|SS_CENTERIMAGE|SS_NOPREFIX|SS_ENDELLIPSIS;
             control(window,L"STATIC",id,L"",style);
         }
+        for(int id:{updateTitle,updateDetail,updateInstalled,updateRunning,updateChecked,
+                    updateHistory0,updateHistory1,updateProgress,updateHistoryResult0,updateHistoryResult1}){
+            const bool alignRight=id==updateInstalled||id==updateRunning||id==updateHistoryResult0||id==updateHistoryResult1;
+            DWORD style=(alignRight?SS_RIGHT:SS_LEFT)|SS_NOPREFIX;
+            style|=id==updateDetail?0:SS_CENTERIMAGE|SS_ENDELLIPSIS;
+            control(window,L"STATIC",id,L"",style);
+        }
+    }
+    std::string updateStatus()const{
+        return updateKnown?updateInfo.value("status","unknown"):"reading";
+    }
+    bool updateWorking()const{
+        auto state=updateStatus();
+        return state=="checking"||state=="downloading"||state=="verifying"||state=="recovering";
+    }
+    bool updateUsable()const{return updateKnown&&updateStatus()!="unavailable";}
+    bool updatePending()const{return GetTickCount64()<updatePendingUntil;}
+    static int updateStatusCode(const std::string &state){
+        // Accessible native controls also expose the current state text.
+        static const char *values[]={"reading","unconfigured","idle","checking","latest",
+            "available","downloading","verifying","ready","current","reopen","recovered",
+            "failed","invalid","offline","storage","incompatible","unknown","unavailable","recovering"};
+        for(size_t i=0;i<std::size(values);++i)if(state==values[i])return static_cast<int>(i)+1;
+        return 18;
+    }
+    std::wstring updateField(const char *name,const wchar_t *fallback=L"未知")const{
+        auto value=field(updateInfo,name);
+        return value.empty()?fallback:oneLine(value).substr(0,180);
+    }
+    std::pair<std::wstring,std::wstring> updateTexts()const{
+        auto state=updateStatus();
+        if(state=="reading")return {L"正在读取更新信息…",L"正在核对本机状态。"};
+        if(state=="unavailable")return {L"更新组件不可用",L"请使用完整安装包安装闪电输入法。"};
+        if(state=="unconfigured")return {L"更新源尚未配置",L"正式更新地址和验签公钥配置后才能检查更新。仍可管理本机版本。"};
+        if(state=="checking")return {L"正在检查更新…",L"你可以关闭此窗口，继续使用当前版本。"};
+        if(state=="latest")return {L"已是最新版",L"可以手动检查是否有新版本。"};
+        if(state=="available")return {L"可用版本 "+updateField("target"),L"点击下载即可在后台准备新版。也可以稍后下载。"};
+        if(state=="downloading")return {L"正在下载 "+updateField("target"),L"下载完成后自动验证签名。"};
+        if(state=="verifying")return {L"正在验证更新",L"验证签名和文件完整性，完成后再准备新版。"};
+        if(state=="ready")return {L"新版已就绪",L"签名验证通过。完成组字后切到其他输入法，再切回闪电。"};
+        if(state=="current")return {L"当前应用已使用新版",L"已经核对当前应用运行的版本。"};
+        if(state=="reopen")return {L"请重新打开当前应用",L"先保存工作，再完整退出并重新打开受影响的应用。"};
+        if(state=="recovered")return {L"已自动恢复到 "+updateField("running"),L"新版启动失败，已核对当前应用恢复到可用版本。"};
+        if(state=="failed")return {L"未能恢复输入服务",L"请先切换到其他输入法，再重试恢复或重新运行安装程序。"};
+        if(state=="invalid")return {L"无法验证更新包",L"签名或文件完整性验证失败，已停止安装。"};
+        if(state=="offline")return {L"暂时无法检查或下载",L"检查网络连接后重试。现有版本保持不变。"};
+        if(state=="storage")return {L"更新未能保存",L"请检查磁盘空间及写入权限，然后重试。"};
+        if(state=="incompatible")return {L"需要新的安装程序",L"接入组件存在变更，请使用新版完整安装包。"};
+        if(state=="recovering")return {L"正在恢复输入服务",L"正在核对上一个可用版本，尚未确认恢复成功。"};
+        if(state=="idle")return {L"检查更新",L"可手动检查，也可以启用自动更新。"};
+        return {L"暂未取得完整版本信息",L"回到原应用重新打开管理页，才能核对实际运行版本。"};
+    }
+    std::string primaryUpdateCommand()const{
+        auto state=updateStatus();
+        if(state=="available"||state=="invalid")return "download";
+        if(state=="failed")return "recover";
+        if(state=="incompatible"||!updateInfo.value("configured",false))return {};
+        return "check";
+    }
+    bool updateReread()const{
+        const auto state=updateStatus();
+        return !updateKnown||((state=="unknown"||state=="storage")&&!updateInfo.value("configured",false));
+    }
+    void layoutUpdate(){
+        if(settingsPage!=updatePage){
+            for(int id=updateAction;id<=updateEnd;++id)ShowWindow(child(window,id),SW_HIDE);
+            RemovePropW(window,L"ZapIME.UpdatePage");
+            RemovePropW(window,L"ZapIME.UpdateReady");
+            RemovePropW(window,L"ZapIME.UpdateStatus");
+            return;
+        }
+        auto state=updateStatus();
+        bool working=updateWorking();
+        bool canCommand=updateUsable()&&!busy&&!updatePending();
+        updateLayoutPending=updatePending();
+        std::array<bool,updateEnd-updateAction+1> shown{};
+        auto setProp=[&](const wchar_t *key,int n){
+            SetPropW(window,key,reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(n)));
+        };
+        setProp(L"ZapIME.UpdatePage",versionManagement?2:1);
+        setProp(L"ZapIME.UpdateStatus",updateStatusCode(state));
+        if(updateKnown)setProp(L"ZapIME.UpdateReady",1);
+        else RemovePropW(window,L"ZapIME.UpdateReady");
+        auto buttonAt=[&](int id,const wchar_t *s,int x,int y,int w,bool usable){
+            shown[id-updateAction]=true;
+            caption(window,id,s);put(window,id,x,scale(y),scale(w),scale(34));enable(window,id,usable);
+        };
+        auto staticAt=[&](int id,const std::wstring &s,int x,int y,int w,int h,HFONT font){
+            shown[id-updateAction]=true;
+            caption(window,id,s.c_str());put(window,id,x,scale(y),w,scale(h));
+            SendMessageW(child(window,id),WM_SETFONT,reinterpret_cast<WPARAM>(font),FALSE);
+        };
+        auto hideOther=[&]{
+            for(int id=updateAction;id<=updateEnd;++id)
+                if(!shown[id-updateAction])ShowWindow(child(window,id),SW_HIDE);
+        };
+        if(versionManagement)buttonAt(updateBack,L"‹",left,22,34,!busy);
+        const auto command=primaryUpdateCommand();
+        std::wstring action=command=="download"?(state=="invalid"?L"重新下载":L"立即下载"):
+            command=="recover"?L"重试恢复":state=="recovered"?L"重新检查":L"检查更新";
+        const bool reread=updateReread();
+        if(reread)action=L"重新读取";
+        buttonAt(updateAction,action.c_str(),right-scale(108),22,108,
+            !busy&&((canCommand&&!working&&!command.empty())||reread));
+        auto texts=updateTexts();
+        staticAt(updateTitle,texts.first,left+scale(54),90,right-left-scale(68),34,bold);
+        const bool showProgress=state=="downloading"||state=="verifying";
+        if(showProgress){
+            const int percent=std::clamp(updateInfo.value("progress",0),0,100);
+            staticAt(updateProgress,std::to_wstring(percent)+L"%",right-scale(63),131,scale(52),26,detailFont);
+        }
+        staticAt(updateDetail,texts.second,left+scale(54),showProgress?153:129,right-left-scale(68),showProgress?27:52,detailFont);
+        staticAt(updateInstalled,updateField("installed"),right-scale(205),198,scale(205),32,normal);
+        staticAt(updateRunning,updateField("running"),right-scale(205),251,scale(205),32,normal);
+        auto checked=updateCommandError?std::wstring(L"操作暂未启动，请重试。"):updateField("checked",L"尚未检查更新");
+        if(!updateCommandError&&checked!=L"尚未检查更新")checked=L"最近检查  "+checked;
+        caption(window,updateChecked,checked.c_str());
+        SendMessageW(child(window,updateChecked),WM_SETFONT,reinterpret_cast<WPARAM>(detailFont),FALSE);
+        shown[updateChecked-updateAction]=true;
+        put(window,updateChecked,left,height-scale(43),right-left,scale(31));
+        if(!versionManagement){
+            bool automatic=updateInfo.value("automatic",false), download=updateInfo.value("download",false);
+            buttonAt(updateAutomatic,automatic?L"开启":L"关闭",right-scale(72),350,72,canCommand);
+            buttonAt(updateDownload,download?L"开启":L"关闭",right-scale(72),407,72,canCommand&&automatic);
+            buttonAt(updateManage,L"版本管理　›",right-scale(142),457,142,!busy);
+            hideOther();
+            return;
+        }
+        const Json history=updateInfo.value("history",Json::array());
+        const size_t length=history.is_array()?history.size():0;
+        if(!length)historyPage=0;
+        else if(historyPage*2>=length)historyPage=(length-1)/2;
+        for(size_t i=0;i<2;++i){
+            auto index=historyPage*2+i;
+            if(index<length){
+                auto &item=history[index];
+                const int rowY=341+static_cast<int>(i)*36;
+                staticAt(updateHistory0+static_cast<int>(i),oneLine(field(item,"version")).substr(0,180),
+                         left,rowY,(right-left)*40/100,32,normal);
+                staticAt(updateHistoryResult0+static_cast<int>(i),oneLine(field(item,"result")).substr(0,180),
+                         left+(right-left)*42/100,rowY,(right-left)*58/100,32,normal);
+            }else if(!length&&!i){
+                auto note=!updateKnown?L"正在读取…":state=="storage"?L"更新记录暂不可用，请重新读取。":L"暂无更新记录";
+                staticAt(updateHistory0,note,left,341,right-left,32,detailFont);
+            }
+        }
+        if(length>2){
+            buttonAt(updatePrevious,L"上一页",right-scale(166),410,80,!busy&&historyPage>0);
+            buttonAt(updateNext,L"下一页",right-scale(80),410,80,!busy&&(historyPage+1)*2<length);
+        }
+        buttonAt(updateUninstall,L"卸载",right-scale(96),451,96,canCommand&&!working);
+        hideOther();
     }
     void renderStatus(bool show){
         const auto stateText=settingsBusy
@@ -371,6 +540,7 @@ class Manager {
                 if(auto item=child(window,id);item&&!shown[id-settingsAction])ShowWindow(item,SW_HIDE);
             }
         };
+        layoutUpdate();
         if(settingsPage<0){
             hideOther();
             RemovePropW(window,L"ZapIME.SettingsPage");
@@ -379,10 +549,11 @@ class Manager {
             return;
         }
         SetPropW(window,L"ZapIME.SettingsPage",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(settingsPage+1)));
-        bool available=settingsKnown&&!settingsBusy;
+        bool available=settingsPage==updatePage?updateKnown:settingsKnown&&!settingsBusy;
         if(available)SetPropW(window,L"ZapIME.SettingsReady",reinterpret_cast<HANDLE>(1));
         else RemovePropW(window,L"ZapIME.SettingsReady");
         if(settingsPage!=4)RemovePropW(window,L"ZapIME.VersionState");
+        if(settingsPage==updatePage){hideOther();return;}
         auto place=[&](int id,int fromRight,int y,int width,bool usable=true){
             shown[id-settingsAction]=true;
             put(window,id,right-scale(fromRight),scale(y),scale(width),scale(34));
@@ -486,6 +657,72 @@ class Manager {
         versions=Json::object();
         beginSettings(Task::about,[info=sessionInfo]{return zapset::about(info);});
     }
+    void readUpdates(bool passive=false){
+        if(busy||settingsPage!=updatePage)return;
+        updatePassive=passive;
+        auto read=[info=sessionInfo]{return zapupdate::read(info);};
+        if(passive){
+            // Keep the old page visible while a worker reads the small state file.
+            busy=true;
+            worker->start(Task::updateRead,std::move(read));
+        }else send(Task::updateRead,std::move(read));
+    }
+    void launchUpdate(const std::string &command){
+        if(busy||!updateUsable()||updatePending()||command.empty())return;
+        updateCommandError=false;
+        updatePassive=false;
+        send(Task::updateCommand,[command,info=sessionInfo]{
+            bool launched=zapupdate::launch(command);
+            if(launched&&command=="uninstall")return Json{{"close",true}};
+            return Json{{"started",launched},{"snapshot",zapupdate::read(info)}};
+        });
+    }
+    void completeUpdate(Task task,const Json &reply){
+        if(task==Task::updateCommand&&reply.value("close",false)){
+            PostMessageW(window,WM_CLOSE,0,0);return;
+        }
+        auto snapshot=reply;
+        const auto previousInfo=updateInfo;
+        const bool previouslyKnown=updateKnown;
+        if(task==Task::updateCommand){
+            updateCommandError=!reply.value("started",false);
+            if(!updateCommandError)updatePendingUntil=GetTickCount64()+1200;
+            snapshot=reply.value("snapshot",Json::object());
+        }
+        if(!snapshot.is_object()||snapshot.contains("error")||!snapshot.contains("status")){
+            updateKnown=false;
+            updateInfo=Json::object();
+        }else{
+            updateInfo=std::move(snapshot);
+            updateKnown=true;
+        }
+        if(!updatePassive||task==Task::updateCommand||previouslyKnown!=updateKnown||previousInfo!=updateInfo||
+           updateLayoutPending!=updatePending())layout();
+        if(deferredUpdateClick){
+            auto id=deferredUpdateClick;deferredUpdateClick=0;
+            auto control=child(window,id);
+            if(control&&IsWindowEnabled(control)&&IsWindowVisible(control))
+                PostMessageW(window,WM_COMMAND,MAKEWPARAM(id,BN_CLICKED),reinterpret_cast<LPARAM>(control));
+        }
+    }
+    void updateCommand(int id,int notification){
+        if(settingsPage!=updatePage||busy||dialog||notification!=BN_CLICKED)return;
+        const auto ctrl=child(window,id);
+        if(!ctrl||!IsWindowVisible(ctrl)||!IsWindowEnabled(ctrl))return;
+        if(id==updateManage){versionManagement=true;historyPage=0;layout();readUpdates();return;}
+        if(id==updateBack){versionManagement=false;layout();readUpdates();return;}
+        if(id==updatePrevious&&historyPage){--historyPage;layout();return;}
+        if(id==updateNext){++historyPage;layout();return;}
+        if(id==updateAction&&updateReread()){
+            updateCommandError=false;readUpdates();return;
+        }
+        if(!updateUsable()||updatePending())return;
+        if(id==updateAction&&!updateWorking())launchUpdate(primaryUpdateCommand());
+        if(id==updateAutomatic)launchUpdate(updateInfo.value("automatic",false)?"auto-off":"auto-on");
+        if(id==updateDownload&&updateInfo.value("automatic",false))
+            launchUpdate(updateInfo.value("download",false)?"download-off":"download-on");
+        if(id==updateUninstall&&versionManagement&&!updateWorking())launchUpdate("uninstall");
+    }
     void saveSettings(const zapset::Settings &draft){
         if(!settingsKnown||busy)return;
         retryDraft=draft;
@@ -527,6 +764,11 @@ class Manager {
         settingsNotice.clear();settingsRetryable=false;retryDraft.reset();
         KillTimer(window,searchTimer);
         if(settingsPage==4)readAbout();
+        else if(settingsPage==updatePage){
+            versionManagement=false;historyPage=0;
+            updateCommandError=false;updateKnown=false;updateInfo=Json::object();
+            readUpdates();
+        }
         else readSettings();
     }
     void restoreSettings(){
@@ -617,12 +859,13 @@ class Manager {
     void layout(){
         RECT area{};GetClientRect(window,&area);
         left=scale(223);right=area.right-scale(20);height=area.bottom;
-        for(int i=0;i<5;++i){
-            put(window,settingsNav+i,scale(12),scale(22+45*i),scale(174),scale(39));
+        for(int i=0;i<settingsCount;++i){
+            int row=i==4?5:i==5?4:i;
+            put(window,settingsNav+i,scale(12),scale(22+45*row),scale(174),scale(39));
             enable(window,settingsNav+i,!busy);
         }
-        put(window,wordNav,scale(12),scale(263),scale(174),scale(42));
-        put(window,clipNav,scale(12),scale(310),scale(174),scale(42));
+        put(window,wordNav,scale(12),scale(308),scale(174),scale(42));
+        put(window,clipNav,scale(12),scale(355),scale(174),scale(42));
         enable(window,wordNav,!busy||loading);
         enable(window,clipNav,!busy||loading);
         layoutSettings();
@@ -710,6 +953,7 @@ class Manager {
         }
         worker=std::make_unique<Worker>(window);
         SetTimer(window,expiryTimer,30000,nullptr);
+        SetTimer(window,updateTimer,1500,nullptr);
         readSettings();
     }
     void send(Task task,std::function<Json()> callback){
@@ -753,6 +997,10 @@ class Manager {
         auto &reply=result->value;
         if(result->kind==Task::settingsRead||result->kind==Task::settingsSave||result->kind==Task::about){
             completeSettings(result->kind,reply);
+            return;
+        }
+        if(result->kind==Task::updateRead||result->kind==Task::updateCommand){
+            completeUpdate(result->kind,reply);
             return;
         }
         const bool failed=reply.contains("error");
@@ -828,7 +1076,19 @@ class Manager {
         const bool pressed=draw.itemState&ODS_SELECTED;
         COLORREF bg=palette.bg,fg=palette.ink,border=palette.bg;
         bool rounded=false,underline=false;
-        const bool nav=id==clipNav||id==wordNav||(id>=settingsNav&&id<settingsNav+5);
+        const bool nav=id==clipNav||id==wordNav||(id>=settingsNav&&id<settingsNav+settingsCount);
+        if(id==updateAutomatic||id==updateDownload){
+            bool on=updateInfo.value(id==updateAutomatic?"automatic":"download",false);
+            paintBlock(draw.hDC,rect,palette.bg);
+            RECT track{rect.left+scale(11),rect.top+scale(6),rect.right-scale(11),rect.bottom-scale(6)};
+            auto trackColor=disabled?palette.line:(on?palette.blue:palette.line);
+            paintRounded(draw.hDC,track,scale(22),trackColor,trackColor);
+            int dot=scale(14),cy=(track.top+track.bottom)/2,cx=on?track.right-scale(12):track.left+scale(12);
+            paintRounded(draw.hDC,{cx-dot/2,cy-dot/2,cx+dot/2,cy+dot/2},
+                         dot,RGB(255,255,255),RGB(255,255,255));
+            if(draw.itemState&ODS_FOCUS){InflateRect(&rect,-2,-2);DrawFocusRect(draw.hDC,&rect);}
+            return;
+        }
         if(nav){
             const bool current=id>=settingsNav?settingsPage==id-settingsNav:settingsPage<0&&(id==clipNav)==clip;
             bg=current?palette.pale:palette.nav;fg=current?palette.blueText:palette.muted;
@@ -837,6 +1097,10 @@ class Manager {
             bg=palette.blue;fg=palette.onAccent;border=bg;rounded=true;
         }else if(id==settingsAction||id==settingsRetry){
             fg=palette.blueText;border=palette.line;rounded=true;
+        }else if(id==updateAction||id==updateManage||id==updateBack){
+            fg=palette.blueText;border=palette.line;rounded=true;
+        }else if(id==updateUninstall){
+            fg=palette.warning;border=palette.line;rounded=true;
         }else if(id>=tab0&&id<=tab2){
             underline=static_cast<size_t>(id-tab0)==page().tab;
             fg=underline?palette.blueText:palette.muted;
@@ -874,7 +1138,7 @@ class Manager {
         if(underline)paintBlock(draw.hDC,{rect.left+scale(8),rect.bottom-scale(3),
                 rect.right-scale(8),rect.bottom},palette.blue);
         if(nav&&id>=settingsNav){
-            static const wchar_t *icons[]={L"≡",L"▣",L"⌨",L"◇",L"ⓘ"};
+            static const wchar_t *icons[]={L"≡",L"▣",L"⌨",L"◇",L"ⓘ",L"↻"};
             auto iconBox=rect;iconBox.right=rect.left+scale(48);
             label(draw.hDC,iconBox,icons[id-settingsNav],bold,fg,DT_CENTER);
             rect.left+=scale(49);
@@ -956,7 +1220,61 @@ class Manager {
         SelectObject(dc,oldFont);
         if(candidateFont)DeleteObject(candidateFont);
     }
+    COLORREF updateCardColor()const{
+        const auto state=updateStatus();
+        if(state=="invalid"||state=="failed"||state=="recovered"||state=="offline"||
+           state=="storage"||state=="incompatible"||state=="reopen")
+            return dark?RGB(62,50,32):RGB(255,244,224);
+        if(state=="current"||state=="latest")return dark?RGB(32,61,54):RGB(226,245,238);
+        return palette.pale;
+    }
+    void renderUpdate(HDC dc){
+        auto state=updateStatus();
+        auto background=updateCardColor();
+        const bool alert=state=="invalid"||state=="failed"||state=="recovered"||
+            state=="offline"||state=="storage"||state=="incompatible"||state=="reopen";
+        const bool good=state=="ready"||state=="current"||state=="latest";
+        auto color=alert?palette.gold:good?(dark?RGB(137,220,180):RGB(24,122,91)):palette.blue;
+        int titleLeft=left+(versionManagement?scale(46):0);
+        label(dc,{titleLeft,scale(17),right-scale(115),scale(67)},
+              versionManagement?L"版本管理":L"更新",titleFont,palette.ink);
+        paintRounded(dc,{left,scale(77),right,scale(184)},scale(12),background,background);
+        RECT circle{left+scale(13),scale(101),left+scale(44),scale(132)};
+        paintRounded(dc,circle,scale(31),background,color);
+        const wchar_t *symbol=alert?L"!":good?L"✓":state=="downloading"?L"↓":L"↻";
+        label(dc,circle,symbol,bold,color,DT_CENTER);
+        if(state=="downloading"||state=="verifying"){
+            int percent=std::clamp(updateInfo.value("progress",0),0,100);
+            RECT lineBox{left+scale(54),scale(140),right-scale(70),scale(147)};
+            paintRounded(dc,lineBox,scale(7),palette.line,palette.line);
+            if(percent>0){
+                lineBox.right=lineBox.left+MulDiv(lineBox.right-lineBox.left,percent,100);
+                paintRounded(dc,lineBox,scale(7),palette.blue,palette.blue);
+            }
+        }
+        auto row=[&](int y,const wchar_t *text,const wchar_t *detail=L"",int reserve=208){
+            int end=right-scale(reserve);
+            bool hasDetail=*detail!=L'\0';
+            label(dc,{left,scale(y),end,scale(y+(hasDetail?23:34))},text,bold,palette.ink);
+            if(hasDetail)label(dc,{left,scale(y+23),end,scale(y+48)},detail,detailFont,palette.muted);
+            paintBlock(dc,{left,scale(y+42),right,scale(y+42)+1},palette.line);
+        };
+        row(198,L"本机已安装");row(251,L"当前应用正在使用");
+        label(dc,{left,scale(303),right,scale(337)},
+              versionManagement?L"更新记录":L"自动更新",bold,palette.blueText);
+        paintBlock(dc,{left,scale(337),right,scale(337)+1},palette.line);
+        if(!versionManagement){
+            row(350,L"自动检查更新",L"",86);
+            row(407,L"后台下载更新",L"",86);
+            return;
+        }
+        for(int i=0;i<2;++i)paintBlock(dc,{left,scale(373+i*36),right,scale(373+i*36)+1},palette.line);
+        label(dc,{left,scale(445),right-scale(108),scale(467)},L"卸载闪电输入法",bold,palette.ink);
+        label(dc,{left,scale(467),right-scale(108),scale(493)},
+              L"默认保留个人词库、剪贴板和设置",detailFont,palette.muted);
+    }
     void renderSettings(HDC dc){
+        if(settingsPage==updatePage){renderUpdate(dc);return;}
         label(dc,{left,scale(17),right-scale(111),scale(67)},settingsTitles[settingsPage],titleFont,palette.ink);
         auto section=[&](int y,const wchar_t *captionText){
             label(dc,{left,scale(y),right,scale(y+34)},captionText,bold,palette.blueText);
@@ -1027,7 +1345,7 @@ class Manager {
         paintRounded(dc,{scale(25),height-scale(34),scale(38),height-scale(23)},scale(3),palette.nav,palette.muted);
         paintRounded(dc,{scale(27),height-scale(40),scale(36),height-scale(32)},scale(7),palette.nav,palette.muted);
         label(dc,{scale(47),height-scale(50),scale(192),height-scale(14)},L"仅保存在本机",detailFont,palette.muted);
-        paintBlock(dc,{scale(19),scale(249),scale(179),scale(249)+1},palette.line);
+        paintBlock(dc,{scale(19),scale(294),scale(179),scale(294)+1},palette.line);
         if(settingsPage>=0){renderSettings(dc);return;}
         label(dc,{left,scale(17),right-scale(169),scale(67)},clip?L"剪贴板":L"个人词库",titleFont,palette.ink);
         paintRounded(dc,{left,scale(78),right,scale(119)},scale(12),palette.bg,
@@ -1277,9 +1595,17 @@ class Manager {
             }
             return;
         }
-        if(id>=settingsNav&&id<settingsNav+5&&notification==BN_CLICKED){
+        if(settingsPage==updatePage&&busy&&updatePassive&&notification==BN_CLICKED){
+            const auto ctrl=child(window,id);
+            if(ctrl&&IsWindowEnabled(ctrl)&&IsWindowVisible(ctrl)&&
+               (id==wordNav||id==clipNav||(id>=settingsNav&&id<settingsNav+settingsCount)||
+                (id>=updateAction&&id<=updateNext)))deferredUpdateClick=id;
+            return;
+        }
+        if(id>=settingsNav&&id<settingsNav+settingsCount&&notification==BN_CLICKED){
             openSettingsPage(id-settingsNav);return;
         }
+        if(id>=updateAction&&id<=updateNext){updateCommand(id,notification);return;}
         if(id>=settingsAction&&id<=374){settingsCommand(id,notification);return;}
         if(settingsPage>=0&&id!=wordNav&&id!=clipNav)return;
         if(id==search&&notification==EN_CHANGE&&!internal){
@@ -1369,6 +1695,19 @@ class Manager {
                 SetBkColor(dc,palette.pale);SetDCBrushColor(dc,palette.pale);
                 return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
             }
+            if(id==updateTitle||id==updateDetail||id==updateProgress){
+                auto bg=updateCardColor();SetBkColor(dc,bg);SetDCBrushColor(dc,bg);
+                if(id==updateDetail)SetTextColor(dc,palette.muted);
+                return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+            }
+            if(id==updateChecked)SetTextColor(dc,updateCommandError?palette.warning:palette.muted);
+            if(id==updateHistoryResult0||id==updateHistoryResult1){
+                auto value=windowText(reinterpret_cast<HWND>(l),280);
+                if(value.find(L"失败")!=std::wstring::npos||value.find(L"回退")!=std::wstring::npos)
+                    SetTextColor(dc,palette.gold);
+                else if(value==L"正在使用")SetTextColor(dc,dark?RGB(137,220,180):RGB(24,122,91));
+                else SetTextColor(dc,palette.muted);
+            }
             if(id==status){
                 SetTextColor(dc,warning?RGB(255,216,204):RGB(248,250,253));
                 SetBkColor(dc,palette.notice);SetDCBrushColor(dc,palette.notice);
@@ -1386,11 +1725,12 @@ class Manager {
         case WM_TIMER:
             if(main&&w==searchTimer){KillTimer(hwnd,searchTimer);refresh();}
             if(main&&w==expiryTimer&&settingsPage<0&&clip&&!dialog&&!busy&&ready)refresh();
+            if(main&&w==updateTimer&&settingsPage==updatePage&&!dialog&&!busy)readUpdates(true);
             return 0;
         case readyMessage:if(main)complete();return 0;
         case WM_CLOSE:if(main){if(!dialog)DestroyWindow(hwnd);}else closeDialog(true);return 0;
         case WM_DESTROY:
-            if(main){KillTimer(hwnd,searchTimer);KillTimer(hwnd,expiryTimer);PostQuitMessage(0);}
+            if(main){KillTimer(hwnd,searchTimer);KillTimer(hwnd,expiryTimer);KillTimer(hwnd,updateTimer);PostQuitMessage(0);}
             return 0;
         case WM_NCDESTROY:
             SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);break;
@@ -1417,6 +1757,7 @@ class Manager {
 public:
     Manager(bool clipboard,const std::wstring &query,const Json &session):sessionInfo(session),clip(clipboard){
         page().query=query.substr(0,256);
+        if(session.value("general",false))settingsPage=0;
     }
     ~Manager(){
         worker.reset();
@@ -1434,7 +1775,8 @@ public:
         if(!CreateWindowExW(WS_EX_CONTROLPARENT,managerClass,L"闪电输入法",
             WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,
             MulDiv(1010,display,96),MulDiv(705,display,96),nullptr,nullptr,GetModuleHandleW(nullptr),this))return 1;
-        ShowWindow(window,SW_SHOWNORMAL);SetForegroundWindow(window);SetFocus(child(window,search));
+        ShowWindow(window,SW_SHOWNORMAL);SetForegroundWindow(window);
+        SetFocus(child(window,settingsPage==0?settingsNav:search));
         MSG msg{};
         BOOL ok;
         while((ok=GetMessageW(&msg,nullptr,0,0))>0){

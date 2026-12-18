@@ -66,6 +66,9 @@ def main():
             or "PASS continuous candidate updates without hiding, including backspace and explicit dismissal" not in lines
             or "PASS candidate expand and collapse, extra row selection and first row digits" not in lines
             or "PASS same editor and TSF image, service replacement and invalid release fallback" not in lines
+            or "PASS W7 deferred switch and verified persistent rollback" not in lines
+            or "PASS W7 update and version management status=19" not in lines
+            or "PASS W7 install, signed updates, cancellation, retention and explicit removal" not in lines
             or "PASS candidate keyboard and mouse pages, stale clicks, selection and blur" not in lines
             or "PASS temporary Chinese user-language fixture restored and verified" not in result.stdout):
         raise SystemExit("TSF profile registration/activation/cleanup failed; inspect raw profile-probe.log")

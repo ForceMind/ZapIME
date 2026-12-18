@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include "../Identity.h"
+#include "../Session.h"
 #include "LibraryExercise.h"
 using Microsoft::WRL::ComPtr;
 namespace fs=std::filesystem;
@@ -746,11 +747,20 @@ static int editorTest(bool personal){
             DWORD original=exercise(baseBuild);
             HANDLE old=OpenProcess(SYNCHRONIZE,FALSE,original);
             require(old!=nullptr,"old_service_active");
-            publish(mainBuild,baseBuild);switchBack();
+            publish(mainBuild,baseBuild);
+            key('N');key('I');
+            DWORD stillRunning=0;
+            require(GetWindowThreadProcessId(popup(),&stillRunning)&&stillRunning==original,"no_swap_on_key");
+            key(VK_ESCAPE);switchBack();
             DWORD current=exercise(mainBuild);
             auto exited=WaitForSingleObject(old,1500);CloseHandle(old);
             require(original!=current&&exited==WAIT_OBJECT_0,"old_service_retired");
             publish(std::string(64,'0'),mainBuild);switchBack();exercise(mainBuild);
+            require(zapipc::releases(root)==std::vector<std::string>{mainBuild}&&
+                    zapipc::recovery(root)==std::string(64,'0')+"\n"+mainBuild,"rollback_persisted");
+            require(fs::remove(root/L"recovery.txt"),"clear_fixture_recovery");
+            fs::remove(root/L"update.lock");
+            std::cout<<"PASS W7 deferred switch and verified persistent rollback\n";
             publish(mainBuild,baseBuild);
         }catch(...){publish(mainBuild,baseBuild);throw;}
         std::cout<<"PASS same editor and TSF image, service replacement and invalid release fallback\n";

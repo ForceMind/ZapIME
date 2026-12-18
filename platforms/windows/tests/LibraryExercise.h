@@ -144,6 +144,15 @@ void settingsPages(HWND m,Wait wait,Pump pump,Button button,Confirm confirm){
     auto version=prop(m,L"ZapIME.VersionState");
     std::cout<<"settings_probe version_state="<<version<<"\n";
     expect(version==1,"about_current_session");
+    page(6);
+    wait([&]{return prop(m,L"ZapIME.UpdateReady")==1&&prop(m,L"ZapIME.UpdatePage")==1;},"update_loaded");
+    auto status=prop(m,L"ZapIME.UpdateStatus");
+    expect(status==19||status==2,"development_update_source");
+    button(m,383);
+    wait([&]{return prop(m,L"ZapIME.UpdatePage")==2;},"version_management");
+    button(m,384);
+    wait([&]{return prop(m,L"ZapIME.UpdatePage")==1;},"back_to_updates");
+    std::cout<<"PASS W7 update and version management status="<<status<<"\n";
     page(1);
     auto outside=preferences();outside.chineseMarks=false;writePreferences(outside);
     button(m,325);

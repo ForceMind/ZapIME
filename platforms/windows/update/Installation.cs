@@ -1,0 +1,780 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using Microsoft.Win32;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace ZapIME
+{
+    internal static class Installation
+    {
+        private const string Clsid = "{D72EF286-C9D0-4AAE-B13A-18E84F59B765}";
+        private const string Tip = @"Software\Microsoft\CTF\TIP\" + Clsid;
+        private const string Profile = "0x0804:" + Clsid + "{042DCDBD-B1DC-4A0D-931C-567221A172E8}";
+        private const string Com = @"Software\Classes\CLSID\" + Clsid;
+        private const string Inproc = Com + @"\InprocServer32";
+        private const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunName = "ZapIMEUpdate";
+        private const string Removal = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZapIME";
+        private const string Setup = "ZapIMESetup.exe";
+        private const string Manifest = "payload.txt";
+        private const string PriorId = "b4d8aea";
+        private const string PriorHash = "2ffa36ddd288c9b057eeab8b2df2471ea24bdedd380358f88b338eeb0744475e";
+        private static readonly Regex Digest = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
+        private static readonly Regex Id = new Regex(@"\A[0-9a-f]{7}\z", RegexOptions.CultureInvariant);
+        private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+        private static readonly string[] MutableFiles = {
+            "update.json", "update.tmp", "current.tmp", "recovery.txt", "recovery.tmp",
+            "watch.lock", "update.lock", "download.tmp"
+        };
+
+        private static string BaseDirectory()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (String.IsNullOrWhiteSpace(local) || !Id.IsMatch(Build.Id))
+                throw new IOException("无法确认安装路径。");
+            string dir = Path.Combine(local, "Programs", "ZapIME");
+            SafePath(dir);
+            return dir;
+        }
+
+        private static string ProgramDirectory()
+        {
+            return Path.Combine(BaseDirectory(), Build.Id);
+        }
+
+        private static string SetupPath()
+        {
+            return Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), Setup);
+        }
+
+        private static bool SamePath(string a, string b)
+        {
+            return !String.IsNullOrEmpty(a) && !String.IsNullOrEmpty(b) &&
+                   String.Equals(Path.GetFullPath(a), Path.GetFullPath(b),
+                                 StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Fail closed on any reparse point, including a parent's junction.
+        private static void SafePath(string name)
+        {
+            string path = Path.GetFullPath(name);
+            if (!Path.IsPathRooted(path) || path.StartsWith(@"\\", StringComparison.Ordinal))
+                throw new IOException("安装和资料路径必须位于本机磁盘。");
+            for (string part = path; part != null; part = Path.GetDirectoryName(part))
+            {
+                try
+                {
+                    if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("拒绝通过链接访问安装或资料文件。");
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
+        }
+
+        private static string Sha(string file)
+        {
+            SafePath(file);
+            using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var hash = SHA256.Create())
+                return Hex(hash.ComputeHash(stream));
+        }
+
+        private static string Hex(byte[] data)
+        {
+            var result = new StringBuilder(data.Length * 2);
+            foreach (byte item in data)
+                result.Append(item.ToString("x2", CultureInfo.InvariantCulture));
+            return result.ToString();
+        }
+
+        private static bool HostName(string name)
+        {
+            return name.StartsWith("ZapIMEHost-", StringComparison.Ordinal) &&
+                   name.EndsWith(".exe", StringComparison.Ordinal) &&
+                   name.Length == 79 && Digest.IsMatch(name.Substring(11, 64));
+        }
+
+        private static bool ManifestPath(string name)
+        {
+            if (String.IsNullOrEmpty(name) || name.Length > 200 ||
+                !Regex.IsMatch(name, @"\A[A-Za-z0-9._+/-]+\z", RegexOptions.CultureInvariant))
+                return false;
+
+            foreach (string item in name.Split('/'))
+            {
+                if (item.Length == 0 || item == "." || item == ".." || item.EndsWith(".", StringComparison.Ordinal))
+                    return false;
+                string stem = item.Split('.')[0];
+                if (Regex.IsMatch(stem, @"\A(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])\z",
+                                  RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    return false;
+            }
+            return name == "ZapIMETsf.dll" || name == "current.txt" || name == "LICENSE" ||
+                   name == "nlohmann-json-LICENSE.MIT" || HostName(name) ||
+                   name.StartsWith("EngineResources/", StringComparison.Ordinal) ||
+                   name.StartsWith("third_party/", StringComparison.Ordinal) ||
+                   name.StartsWith("rust-licenses/", StringComparison.Ordinal);
+        }
+
+        // The digest of this exact manifest is compiled into the installer.
+        private static Dictionary<string, string> ReadPayload(string dir)
+        {
+            string path = Path.Combine(dir, Manifest);
+            SafePath(path);
+            byte[] raw;
+            using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (source.Length <= 0 || source.Length > 1024 * 1024)
+                    throw new CryptographicException("安装包清单大小无效。");
+                raw = new byte[(int)source.Length];
+                int done = 0;
+                while (done < raw.Length)
+                {
+                    int count = source.Read(raw, done, raw.Length - done);
+                    if (count == 0) throw new IOException("无法完整读取安装包清单。");
+                    done += count;
+                }
+            }
+            using (var hash = SHA256.Create())
+                if (Hex(hash.ComputeHash(raw)) != Build.PayloadHash)
+                    throw new CryptographicException("安装包清单无法验证，请重新下载安装包。");
+
+            string content = Utf8.GetString(raw);
+            var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            using (var reader = new StringReader(content))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (line.Length <= 66 || line.Substring(64, 2) != "  " ||
+                        !Digest.IsMatch(line.Substring(0, 64)) || !ManifestPath(line.Substring(66)))
+                        throw new CryptographicException("安装包清单格式无效。");
+                    string name = line.Substring(66);
+                    if (files.ContainsKey(name))
+                        throw new CryptographicException("安装包含重复文件。");
+                    files.Add(name, line.Substring(0, 64));
+                }
+            }
+            if (!files.ContainsKey("ZapIMETsf.dll") || !files.ContainsKey("current.txt") ||
+                !files.ContainsKey("LICENSE") || !files.ContainsKey("nlohmann-json-LICENSE.MIT") ||
+                !files.ContainsKey("EngineResources/msime-dictionary-manifest.json") ||
+                !files.ContainsKey("EngineResources/msime-pinyin.db"))
+                throw new CryptographicException("安装包文件不完整。");
+            int hosts = 0;
+            foreach (var file in files)
+                if (HostName(file.Key))
+                {
+                    if (file.Key.Substring(11, 64) != file.Value)
+                        throw new CryptographicException("输入服务文件名与摘要不一致。");
+                    hosts++;
+                }
+            if (hosts != 2)
+                throw new CryptographicException("安装包缺少输入服务或备用版本。");
+            return files;
+        }
+
+        private static string FullFile(string dir, string name)
+        {
+            string file = Path.GetFullPath(Path.Combine(dir, name.Replace('/', Path.DirectorySeparatorChar)));
+            if (!file.StartsWith(Path.GetFullPath(dir) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("文件路径超出程序目录。");
+            SafePath(file);
+            return file;
+        }
+
+        // Destination is create-only; verify the copied bytes before publication.
+        private static void CopyFile(string source, string target, string expected)
+        {
+            SafePath(source);
+            SafePath(target);
+            Directory.CreateDirectory(Path.GetDirectoryName(target));
+            using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                input.CopyTo(output);
+                output.Flush(true);
+            }
+            if (Sha(target) != expected)
+                throw new CryptographicException("安装包文件无法验证，请重新下载安装包。");
+        }
+
+        private static string ReadRegistry(RegistryKey root, string key, string name)
+        {
+            using (var item = root.OpenSubKey(key, false))
+            {
+                if (item == null) return null;
+                return item.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+            }
+        }
+
+        private static bool ExistsRegistry(RegistryKey root, string key)
+        {
+            using (var item = root.OpenSubKey(key, false))
+                return item != null;
+        }
+
+        private static void CheckMaintenanceOwnership(string dir, bool allowRepair)
+        {
+            using (var run = Registry.CurrentUser.OpenSubKey(Run, false))
+            {
+                if (run != null)
+                {
+                    object entry = run.GetValue(RunName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (entry != null && (!allowRepair || run.GetValueKind(RunName) != RegistryValueKind.String ||
+                                          entry as string != WatchCommand(dir)))
+                        throw new IOException("已经存在其他后台更新入口，请先完成原有卸载。");
+                }
+            }
+            if (ExistsRegistry(Registry.CurrentUser, Removal))
+            {
+                // Only an explicitly resumed installation in a verified directory may repair an interrupted write.
+                if (!allowRepair)
+                    throw new IOException("已经存在版本管理入口，请先完成原有安装或卸载。");
+                using (var key = Registry.CurrentUser.OpenSubKey(Removal, false))
+                {
+                    object location = key.GetValue("InstallLocation");
+                    object command = key.GetValue("UninstallString");
+                    if ((location != null && !SamePath(location as string, dir)) ||
+                        (command != null && command as string != UninstallCommand(dir)) ||
+                        key.SubKeyCount != 0)
+                        throw new IOException("已经存在其他版本管理入口。");
+                }
+            }
+        }
+
+        internal static string RegisteredPath()
+        {
+            string path = ReadRegistry(Registry.CurrentUser, Inproc, "");
+            if (path == null && ExistsRegistry(Registry.CurrentUser, Com))
+                throw new IOException("发现不完整的闪电输入法注册，请先修复。");
+            if (path != null && ReadRegistry(Registry.CurrentUser, Inproc, "ThreadingModel") != "Apartment")
+                throw new IOException("无法确认原有闪电输入法注册。");
+            return path;
+        }
+
+        private static void VerifyRegistrationScope()
+        {
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            {
+                if (ExistsRegistry(machine, Com))
+                    throw new IOException("发现系统级闪电输入法，请通过原安装程序更新或卸载。");
+                // TSF may place profile metadata under HKLM even with a per-user COM server.
+                // The icon path can still refer to an earlier build after a bridge migration.
+                if (ExistsRegistry(machine, Tip))
+                {
+                    string profile = Tip + @"\LanguageProfile\0x00000804\{042DCDBD-B1DC-4A0D-931C-567221A172E8}";
+                    string icon = ReadRegistry(machine, profile, "IconFile");
+                    if (RegisteredPath() == null || String.IsNullOrEmpty(icon) ||
+                        !SamePath(Path.GetDirectoryName(Path.GetDirectoryName(icon)), BaseDirectory()) ||
+                        !Id.IsMatch(Path.GetFileName(Path.GetDirectoryName(icon))) ||
+                        !String.Equals(Path.GetFileName(icon), "ZapIMETsf.dll", StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("发现其他安装的语言配置，已停止操作。");
+                }
+            }
+        }
+
+        private static void SetRegistrationPath(string expected, string next)
+        {
+            using (var item = Registry.CurrentUser.OpenSubKey(Inproc, true))
+            {
+                if (item == null || item.GetValueKind("") != RegistryValueKind.String ||
+                    !SamePath(item.GetValue("") as string, expected) ||
+                    item.GetValue("ThreadingModel") as string != "Apartment")
+                    throw new IOException("安装注册状态发生变化，请重试。");
+                item.SetValue("", next, RegistryValueKind.String);
+                item.Flush();
+            }
+            if (!SamePath(RegisteredPath(), next))
+                throw new IOException("无法确认新版本的注册路径。");
+        }
+
+        private static string Quote(string value)
+        {
+            if (value.IndexOf('"') >= 0 || value.EndsWith(@"\", StringComparison.Ordinal))
+                throw new IOException("程序路径无效。");
+            return "\"" + value + "\"";
+        }
+
+        private static bool RegisterDll(string dll, bool register)
+        {
+            SafePath(dll);
+            string executable = Path.Combine(Environment.SystemDirectory, "regsvr32.exe");
+            var info = new ProcessStartInfo(executable, "/s " + (register ? "" : "/u ") + Quote(dll));
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            using (var process = Process.Start(info))
+            {
+                if (!process.WaitForExit(20000))
+                {
+                    process.Kill();
+                    process.WaitForExit(2000);
+                    return false;
+                }
+                return process.ExitCode == 0;
+            }
+        }
+
+        [DllImport("kernel32.dll", EntryPoint = "LoadLibraryExW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)]
+        private static extern IntPtr GetProcAddress(IntPtr module, string name);
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern bool FreeLibrary(IntPtr module);
+        [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private delegate bool InstallTip(string tip, uint flags);
+
+        private static bool EnableTip(bool enable)
+        {
+            IntPtr module = LoadLibraryEx(Path.Combine(Environment.SystemDirectory, "input.dll"),
+                                          IntPtr.Zero, 0x00000800);
+            if (module == IntPtr.Zero) return false;
+            try
+            {
+                IntPtr address = GetProcAddress(module, "InstallLayoutOrTip");
+                if (address == IntPtr.Zero) return false;
+                var action = (InstallTip)Marshal.GetDelegateForFunctionPointer(address, typeof(InstallTip));
+                return action(Profile, enable ? 0u : 1u);
+            }
+            finally { FreeLibrary(module); }
+        }
+
+        private static string WatchCommand(string dir)
+        {
+            return Quote(Path.Combine(dir, Setup)) + " --watch";
+        }
+
+        private static string UninstallCommand(string dir)
+        {
+            return Quote(Path.Combine(dir, Setup)) + " --uninstall";
+        }
+
+        private static void RegisterMaintenance(string dir)
+        {
+            using (var run = Registry.CurrentUser.CreateSubKey(Run))
+            {
+                run.SetValue(RunName, WatchCommand(dir), RegistryValueKind.String);
+                run.Flush();
+            }
+            using (var uninstall = Registry.CurrentUser.CreateSubKey(Removal))
+            {
+                uninstall.SetValue("DisplayName", "闪电输入法 ZapIME", RegistryValueKind.String);
+                uninstall.SetValue("DisplayVersion", Build.Version, RegistryValueKind.String);
+                uninstall.SetValue("InstallLocation", dir, RegistryValueKind.String);
+                uninstall.SetValue("UninstallString", UninstallCommand(dir), RegistryValueKind.String);
+                uninstall.SetValue("DisplayIcon", Path.Combine(dir, Setup), RegistryValueKind.String);
+                uninstall.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                uninstall.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                uninstall.Flush();
+            }
+            if (ReadRegistry(Registry.CurrentUser, Run, RunName) != WatchCommand(dir) || !OwnsRemoval(dir))
+                throw new IOException("无法确认更新和卸载入口已注册。");
+        }
+
+        private static bool OwnsRemoval(string dir)
+        {
+            return SamePath(ReadRegistry(Registry.CurrentUser, Removal, "InstallLocation"), dir) &&
+                   ReadRegistry(Registry.CurrentUser, Removal, "UninstallString") == UninstallCommand(dir);
+        }
+
+        private static void DeleteMaintenance(string dir, bool removeEntry)
+        {
+            using (var run = Registry.CurrentUser.OpenSubKey(Run, true))
+            {
+                if (run != null && String.Equals(run.GetValue(RunName) as string, WatchCommand(dir), StringComparison.Ordinal))
+                    run.DeleteValue(RunName, false);
+            }
+            if (removeEntry && OwnsRemoval(dir))
+                Registry.CurrentUser.DeleteSubKey(Removal, false);
+        }
+
+        private static void CheckCancel(Func<bool> cancelled)
+        {
+            if (cancelled != null && cancelled())
+                throw new OperationCanceledException("已取消安装。");
+        }
+
+        private static string[] CurrentHashes(string dir)
+        {
+            string file = Path.Combine(dir, "current.txt");
+            SafePath(file);
+            if (new FileInfo(file).Length > 132)
+                throw new IOException("输入服务版本文件无效。");
+            string content = File.ReadAllText(file, Utf8);
+            string[] versions = content.TrimEnd('\n').Split('\n');
+            if (versions.Length != 2 || !Digest.IsMatch(versions[0]) || !Digest.IsMatch(versions[1]) ||
+                versions[0] == versions[1])
+                throw new IOException("输入服务版本文件无效。");
+            return versions;
+        }
+
+        private static void ValidateCurrent(string dir)
+        {
+            foreach (string hash in CurrentHashes(dir))
+                if (Sha(Path.Combine(dir, "ZapIMEHost-" + hash + ".exe")) != hash)
+                    throw new CryptographicException("输入服务文件无法验证。");
+        }
+
+        private static bool OwnsPayload(string dir, Dictionary<string, string> files)
+        {
+            return Directory.Exists(dir) && Sha(Path.Combine(dir, Manifest)) == Build.PayloadHash &&
+                   Sha(Path.Combine(dir, Setup)) == Sha(SetupPath()) &&
+                   Sha(Path.Combine(dir, "ZapIMETsf.dll")) == files["ZapIMETsf.dll"];
+        }
+
+        internal static string Install(bool automatic, Action<int, string> progress, Func<bool> cancelled)
+        {
+            if (!Environment.Is64BitProcess)
+                throw new IOException("请使用 Windows x64 安装程序。");
+            string source = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            string target = ProgramDirectory();
+            string dll = Path.Combine(target, "ZapIMETsf.dll");
+            string prior = RegisteredPath();
+            VerifyRegistrationScope();
+            progress(0, "正在验证安装包");
+            var files = ReadPayload(source);
+            CheckCancel(cancelled);
+
+            if (SamePath(prior, dll))
+            {
+                if (!OwnsPayload(target, files))
+                    throw new IOException("已安装版本不完整，请使用原安装程序修复。");
+                ValidateCurrent(target);
+                CheckMaintenanceOwnership(target, true);
+                if (!OwnsRemoval(target) || ReadRegistry(Registry.CurrentUser, Run, RunName) != WatchCommand(target))
+                    RegisterMaintenance(target);
+                progress(100, "该版本已安装。");
+                return target;
+            }
+            string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
+            bool migrating = prior != null;
+            if (migrating && (!SamePath(prior, old) || Sha(old) != PriorHash))
+                throw new IOException("已安装其他版本，请从已安装版本的更新入口操作。");
+            if (!migrating && ExistsRegistry(Registry.CurrentUser, Tip))
+                throw new IOException("发现旧输入法配置，请先修复或使用原卸载程序。");
+            Directory.CreateDirectory(BaseDirectory());
+            bool resume = Directory.Exists(target);
+            if (resume && !OwnsPayload(target, files))
+                throw new IOException("安装目录已存在且无法验证，请使用原安装程序恢复。");
+            if (File.Exists(target)) throw new IOException("安装目录已被其他文件占用。");
+            if (resume) ValidateCurrent(target);
+            CheckMaintenanceOwnership(target, false);
+            string stage = Path.Combine(BaseDirectory(), ".stage-" + Build.Id + "-" + Guid.NewGuid().ToString("N"));
+            bool published = resume;
+            bool registrationAttempted = false;
+            bool enabledAttempted = false;
+            bool maintenanceAttempted = false;
+            try
+            {
+                if (!resume)
+                {
+                    SafePath(stage);
+                    Directory.CreateDirectory(stage);
+                    int done = 0;
+                    foreach (var entry in files)
+                    {
+                        CheckCancel(cancelled);
+                        CopyFile(FullFile(source, entry.Key), FullFile(stage, entry.Key), entry.Value);
+                        progress(5 + (++done * 65 / files.Count), "正在验证并复制输入法文件");
+                    }
+                    CopyFile(Path.Combine(source, Manifest), Path.Combine(stage, Manifest), Build.PayloadHash);
+                    string own = SetupPath();
+                    CopyFile(own, Path.Combine(stage, Setup), Sha(own));
+                    ValidateCurrent(stage);
+                    CheckCancel(cancelled);
+                    Program.Init(stage, automatic);
+                    CheckCancel(cancelled);
+                    Directory.Move(stage, target);
+                    published = true;
+                }
+                CheckCancel(cancelled);
+                if (resume)
+                {
+                    foreach (var entry in files)
+                        if (entry.Key != "current.txt" && Sha(FullFile(target, entry.Key)) != entry.Value)
+                            throw new CryptographicException("未完成安装的文件不能验证，请重新下载安装包。");
+                }
+                progress(76, "正在登记当前用户的输入法");
+                if (migrating)
+                {
+                    registrationAttempted = true;
+                    SetRegistrationPath(prior, dll);
+                }
+                else
+                {
+                    // A new product registration may fail midway. Own the rollback before registering.
+                    if (RegisteredPath() != null || ExistsRegistry(Registry.CurrentUser, Tip))
+                        throw new IOException("输入法注册状态发生变化，请重试。");
+                    registrationAttempted = true;
+                    if (!RegisterDll(dll, true) || !SamePath(RegisteredPath(), dll))
+                        throw new IOException("无法注册闪电输入法。");
+                    enabledAttempted = true;
+                    if (!EnableTip(true))
+                        throw new IOException("无法为当前用户启用闪电输入法。");
+                    VerifyRegistrationScope();
+                }
+                CheckCancel(cancelled);
+                maintenanceAttempted = true;
+                RegisterMaintenance(target);
+                CheckCancel(cancelled);
+                progress(100, "安装完成");
+                return target;
+            }
+            catch (Exception problem)
+            {
+                // Preserve the old registration and the user's data even if cleanup fails.
+                try
+                {
+                    if (maintenanceAttempted)
+                    {
+                        // Install did not own an existing maintenance entry.
+                        DeleteMaintenance(target, true);
+                        if (ExistsRegistry(Registry.CurrentUser, Removal))
+                        {
+                            using (var key = Registry.CurrentUser.OpenSubKey(Removal))
+                            {
+                                if (key.GetSubKeyNames().Length != 0 ||
+                                    (key.GetValue("InstallLocation") != null && !SamePath(key.GetValue("InstallLocation") as string, target)))
+                                    throw new IOException("无法确认遗留卸载入口。");
+                            }
+                            Registry.CurrentUser.DeleteSubKey(Removal, false);
+                        }
+                    }
+                    if (registrationAttempted)
+                    {
+                        if (migrating)
+                        {
+                            string actual = RegisteredPath();
+                            if (SamePath(actual, dll)) SetRegistrationPath(dll, prior);
+                            else if (!SamePath(actual, prior)) throw new IOException("无法恢复安装前的注册。");
+                        }
+                        else
+                        {
+                            if (enabledAttempted && !EnableTip(false))
+                                throw new IOException("无法撤回输入法启用状态。");
+                            RegisterDll(dll, false);
+                            if (ExistsRegistry(Registry.CurrentUser, Com) ||
+                                ExistsRegistry(Registry.CurrentUser, Tip))
+                                throw new IOException("无法撤回全部输入法注册。");
+                        }
+                    }
+                    string owned = published ? target : stage;
+                    if (Directory.Exists(owned))
+                        RemoveOwnedTree(owned, files, null);
+                }
+                catch (Exception cleanup)
+                {
+                    throw new IOException("安装未完成，部分安装文件或注册未能撤回。请再次运行安装程序修复。", new AggregateException(problem, cleanup));
+                }
+                throw;
+            }
+        }
+
+        private static bool OwnedFile(string name, Dictionary<string, string> payload)
+        {
+            if (payload.ContainsKey(name) || name == Setup || name == Manifest || HostName(name)) return true;
+            foreach (string item in MutableFiles)
+                if (name == item) return true;
+            return false;
+        }
+
+        private static void CollectOwned(string root, string dir, Dictionary<string, string> payload,
+                                         List<string> files, List<string> folders)
+        {
+            SafePath(dir);
+            foreach (string name in Directory.GetFiles(dir))
+            {
+                SafePath(name);
+                string relative = name.Substring(root.Length + 1).Replace(Path.DirectorySeparatorChar, '/');
+                if (!OwnedFile(relative, payload))
+                    throw new IOException("程序目录中存在无法确认所有权的文件，请手动移出后重试。");
+                files.Add(name);
+            }
+            foreach (string child in Directory.GetDirectories(dir))
+            {
+                SafePath(child);
+                string relative = child.Substring(root.Length + 1).Replace(Path.DirectorySeparatorChar, '/') + "/";
+                bool known = false;
+                foreach (string name in payload.Keys)
+                    if (name.StartsWith(relative, StringComparison.OrdinalIgnoreCase))
+                    {
+                        known = true;
+                        break;
+                    }
+                if (!known)
+                    throw new IOException("程序目录中存在无法确认所有权的文件夹，请手动移出后重试。");
+                CollectOwned(root, child, payload, files, folders);
+                folders.Add(child);
+            }
+        }
+
+        private static void AssertFree(string file)
+        {
+            SafePath(file);
+            if (!File.Exists(file)) return;
+            // Opening for writing detects mapped executable/DLL images as well as ordinary open handles.
+            try
+            {
+                using (var stream = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            }
+            catch (IOException error)
+            {
+                throw new IOException("输入法文件仍被应用使用。请保存工作、切换其他输入法并完整关闭占用的应用后重试。", error);
+            }
+        }
+
+        private static void CollectProgram(string target, Dictionary<string, string> payload,
+                                           List<string> files, List<string> folders)
+        {
+            CollectOwned(target, target, payload, files, folders);
+            foreach (string file in files) AssertFree(file);
+        }
+
+        private static void DeleteFile(string path)
+        {
+            SafePath(path);
+            File.Delete(path);
+        }
+
+        private static void RemoveOwnedTree(string path, Dictionary<string, string> payload, Action beforeFinal)
+        {
+            var files = new List<string>();
+            var folders = new List<string>();
+            CollectProgram(path, payload, files, folders);
+            string setup = Path.Combine(path, Setup), manifest = Path.Combine(path, Manifest);
+            foreach (string file in files)
+                if (!SamePath(file, setup) && !SamePath(file, manifest))
+                    DeleteFile(file);
+            foreach (string folder in folders)
+            {
+                SafePath(folder);
+                Directory.Delete(folder, false);
+            }
+            if (beforeFinal != null) beforeFinal();
+            DeleteFile(manifest);
+            DeleteFile(setup);
+            SafePath(path);
+            Directory.Delete(path, false);
+        }
+
+        private static string[] PersonalFiles()
+        {
+            string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZapIME", "windows");
+            SafePath(data);
+            string database = Path.Combine(data, "library.sqlite3");
+            return new string[] { database + "-wal", database + "-shm", database + "-journal", database,
+                                  Path.Combine(data, "settings", "input.json"),
+                                  Path.Combine(data, "settings", "pending.json"),
+                                  Path.Combine(data, "settings", "write.lock") };
+        }
+
+        internal static string Uninstall(string dir, bool erase, Action<int, string> progress)
+        {
+            if (!Environment.Is64BitProcess || !SamePath(dir, ProgramDirectory()))
+                throw new IOException("无法确认要卸载的闪电输入法版本。");
+            dir = Path.GetFullPath(dir);
+            SafePath(dir);
+            VerifyRegistrationScope();
+            if (!OwnsRemoval(dir))
+                throw new IOException("无法确认此版本的卸载入口。");
+            var files = ReadPayload(dir);
+            string current = ReadRegistry(Registry.CurrentUser, Inproc, "");
+            string dll = Path.Combine(dir, "ZapIMETsf.dll");
+            if (current != null && (!SamePath(current, dll) || Sha(dll) != files["ZapIMETsf.dll"]))
+                throw new IOException("输入法注册路径已经变化，请使用实际安装版本的卸载入口。");
+            if (Sha(Path.Combine(dir, Setup)) != Sha(SetupPath()))
+                throw new CryptographicException("卸载程序版本不匹配。");
+
+            progress(10, "正在检查应用占用");
+            CollectProgram(dir, files, new List<string>(), new List<string>());
+            var personal = erase ? PersonalFiles() : new string[0];
+            if (erase)
+            {
+                foreach (string file in personal) AssertFree(file);
+                // Previously retained development builds can still be mapped in other apps.
+                // Refuse erasure until these input modules and worker images are released.
+                foreach (string version in Directory.GetDirectories(BaseDirectory()))
+                {
+                    if (SamePath(version, dir) || !Id.IsMatch(Path.GetFileName(version))) continue;
+                    SafePath(version);
+                    AssertFree(Path.Combine(version, "ZapIMETsf.dll"));
+                    foreach (string service in Directory.GetFiles(version, "ZapIMEHost-*.exe"))
+                        if (HostName(Path.GetFileName(service))) AssertFree(service);
+                }
+            }
+
+            CheckMaintenanceOwnership(dir, true);
+            progress(32, "正在移除当前用户的输入法注册");
+            if (current != null || ExistsRegistry(Registry.CurrentUser, Tip) || ExistsRegistry(Registry.CurrentUser, Com))
+            {
+                if (Sha(dll) != files["ZapIMETsf.dll"])
+                    throw new CryptographicException("无法验证要注销的输入法组件。");
+                if (!EnableTip(false))
+                    throw new IOException("暂时无法移除输入源，请切换其他输入法后重试。");
+                RegisterDll(dll, false);
+                VerifyRegistrationScope();
+                if (ExistsRegistry(Registry.CurrentUser, Com) ||
+                    ExistsRegistry(Registry.CurrentUser, Tip))
+                    throw new IOException("输入法注销未完成，请重试卸载。");
+            }
+
+            // Keep the uninstall entry and setup executable until all requested cleanup succeeds.
+            DeleteMaintenance(dir, false);
+            progress(56, "正在移除本版程序文件");
+            RemoveOwnedTree(dir, files, delegate
+            {
+                if (erase)
+                {
+                    progress(83, "程序已移除，正在清除确认选择的本机资料");
+                    foreach (string file in personal)
+                    {
+                        AssertFree(file);
+                        DeleteFile(file);
+                    }
+                    foreach (string file in personal)
+                        if (File.Exists(file)) throw new IOException("资料尚未完全清除，请重试卸载。");
+                }
+                else
+                    progress(83, "程序已移除，已保留本机资料");
+            });
+            DeleteMaintenance(dir, true);
+            if (ExistsRegistry(Registry.CurrentUser, Removal) ||
+                ReadRegistry(Registry.CurrentUser, Run, RunName) == WatchCommand(dir))
+                throw new IOException("卸载入口尚未清除，请重试。");
+            progress(100, erase ? "卸载完成，所选本机资料已清除。" : "卸载完成，已保留本机资料。");
+            return erase ? "卸载完成，所选本机资料已清除。" : "卸载完成，已保留本机资料。";
+        }
+
+        internal static void OpenSettings(string dir)
+        {
+            if (!SamePath(dir, ProgramDirectory()) ||
+                !SamePath(RegisteredPath(), Path.Combine(dir, "ZapIMETsf.dll")))
+                throw new IOException("无法确认要打开的输入法版本。");
+            SafePath(dir);
+            foreach (string hash in CurrentHashes(dir))
+            {
+                string host = Path.Combine(dir, "ZapIMEHost-" + hash + ".exe");
+                SafePath(host);
+                if (!File.Exists(host)) continue;
+                using (var stream = new FileStream(host, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var verify = SHA256.Create())
+                {
+                    if (Hex(verify.ComputeHash(stream)) != hash) continue;
+                    var options = new ProcessStartInfo(host, "--settings") { UseShellExecute = false, CreateNoWindow = true };
+                    using (var process = Process.Start(options)) { }
+                    return;
+                }
+            }
+            throw new CryptographicException("输入服务文件无法验证。");
+        }
+    }
+}

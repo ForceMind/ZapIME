@@ -234,28 +234,31 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         shiftFocus=pendingFocus=nullptr;
     }
     std::unique_ptr<zapipc::Session> session;
-    std::vector<std::string> observed;
     uint64_t epoch=0;
     bool hint=false;
     Json view=Json::object();
     bool ensureSession(){
         if(!signalWindow)return false;
+        // Only a fresh activation (or a dead worker) selects a new service.
+        if(session&&session->alive())return true;
         const auto root=fs::path(modulePath()).parent_path();
         auto choices=zapipc::releases(root);
-        if(session&&session->alive()&&observed==choices)return true;
-        // Never swap an active composition. If the new build cannot start,
-        // keep a working session or try the previously verified image once.
+        auto failure=zapipc::recovery(root);
+        if(!choices.empty()&&failure==choices.front()+"\n-")return false;
         for(const auto &hash:choices){
+            if(hash==failure.substr(0,64))continue;
             try{
                 auto fresh=std::make_unique<zapipc::Session>();
                 if(!fresh->start(root,hash,signalWindow))continue;
                 auto initial=fresh->call({{"action","engine"},{"operation",{{"op","view"}}}});
                 if(!initial.contains("generation"))continue;
-                session=std::move(fresh);observed=choices;view=std::move(initial);
+                if(hash!=choices.front())zapipc::recordRecovery(root,choices,hash);
+                session=std::move(fresh);view=std::move(initial);
                 ++epoch;hint=false;return true;
             }catch(...){}
         }
-        return session&&session->alive();
+        zapipc::recordRecovery(root,choices,"-");
+        return false;
     }
     Json call(const Json &input){
         try{
@@ -633,7 +636,7 @@ public:
         sourceCookie=TF_INVALID_COOKIE;source.Reset();
         if(keys && client!=TF_CLIENTID_NULL)keys->UnadviseKeyEventSink(client);
         keys.Reset();manager.Reset();activeContext.Reset();composition.Reset();client=TF_CLIENTID_NULL;
-        session.reset();observed.clear();++epoch;hint=false;view.clear();return S_OK;
+        session.reset();++epoch;hint=false;view.clear();return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {try{if(!foreground)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {

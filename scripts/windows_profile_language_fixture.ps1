@@ -61,6 +61,15 @@ try {
     $env:ZAPIME_EMPTY_ZH_FIXTURE = $env:GITHUB_RUN_ID
     & $executable
     $probeCode = $LASTEXITCODE
+    if ($probeCode -eq 0) {
+        $stage = Split-Path $executable -Parent
+        $test = Join-Path $stage 'ZapIMEUpdateTests.exe'
+        Copy-Item -LiteralPath (Join-Path (Split-Path $stage -Parent) 'ZapIMEUpdateTests.exe') -Destination $test
+        try {
+            & $test
+            if ($LASTEXITCODE -ne 0) { throw "W7 fixture failed with exit code $LASTEXITCODE" }
+        } finally { Remove-Item -LiteralPath $test }
+    }
 }
 finally {
     Remove-Item Env:ZAPIME_EMPTY_ZH_FIXTURE -ErrorAction SilentlyContinue

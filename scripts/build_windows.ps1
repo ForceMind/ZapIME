@@ -26,4 +26,5 @@ Copy-Item LICENSE "$Stage/LICENSE" -Force
 Checked { python scripts/collect_rust_notices.py x86_64-pc-windows-msvc "$Stage/rust-licenses" }
 Push-Location $Stage
 try { Checked { ./ZapIMEWindowsTests.exe } } finally { Pop-Location }
+& "$PSScriptRoot/build_windows_update.ps1" -Stage $Stage
 Write-Output "Built Windows x64 TSF development DLL and two service builds; not signed or system-input accepted."

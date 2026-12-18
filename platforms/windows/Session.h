@@ -28,6 +28,33 @@ inline std::vector<std::string> releases(const fs::path &root){
     }
     return result;
 }
+// A failed primary is quarantined until explicit recovery or a different release.
+inline std::string recovery(const fs::path &root){
+    Handle file(CreateFileW((root/L"recovery.txt").c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                            nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    char buffer[130]{};DWORD n=0;
+    if(!file||!ReadFile(file.h,buffer,sizeof(buffer),&n,nullptr)||(n!=66&&n!=129))return {};
+    std::string text(buffer,n);
+    if(text[64]!='\n'||!digestName(text.substr(0,64))||
+       (text.substr(65)!="-"&&!digestName(text.substr(65))))return {};
+    return text;
+}
+inline bool replaceRecord(const fs::path &temp,const fs::path &path,const std::string &data){
+    DeleteFileW(temp.c_str());
+    Handle file(CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+    DWORD n=0;
+    if(!file||!WriteFile(file.h,data.data(),static_cast<DWORD>(data.size()),&n,nullptr)||
+       n!=data.size()||!FlushFileBuffers(file.h))return false;
+    file.reset();
+    return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+}
+inline void recordRecovery(const fs::path &root,const std::vector<std::string> &choices,const std::string &prior){
+    Handle lock(CreateFileW((root/L"update.lock").c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,
+                            FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if(!lock||choices.empty()||releases(root)!=choices)return;
+    if(replaceRecord(root/L"recovery.tmp",root/L"recovery.txt",choices.front()+"\n"+prior)&&prior!="-")
+        replaceRecord(root/L"current.tmp",root/L"current.txt",prior);
+}
 // Pin the image without share-write/delete until CreateProcess returns. The
 // trusted installer publishes hashes; this is integrity checking, not signing.
 inline bool matches(HANDLE file,const std::string &expected){

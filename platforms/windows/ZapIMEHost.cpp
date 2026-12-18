@@ -324,6 +324,10 @@ public:
 
 int wmain(int argc,wchar_t **argv){
     try{
+        if(argc==2&&std::wstring(argv[1])==L"--settings"){
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            return zaplib::runManager(false,L"",{{"general",true},{"source",0}});
+        }
         if(argc==3&&std::wstring(argv[1])==L"--manage"){
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             Handle handoff(reinterpret_cast<HANDLE>(std::stoull(argv[2])));
