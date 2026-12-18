@@ -81,6 +81,7 @@ static void browserExercise(bool edge){
             GUITHREADINFO gui{sizeof(gui)};
             GetGUIThreadInfo(GetWindowThreadProcessId(window,nullptr),&gui);
             std::cout<<"browser_probe stage="<<stage()<<" visible="<<(editorPopup(pi.dwProcessId)!=nullptr)
+                     <<" lang="<<LOWORD(reinterpret_cast<ULONG_PTR>(GetKeyboardLayout(GetWindowThreadProcessId(window,nullptr))))
                      <<" focus="<<(gui.hwndFocus&&GetAncestor(gui.hwndFocus,GA_ROOT)==window)
                      <<" ready="<<titled(window,L"ZapIME-ready")<<" composing="<<titled(window,L"ZapIME-composing")
                      <<" other="<<titled(window,L"ZapIME-other")<<" blur="<<titled(window,L"ZapIME-blur")
@@ -114,12 +115,24 @@ static void browserExercise(bool edge){
         report();
         // The shell may give the new foreground browser its previous input
         // source. Use ordinary switching only on this isolated app window.
-        for(int i=0;i<4&&!wait([&]{return stage()!=0;},600);++i){
+        // Selection and cold service startup run on the browser UI thread.
+        // Don't cycle past a pending activation, including on the final try.
+        auto active=[&]{return stage()!=0&&GetForegroundWindow()==window&&titled(window,L"ZapIME-ready");};
+        auto settle=[&]{
+            DWORD_PTR ignored=0;
+            require(owns(window)&&SendMessageTimeoutW(window,WM_NULL,0,0,SMTO_BLOCK|SMTO_ABORTIFHUNG,
+                                                       2500,&ignored),"browser_ui_responsive");
+        };
+        wait(active,1000);
+        settle();
+        for(int i=0;i<4&&!active();++i){
             require(titled(window,L"ZapIME-ready"),"browser_switch_target");
-            press(VK_SPACE,true);pumpFor(500);report();
+            press(VK_SPACE,true);
+            wait(active,2000);
+            settle();report();
         }
         std::cout<<"browser_probe activation="<<stage()<<std::endl;
-        require(stage()!=0&&titled(window,L"ZapIME-ready"),"browser_active_zapime");
+        require(active(),"browser_active_zapime");
         uintptr_t last=0;
         bool composing=false;
         {
