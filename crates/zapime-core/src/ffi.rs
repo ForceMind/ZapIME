@@ -101,6 +101,27 @@ pub unsafe extern "C" fn zapime_request(handle: u64, data: *const u8, len: usize
     })
 }
 
+/// Offline scoring on the Windows ranking thread, independent of engine handles.
+/// # Safety
+/// The caller supplies len readable bytes for the duration of this call.
+#[cfg(target_os = "windows")]
+#[no_mangle]
+pub unsafe extern "C" fn zapime_windows_rank(data: *const u8, len: usize) -> ZapBuffer {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if len > 8192 {
+            return None;
+        }
+        let request = unsafe { decode(data, len) }.ok()?;
+        Some(crate::windows_rank::request(&request))
+    }));
+    output(
+        result
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| json!({"pick":0,"ready":false})),
+    )
+}
+
 /// Windows 本机资料库的 UTF-8 JSON 边界，由专用资料线程调用。
 /// # Safety
 /// data 在本次调用期间须指向 len 字节的可读内存。

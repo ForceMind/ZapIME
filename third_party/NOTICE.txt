@@ -12,8 +12,20 @@ Corresponding source, build scripts and license texts must accompany binary dist
 
 The engine includes chinese-ime-lm reference/ (Apache-2.0).
 See licenses/chinese-ime-lm-NOTICE.txt and licenses/chinese-ime-lm-Apache-2.0.txt.
-This development package does not bundle neural model weights, n-gram files,
-third-party cloud services, or unlicensed dictionary inputs.
+Windows additionally bundles the following unchanged, pinned ranking resources
+in EngineResources/Ranking:
+- msime-bigram.bin and msime-trigram.bin from msime-dictionary dict-v2.0.24,
+  derived from the Chinese Wikipedia contributors' 20260901 pages-articles dump
+  (https://dumps.wikimedia.org/zhwiki/20260901/). These two tables are licensed
+  under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/legalcode).
+  See licenses/msime-engine-dictionary-NOTICE.md for the upstream attribution.
+- sentence-model.safetensors and sentence-model-desktop.safetensors from
+  https://github.com/metasequoiaime/chinese-ime-lm/releases/tag/model-v1,
+  licensed under Apache-2.0. Their original safetensors metadata retains the
+  training corpus attribution (C4 Chinese, ODC-BY; LCCC, MIT). The upstream
+  NOTICE and Apache-2.0 license are included in licenses/.
+The other development hosts do not bundle these ranking resources. No host
+bundles third-party cloud services or unlicensed dictionary inputs.
 
 Android includes the fixed MSIME shared/voice/LocalAsr.cpp implementation (GPL-3.0-only)
 and sherpa-onnx 1.13.8 / ONNX Runtime native CPU libraries. Artifact and per-library

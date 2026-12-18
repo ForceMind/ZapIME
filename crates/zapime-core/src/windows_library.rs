@@ -12,6 +12,9 @@ const TTL_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const MAX_WORDS: i64 = 100_000;
 const MAX_PAGE: i64 = 100;
 const APPLICATION_ID: i64 = 0x5a_41_50_57;
+const CONFIRMATION_LIMIT: i64 = 8;
+const CONFIRMATION_THRESHOLD: i64 = 3;
+const CONFIRMATION_DECAY_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -70,8 +73,15 @@ const SCHEMA: &str = "
     CREATE UNIQUE INDEX library_origin ON library_records(origin) WHERE kind='favorite';
 ";
 
-const FIELDS: &str = "r.id,r.rev,r.kind,r.text,r.code,r.spelling,r.learned,r.pinned,r.expires,r.created,r.used,r.origin";
-const PREVIEW_FIELDS: &str = "r.id,r.rev,r.kind,substr(r.text,1,100),r.code,r.spelling,r.learned,r.pinned,r.expires,r.created,r.used,r.origin";
+// These optional v1 columns keep existing Windows hosts able to open and use
+// the same library. Prior learning has no evidence of exact-pinyin repetition.
+const LEARNING_COLUMNS: &str = "
+    ALTER TABLE library_records ADD COLUMN confirmations INTEGER NOT NULL DEFAULT 0 CHECK(confirmations >= 0);
+    ALTER TABLE library_records ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0 CHECK(confirmed >= 0);
+";
+
+const FIELDS: &str = "r.id,r.rev,r.kind,r.text,r.code,r.spelling,r.learned,r.pinned,r.expires,r.created,r.used,r.origin,r.confirmations,r.confirmed";
+const PREVIEW_FIELDS: &str = "r.id,r.rev,r.kind,substr(r.text,1,100),r.code,r.spelling,r.learned,r.pinned,r.expires,r.created,r.used,r.origin,r.confirmations,r.confirmed";
 const FAVORITE: &str =
     "COALESCE((SELECT f.id FROM library_records f WHERE f.kind='favorite' AND f.origin=r.id),'')";
 
@@ -89,6 +99,8 @@ struct Record {
     created: i64,
     used: i64,
     origin: String,
+    confirmations: i64,
+    confirmed: i64,
 }
 
 impl Record {
@@ -106,6 +118,8 @@ impl Record {
             created: now,
             used: 0,
             origin: String::new(),
+            confirmations: 0,
+            confirmed: 0,
         }
     }
 
@@ -123,6 +137,8 @@ impl Record {
             created: row.get(9)?,
             used: row.get(10)?,
             origin: row.get(11)?,
+            confirmations: row.get(12)?,
+            confirmed: row.get(13)?,
         })
     }
 
@@ -138,11 +154,11 @@ impl Record {
     fn write(&self, db: &Connection) -> Result<()> {
         db.execute(
             "INSERT INTO library_records
-                (id,rev,kind,text,code,spelling,learned,pinned,expires,created,used,origin)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+                (id,rev,kind,text,code,spelling,learned,pinned,expires,created,used,origin,confirmations,confirmed)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
              ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,text=excluded.text,
                  code=excluded.code,spelling=excluded.spelling,pinned=excluded.pinned,
-                 used=excluded.used",
+                 used=excluded.used,confirmations=excluded.confirmations,confirmed=excluded.confirmed",
             params![
                 self.id,
                 self.rev,
@@ -155,11 +171,18 @@ impl Record {
                 self.expires,
                 self.created,
                 self.used,
-                self.origin
+                self.origin,
+                self.confirmations,
+                self.confirmed
             ],
         )
         .storage()?;
         Ok(())
+    }
+
+    fn exact_confirmations(&self, now: i64) -> i64 {
+        let elapsed = now.saturating_sub(self.confirmed).max(0);
+        (self.confirmations.min(CONFIRMATION_LIMIT) - elapsed / CONFIRMATION_DECAY_MS).max(0)
     }
 }
 
@@ -359,7 +382,7 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
     let mut statement = db.prepare_cached(&sql).storage()?;
     let rows = statement
         .query_map(params![kind, now, query, code, id, limit, offset], |r| {
-            Ok(Record::read(r)?.json(r.get(12)?))
+            Ok(Record::read(r)?.json(r.get(14)?))
         })
         .storage()?
         .collect::<rusqlite::Result<Vec<_>>>()
@@ -369,13 +392,30 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
     )
 }
 
-fn lookup(db: &Connection, request: &Value, version: i64) -> Result<Value> {
+fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Value> {
     let (code, _) = pinyin(string(request, "code")?)?;
-    let sql = format!("SELECT {FIELDS} FROM library_records r
-        WHERE kind='word' AND code=?1 ORDER BY pinned DESC,learned,used DESC,created DESC,id LIMIT 40");
+    let sql = format!(
+        "SELECT {FIELDS},CASE WHEN learned=1 THEN
+            max(0,min(confirmations,{CONFIRMATION_LIMIT})-max(0,?2-confirmed)/{CONFIRMATION_DECAY_MS})
+            ELSE 0 END AS score FROM library_records r
+         WHERE kind='word' AND code=?1 ORDER BY pinned DESC,learned,
+             CASE WHEN score>={CONFIRMATION_THRESHOLD} THEN score ELSE 0 END DESC,
+             CASE WHEN score>={CONFIRMATION_THRESHOLD} THEN confirmed ELSE 0 END DESC,
+             CASE WHEN score<{CONFIRMATION_THRESHOLD} THEN used ELSE 0 END DESC,
+             created DESC,id LIMIT 40"
+    );
     let mut statement = db.prepare_cached(&sql).storage()?;
     let rows = statement
-        .query_map([code], |r| Ok(Record::read(r)?.json(String::new())))
+        .query_map(params![code, now], |r| {
+            let mut row = Record::read(r)?.json(String::new());
+            let score: i64 = r.get(14)?;
+            row["learning_priority"] = json!(if score >= CONFIRMATION_THRESHOLD {
+                score
+            } else {
+                0
+            });
+            Ok(row)
+        })
         .storage()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .storage()?;
@@ -520,6 +560,10 @@ fn learn(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change>
         record
     };
     record.used = now;
+    if record.learned && request["exact"].as_bool() == Some(true) {
+        record.confirmations = (record.exact_confirmations(now) + 1).min(CONFIRMATION_LIMIT);
+        record.confirmed = record.confirmed.max(now);
+    }
     record.rev = rev;
     record.write(db)?;
     Ok(Change::done(record.id))
@@ -652,6 +696,7 @@ impl Library {
                     return Err("storage");
                 }
                 tx.execute_batch(SCHEMA).storage()?;
+                tx.execute_batch(LEARNING_COLUMNS).storage()?;
                 tx.pragma_update(None, "application_id", APPLICATION_ID)
                     .storage()?;
                 tx.pragma_update(None, "user_version", 1).storage()?;
@@ -666,6 +711,17 @@ impl Library {
             .storage()?;
         if app_id != APPLICATION_ID || schema != 1 {
             return Err("storage");
+        }
+        if learning_column_count(&db)? != 2 {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .storage()?;
+            match learning_column_count(&tx)? {
+                0 => tx.execute_batch(LEARNING_COLUMNS).storage()?,
+                2 => (),
+                _ => return Err("storage"),
+            }
+            tx.commit().storage()?;
         }
         Ok(Self {
             path: path.into(),
@@ -690,7 +746,7 @@ impl Library {
             let version = library_version(&tx)?;
             let result = match op {
                 "list" => list(&tx, request, now, version),
-                "lookup" => lookup(&tx, request, version),
+                "lookup" => lookup(&tx, request, now, version),
                 _ => {
                     let row = current(&tx, request, now)?;
                     Ok(json!({"row":row.json(favorite_id(&tx, &row.id)?)}))
@@ -783,6 +839,16 @@ impl Library {
     }
 }
 
+fn learning_column_count(db: &Connection) -> Result<i64> {
+    db.query_row(
+        "SELECT count(*) FROM pragma_table_info('library_records')
+         WHERE name IN ('confirmations','confirmed')",
+        [],
+        |r| r.get(0),
+    )
+    .storage()
+}
+
 fn set_version(db: &Connection, version: i64) -> Result<()> {
     db.execute("UPDATE library_state SET version=?1", [version])
         .storage()?;
@@ -820,6 +886,151 @@ mod tests {
 
     fn first(lib: &mut Library, kind: &str, now: i64) -> Value {
         run(lib, json!({"op":"list","kind":kind}), now)["rows"][0].clone()
+    }
+
+    #[test]
+    fn exact_learning_is_bounded_decayable_and_undoable() {
+        let _guard = CASE.lock().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("test.sqlite3");
+        let mut library = Library::open(&path).unwrap();
+        let lookup = json!({"op":"lookup","code":"yinxing"});
+        let exact = json!({"op":"learn","code":"yinxing","text":"银杏","exact":true});
+        let inexact = json!({"op":"learn","code":"yinxing","text":"音形","exact":false});
+        let legacy = json!({"op":"learn","code":"yinxing","text":"音形"});
+        for n in 1..=CONFIRMATION_THRESHOLD {
+            run(&mut library, exact.clone(), NOW + n);
+            run(&mut library, inexact.clone(), NOW + n);
+            run(&mut library, legacy.clone(), NOW + n);
+            let result = run(&mut library, lookup.clone(), NOW + n);
+            let rows = result["rows"].as_array().unwrap();
+            assert_eq!(
+                rows.iter().find(|r| r["text"] == "银杏").unwrap()["learning_priority"],
+                if n == CONFIRMATION_THRESHOLD { n } else { 0 }
+            );
+            assert_eq!(
+                rows.iter().find(|r| r["text"] == "音形").unwrap()["learning_priority"],
+                0
+            );
+        }
+        for n in 1..=CONFIRMATION_LIMIT {
+            run(
+                &mut library,
+                exact.clone(),
+                NOW + CONFIRMATION_THRESHOLD + n,
+            );
+        }
+        drop(library);
+        let mut library = Library::open(&path).unwrap();
+        let now = NOW + CONFIRMATION_THRESHOLD + CONFIRMATION_LIMIT;
+        let result = run(&mut library, lookup.clone(), now);
+        assert_eq!(result["rows"][0]["text"], "银杏");
+        assert_eq!(result["rows"][0]["learning_priority"], CONFIRMATION_LIMIT);
+
+        let deleted = run(
+            &mut library,
+            json!({"op":"delete","id":result["rows"][0]["id"],"rev":result["rows"][0]["rev"]}),
+            now,
+        );
+        assert_eq!(
+            run(&mut library, lookup.clone(), now)["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        run(
+            &mut library,
+            json!({"op":"undo","token":deleted["token"]}),
+            now,
+        );
+        let result = run(&mut library, lookup.clone(), now);
+        assert_eq!(result["rows"][0]["learning_priority"], CONFIRMATION_LIMIT);
+        let cleared = run(
+            &mut library,
+            json!({"op":"clear","kind":"word","version":result["version"]}),
+            now,
+        );
+        assert_eq!(run(&mut library, lookup.clone(), now)["rows"], json!([]));
+        run(
+            &mut library,
+            json!({"op":"undo","token":cleared["token"]}),
+            now,
+        );
+        assert_eq!(
+            run(&mut library, lookup.clone(), now)["rows"][0]["learning_priority"],
+            CONFIRMATION_LIMIT
+        );
+
+        let stale = now + CONFIRMATION_LIMIT * CONFIRMATION_DECAY_MS;
+        run(&mut library, legacy, stale);
+        let result = run(&mut library, lookup.clone(), stale);
+        assert!(result["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["learning_priority"] == 0));
+        run(&mut library, exact, stale);
+        let result = run(&mut library, lookup, stale);
+        assert!(result["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["learning_priority"] == 0));
+    }
+
+    #[test]
+    fn optional_learning_columns_migrate_v1_without_changing_old_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("old.sqlite3");
+        let id = Uuid::new_v4().to_string();
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(SCHEMA).unwrap();
+            old.pragma_update(None, "application_id", APPLICATION_ID)
+                .unwrap();
+            old.pragma_update(None, "user_version", 1).unwrap();
+            old.execute(
+                "INSERT INTO library_records(id,rev,kind,text,code,spelling,learned,created,used)
+                 VALUES (?1,0,'word','银杏','yinxing','yin xing',1,?2,?2)",
+                params![id, NOW],
+            )
+            .unwrap();
+            assert_eq!(learning_column_count(&old).unwrap(), 0);
+        }
+        let mut library = Library::open(&path).unwrap();
+        assert_eq!(learning_column_count(&library.db).unwrap(), 2);
+        let lookup = json!({"op":"lookup","code":"yinxing"});
+        assert_eq!(
+            run(&mut library, lookup.clone(), NOW)["rows"][0]["learning_priority"],
+            0
+        );
+        for n in 1..=CONFIRMATION_THRESHOLD {
+            run(
+                &mut library,
+                json!({"op":"learn","code":"yinxing","text":"银杏","exact":true}),
+                NOW + n,
+            );
+        }
+        drop(library);
+        {
+            let old = Connection::open(&path).unwrap();
+            let version: i64 = old
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 1);
+            // An existing older host can update this record without naming the new columns.
+            old.execute(
+                "UPDATE library_records SET used=?1 WHERE id=?2",
+                params![NOW + CONFIRMATION_THRESHOLD + 1, id],
+            )
+            .unwrap();
+        }
+        let mut library = Library::open(&path).unwrap();
+        assert_eq!(learning_column_count(&library.db).unwrap(), 2);
+        let row = &run(&mut library, lookup, NOW + CONFIRMATION_THRESHOLD + 1)["rows"][0];
+        assert_eq!(row["id"], id);
+        assert_eq!(row["learning_priority"], CONFIRMATION_THRESHOLD);
     }
 
     #[test]

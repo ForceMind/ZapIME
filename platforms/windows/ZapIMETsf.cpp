@@ -588,9 +588,30 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         LogicalToPhysicalPointForPerMonitorDPI(focus,&a);LogicalToPhysicalPointForPerMonitorDPI(focus,&b);
         traceStage(5);
         hint=mode;
-        call({{"action","show"},{"editor",reinterpret_cast<uintptr_t>(focus)},{"epoch",epoch},
+        Json frame={{"action","show"},{"editor",reinterpret_cast<uintptr_t>(focus)},{"epoch",epoch},
               {"rect",{a.x,a.y,b.x,b.y}},{"generation",view.at("generation")},
-              {"mode",mode?(english?"英":"中"):""}});
+              {"mode",mode?(english?"英":"中"):""}};
+        // Read only ambiguous full spellings, inside this edit lock. The range
+        // starts at the preedit, including after a partial selection.
+        if(!mode&&personalComposition&&composition&&view.value("rank",false)&&
+           context==activeContext.Get()&&focus==GetFocus()&&canUseLibrary(cookie,context,range)){
+            ComPtr<ITfRange> left;
+            LONG moved=0;ULONG count=0;WCHAR prefix[32]{};
+            if(range->Clone(&left)==S_OK&&left->Collapse(cookie,TF_ANCHOR_START)==S_OK&&
+               SUCCEEDED(left->ShiftStart(cookie,-32,&moved,nullptr))&&moved<=0&&moved>=-32&&
+               SUCCEEDED(left->GetText(cookie,0,prefix,32,&count))&&count<=32){
+                // Keep only this sentence's contiguous Han suffix. Do not send
+                // numbers, URLs, control characters or text across a line break.
+                auto start=count;
+                while(start&&prefix[start-1]>=0x3400&&prefix[start-1]<=0x9fff)--start;
+                char utf8[96]{};
+                auto n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,prefix+start,
+                          static_cast<int>(count-start),utf8,sizeof(utf8),nullptr,nullptr);
+                if(focus==GetFocus()&&frame.at("epoch")==epoch&&context==activeContext.Get())
+                    frame["context"]=std::string(utf8,n);
+            }
+        }
+        call(frame);
         traceStage(richEdit?7:6);
     }
 public:

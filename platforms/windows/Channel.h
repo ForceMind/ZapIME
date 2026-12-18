@@ -24,6 +24,8 @@ struct Channel {
     void write(const Json &value){
         auto bytes=value.dump();
         if(bytes.size()>capacity)throw std::length_error("IPC size");
+        if(length>bytes.size()&&length<=capacity)
+            SecureZeroMemory(payload+bytes.size(),length-bytes.size());
         memcpy(payload,bytes.data(),bytes.size());
         length=static_cast<uint32_t>(bytes.size());
     }

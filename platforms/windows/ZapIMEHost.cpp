@@ -4,6 +4,7 @@
 #include "SettingsMonitor.h"
 #include "CandidateBar.h"
 #include "PersonalRows.h"
+#include "Ranking.h"
 #include "QuickClipboard.h"
 #include "../common/zapime.h"
 #include <shlobj.h>
@@ -29,11 +30,12 @@ struct Popup {
     std::deque<Json> pending;
     HWND editor=nullptr;
     uint64_t epoch=0,generation=0;
+    zaprank::Order order;
     std::string undo;
     zapui::QuickClipboard quick;
     explicit Popup(HWND sink):target(sink),bar(this,click),quick([this](Json event){notify(std::move(event));}){}
     void retire(){
-        epoch=0;editor=nullptr;undo.clear();pending.clear();bar.dismissMenu();
+        epoch=0;editor=nullptr;order={};undo.clear();pending.clear();bar.dismissMenu();
     }
     void notify(Json event){
         if(!epoch||!editor||update||pending.size()>=16)return;
@@ -44,7 +46,7 @@ struct Popup {
     }
     static void click(void *data,size_t index,uint64_t version,const std::wstring &){
         auto &s=*static_cast<Popup*>(data);
-        if(s.generation==version)s.notify({{"kind","select"},{"index",index}});
+        if(s.generation==version)s.notify({{"kind","select"},{"index",s.order.original(index)}});
     }
     void finish(){
         if(update)update->finished=true;
@@ -124,6 +126,7 @@ class Host {
     zaplib::PersonalRows rows;
     Json view,config,proposed=nullptr;
     uint64_t editorEpoch=0;
+    zaprank::Worker ranking;
     Json run(const Json &op){
         auto text=op.dump();
         auto buffer=zapime_request(engine,reinterpret_cast<const uint8_t*>(text.data()),text.size());
@@ -135,6 +138,7 @@ class Host {
         // Freeze rendering, decoder and selection mapping for one composition.
         if(op.at("op")=="key"&&!configureIdle())return {{"error","windows_options_failed"}};
         Json chosen=nullptr;
+        bool exact=false;
         std::string previousCode;
         if(op.at("op")=="select"){
             const size_t index=op.at("index").get<size_t>();
@@ -150,6 +154,7 @@ class Host {
             if(personal&&active.learning&&entry.complete&&rows.available){
                 previousCode=rows.code;
                 chosen=entry.text;
+                exact=entry.exact&&entry.source!=SIZE_MAX;
             }
             if(entry.source==SIZE_MAX){
                 if(!personal||entry.record.is_null())return {{"error","invalid_mapping"}};
@@ -162,14 +167,17 @@ class Host {
         }else view=run(op);
         if(view.contains("error"))return view;
         if(chosen.is_string()&&view.at("commit")==chosen&&view.at("preedit")==""&&!previousCode.empty())
-            proposed={{"op","learn"},{"code",previousCode},{"text",chosen}};
+            proposed={{"op","learn"},{"code",previousCode},{"text",chosen},{"exact",exact}};
         rows.project(view,personal,library);
         view.erase("complete");
+        if(personal&&active.learning&&settings.snapshot().learning&&rows.available&&rows.rankablePrefix()>=2&&
+           view.value("caret",SIZE_MAX)==view.value("code","").size())
+            view["rank"]=true;
 #ifdef ZAP_BASELINE
         return view;
 #else
         Json result=Json::object();
-        for(auto key:{"code","generation","commit","preedit","candidates","caret"})
+        for(auto key:{"code","generation","commit","preedit","candidates","caret","rank"})
             if(view.contains(key))result[key]=view.at(key);
         return result;
 #endif
@@ -218,11 +226,13 @@ public:
         auto text=config.dump();
         engine=zapime_open(reinterpret_cast<const uint8_t*>(text.data()),text.size());
         if(!engine)return false;
+        ranking.start((dir/L"EngineResources"/L"Ranking").u8string());
         view=run({{"op","view"}});
         return view.contains("generation")&&!view.contains("error")&&configureIdle()&&ui.start(target);
     }
     Json dispatch(const Json &in){
         auto action=in.at("action").get<std::string>();
+        ranking.cancel();
         if(queuedFrame){
             if(action=="engine"&&in.at("operation").at("op")=="key")
                 queuedFrame->store(false);
@@ -260,8 +270,8 @@ public:
             });
             return true;
         }
-        if(action=="highlight")return ui.query([](Popup &p){return p.bar.highlighted();});
-        if(action=="index")return ui.query([i=in.at("local").get<size_t>()](Popup &p){return p.bar.index(i);});
+        if(action=="highlight")return ui.query([](Popup &p){return p.order.original(p.bar.highlighted());});
+        if(action=="index")return ui.query([i=in.at("local").get<size_t>()](Popup &p){return p.order.original(p.bar.index(i));});
         if(action=="engine"){
             auto &op=in.at("operation");
             const auto &name=op.at("op");
@@ -311,12 +321,29 @@ public:
             p.bar.configure(prefs.theme,prefs.font,prefs.count,prefs.vertical);
             p.bar.show(GetModuleHandleW(nullptr),window,rect,std::move(entries),version,std::move(hint));
             p.bar.setMenu([&p](std::string cmd,size_t index){
-                Json event={{"kind",cmd},{"index",index}};
+                Json event={{"kind",cmd},{"index",p.order.original(index)}};
                 if(cmd=="undo")event["token"]=p.undo;
                 p.notify(std::move(event));
             },std::move(flags));
             p.finish();
         });
+        if(mode.empty()&&view.value("rank",false)&&in.contains("context")&&
+           in.at("context").is_string()&&settings.snapshot().learning){
+            try{
+                Json choices=Json::array();
+                const auto count=std::min<size_t>(8,rows.rankablePrefix());
+                for(size_t i=0;i<count;++i)choices.push_back(rows.entries[i].text);
+                ranking.submit(std::move(choices),in.at("context").get<std::string>(),
+                    [queue=&ui,monitor=&settings,window,stamp=editorEpoch,
+                     version=view.at("generation").get<uint64_t>()](zaprank::Worker::Ticket live,size_t pick){
+                        queue->post([live,monitor,window,stamp,version,pick](Popup &p){
+                            if(!live->load()||p.update||p.editor!=window||p.epoch!=stamp||
+                               p.generation!=version||!p.pending.empty()||!monitor->snapshot().learning)return;
+                            if(p.bar.promote(pick))p.order.promoted=pick;
+                        });
+                    });
+            }catch(...){} // The original generation is already visible or queued.
+        }
         return true;
     }
 };

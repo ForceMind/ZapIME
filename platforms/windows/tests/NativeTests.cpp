@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#define NOMINMAX
 #include <windows.h>
 #include <msctf.h>
 #include <ctffunc.h>
@@ -11,6 +12,8 @@
 #include <nlohmann/json.hpp>
 #include "../ChineseMarks.h"
 #include "../Identity.h"
+#include "PersonalRanking.h"
+#include "../Ranking.h"
 #include "../../common/zapime.h"
 using Json=nlohmann::json;
 static void require(bool condition,const char *message){if(!condition)throw std::runtime_error(message);}
@@ -45,6 +48,10 @@ static Json request(uint64_t handle,const Json &op){
 int main(){
     try{
         testChineseMarks();
+        zaplibtest::testPersonalRanking();
+        zaprank::Order order{2};
+        require(order.original(0)==2&&order.original(1)==0&&order.original(2)==1&&
+                order.original(3)==3&&order.original(SIZE_MAX)==SIZE_MAX,"visible index mapping");
         require(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM init");
         auto dll=LoadLibraryW(L"ZapIMETsf.dll");require(dll!=nullptr,"native TSF DLL load");
         auto get=reinterpret_cast<HRESULT(__stdcall *)(REFCLSID,REFIID,void **)>(GetProcAddress(dll,"DllGetClassObject"));
@@ -82,6 +89,44 @@ int main(){
             std::cout<<"W3_rank "<<code<<" position="<<position<<" candidates="<<words.size()<<std::endl;
             return position;
         };
+        // No registration or personal library. Exercise real dictionary order,
+        // the exact homophone boundary, model worker, and engine index roundtrip.
+        {
+            auto models=(base/L"EngineResources"/L"Ranking").u8string();
+            require(rank("xianliu","限流")==2,"original homophones before scoring");
+            auto projected=view;
+            zaplib::PersonalRows rows;
+            rows.initialize(projected);
+            require(rows.rankablePrefix()==3,"completions stay outside comparison");
+            Json words=Json::array();
+            for(size_t i=0;i<rows.rankablePrefix();++i)words.push_back(rows.entries[i].text);
+            for(auto [prefix,expected]:std::initializer_list<std::pair<const char*,const char*>>{
+                    {"","限流"},{"平台为什么","限流"},{"病理检查提示甲状腺","腺瘤"},{"仙剑系列我最喜欢","仙六"}}){
+                auto scores=zaprank::score({{"resources",models},{"context",prefix},{"words",words},{"stage","desktop"}});
+                require(scores.at("scored")==true&&scores.at("bigram")==true&&scores.at("trigram")==true&&
+                        scores.at("keyboard")==true&&scores.at("desktop")==true,"all rankers scored");
+                require(words.at(scores.at("pick").get<size_t>())==expected,"contextual first choice");
+            }
+            std::promise<std::pair<zaprank::Worker::Ticket,size_t>> first,latest;
+            auto old=first.get_future(),fresh=latest.get_future();
+            zaprank::Worker worker;
+            worker.start(models);
+            worker.submit(words,"平台为什么",[&](auto ticket,size_t pick){first.set_value({ticket,pick});});
+            require(old.wait_for(std::chrono::seconds(10))==std::future_status::ready,"ranking completion");
+            auto late=old.get();
+            worker.submit(words,"病理检查提示甲状腺",[&](auto ticket,size_t pick){latest.set_value({ticket,pick});});
+            require(!late.first->load(),"retired result cannot alter a newer frame");
+            require(fresh.wait_for(std::chrono::seconds(10))==std::future_status::ready,"latest completion");
+            auto chosen=fresh.get();
+            require(chosen.first->load()&&chosen.second==2,"latest choice");
+            worker.cancel();
+            require(!chosen.first->load(),"navigation cancels queued publication");
+            auto index=zaprank::Order{chosen.second}.original(0);
+            auto committed=request(handle,{{"op","select"},{"index",rows.entries.at(index).source},
+                                          {"generation",view.at("generation")}});
+            require(committed.at("commit")=="腺瘤"&&committed.at("preedit")=="","ranked original index commit");
+            std::cout<<"PASS offline homophone ranking, replacement and selection mapping\n";
+        }
         for(const auto &spell:{"nijinthenkaix","nijinthenkaixin","nijintianhenkaix","nijintianhenkaixin"}){
             require(rank(spell,"你今天很开心")==1,"full phrase ranked first");
             const auto serial=view.at("generation");
