@@ -211,6 +211,37 @@ fn categories_freeze_ack_and_learning_privacy() {
 }
 
 #[test]
+fn explicit_relogin_preserves_wire_and_original_record_author() {
+    let dir = fixture();
+    let account = Uuid::new_v4();
+    let key = Material::generate(account).unwrap();
+    let old = Uuid::new_v4();
+    let new = Uuid::new_v4();
+    bind(dir.path(), &key);
+    let db = database(dir.path());
+    let id = Uuid::new_v4();
+    word(&db, id, "nihao", "你好", false);
+    pull(dir.path(), &key, 1, 0, &[]);
+    let frozen = stage(dir.path(), &key, 1, old);
+    let unexpected = change(&frozen, account, new, 1);
+    assert!(windows::handle(dir.path(), account, &key,
+        &json!({"op":"ack","kind":1,"device_id":new,"operation_id":unexpected.operation.operation_id}),
+        &serde_json::to_vec(&unexpected).unwrap()).is_err());
+    let retry = call(
+        dir.path(),
+        &key,
+        json!({"op":"stage","kind":1,"device_id":new,
+        "replaces":[old]}),
+        b"",
+    );
+    assert_eq!(retry, frozen);
+    // A lost ACK is reconciled through the actual new publisher's pull.
+    assert_eq!(pull(dir.path(), &key, 1, 0, &[unexpected])["echoed"], 1);
+    assert_eq!(status(dir.path(), &key, 1)["pending"], 0);
+    assert_eq!(read_text(&db, "library_records", id), "你好");
+}
+
+#[test]
 fn conflict_stale_freeze_and_local_only_snippet_copy() {
     let a = fixture();
     let b = fixture();

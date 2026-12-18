@@ -1,5 +1,7 @@
 # ZapIME（闪电输入法）完整产品与工程开发计划
 
+S3/S4 内置账号和同步进度见 [STATUS](STATUS.md)，S1–S6 总计划在配套服务分支 builtin-accounts。
+
 ## Windows 日常输入体验 · 2026-12-17
 
 2026-12-18 · [浏览器逐键候选窗](STATUS.md#windows-浏览器候选窗--2026-12-18) 已通过 Windows Actions 的 Chrome、Edge 和 RichEdit 原生验收。本机从 `2db710c` 升至 `93e5702`，Chrome 和 Edge 独立窗口均验证实际加载、全拼连续更新和选词上屏。原有旧进程需正常退出重开。

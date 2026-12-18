@@ -34,6 +34,27 @@ namespace ZapIMEAccount
         {
             var config = AccountConfig.Parse(Encoding.UTF8.GetBytes(Configuration));
             ConfigurationAndCallback(config);
+            var builtin = Configuration.Replace("https://id.example/issuer", "https://sync.example/account")
+                .Replace("desktop-client", "zapime-native")
+                .Replace("https://id.example/authorize", "https://sync.example/console/auth/authorize")
+                .Replace("https://id.example/token", "https://sync.example/console/auth/token");
+            var builtinConfig = AccountConfig.Parse(Encoding.UTF8.GetBytes(builtin));
+            Check(builtinConfig.ClientId == "zapime-native", "builtin configuration");
+            Check(AccountIdentity.AuthorizationUri(builtinConfig, "http://127.0.0.1:12345/callback",
+                "synthetic-state", "synthetic-verifier", false).AbsolutePath == "/console/auth/authorize",
+                "builtin browser endpoint");
+            Reject(() => AccountConfig.Parse(Encoding.UTF8.GetBytes(builtin.Replace(
+                "https://sync.example/console/auth/token", "https://else.example/console/auth/token"))),
+                "configuration_invalid");
+            var reply = new Dictionary<string, object> {{"protocol",1},{"account_id",Account},{"subject_fingerprint", Fingerprint}};
+            Check(AccountIdentity.ParseLoginReply(builtinConfig, reply).DisplayName == null,"legacy account response");
+            reply["display_name"] = "linzhou";
+            LoginIdentity named = AccountIdentity.ParseLoginReply(builtinConfig, reply);
+            Check(named.DisplayName == "linzhou" && named.AccountId == Account && named.SubjectFingerprint == Fingerprint,
+                "builtin readable name is not the data identity");
+            Check(AccountIdentity.ParseLoginReply(config, reply).DisplayName == null,"external identity keeps legacy behavior");
+            reply["display_name"] = "invalid name";
+            Reject(() => AccountIdentity.ParseLoginReply(builtinConfig, reply),"identity_mismatch");
             Enrollment(config);
             MaterialAndTransport(config);
         }
@@ -62,7 +83,7 @@ namespace ZapIMEAccount
             {
                 string code;
                 bool denied;
-                AccountIdentity.ParseCallback("GET " + path + " HTTP/1.1\r\nHost: " + headerHost + "\r\n\r\n", host, state, out code, out denied);
+                AccountIdentity.ParseCallback("GET " + path + " HTTP/1.1\r\nHost: " + headerHost + "\r\n\r\n", host, state, out code, out denied,config.Issuer);
                 Check(code == expectedCode && denied == expectedDenied, "callback decision");
             };
             assertCallback("/callback?code=example%2Bcode&state=" + state, host, "example+code", false);
@@ -71,6 +92,7 @@ namespace ZapIMEAccount
             assertCallback("/callback?code=example&state=" + state + "&state=" + state, host, null, false);
             assertCallback("/callback?code=example&state=" + state + "&%63ode=second", host, null, false);
             assertCallback("/callback?code=example&state=" + state + "&error=denied", host, null, false);
+            assertCallback("/callback?code=example&state=" + state + "&iss=https%3A%2F%2Fother.example", host, null, false);
             assertCallback("/callback?code=%0D%0A&state=" + state, host, null, false);
             assertCallback("/callback?code=%GG&state=" + state, host, null, false);
             assertCallback("/callback?code=example&state=" + state, "other.example", null, false);

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-param([string]$AccountConfig = '')
+param([string]$AccountConfig = '', [string]$BuiltinAccountServer = '')
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 function Checked([scriptblock]$Command) {
@@ -27,5 +27,5 @@ Copy-Item LICENSE "$Stage/LICENSE" -Force
 Checked { python scripts/collect_rust_notices.py x86_64-pc-windows-msvc "$Stage/rust-licenses" }
 Push-Location $Stage
 try { Checked { ./ZapIMEWindowsTests.exe } } finally { Pop-Location }
-& "$PSScriptRoot/build_windows_update.ps1" -Stage $Stage -AccountConfig $AccountConfig
+& "$PSScriptRoot/build_windows_update.ps1" -Stage $Stage -AccountConfig $AccountConfig -BuiltinAccountServer $BuiltinAccountServer
 Write-Output "Built Windows x64 TSF development DLL and two service builds; not signed or system-input accepted."

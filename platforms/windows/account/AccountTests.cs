@@ -19,7 +19,8 @@ namespace ZapIMEAccount
         sealed class Synthetic : IAccountIdentity
         {
             internal bool denied, offline, enrolled, revoked, requireRecovery, wait;
-            internal int posts, logins;
+            internal int posts, logins, enrollments;
+            internal string enrolledDevice;
             internal List<int> kinds = new List<int>();
             public bool Reopen() { return false; }
             public string AcquireAccessToken(CancellationToken cancel, bool fresh)
@@ -31,16 +32,19 @@ namespace ZapIMEAccount
             }
             public LoginIdentity Login(string token, CancellationToken cancel)
             {
-                return new LoginIdentity { AccountId = Account, SubjectFingerprint = new string('1',64) };
+                return new LoginIdentity { AccountId = Account, SubjectFingerprint = new string('1',64), DisplayName="linzhou" };
             }
             public SessionIdentity Enroll(LoginIdentity login, InstallationIdentity d, string token, CancellationToken cancel)
             {
                 enrolled = true;
+                enrollments++;
+                enrolledDevice = d.DeviceId;
+                denied = false;
                 return Session(d, cancel);
             }
             public SessionIdentity Session(InstallationIdentity d, CancellationToken cancel)
             {
-                if (!enrolled || denied) throw new IdentityException("unauthorized",401);
+                if (!enrolled || denied || enrolledDevice != d.DeviceId) throw new IdentityException("unauthorized",401);
                 if (offline) throw new IdentityException("network_unavailable");
                 return new SessionIdentity { AccountId = Account, DeviceId = d.DeviceId, Role = "member",
                     ExpiresAt = DateTimeOffset.UtcNow.AddDays(2) };
@@ -102,7 +106,8 @@ namespace ZapIMEAccount
                 Run(worker, Transfer.Op("cancel"), "signedOut");
                 Check(fake.logins == 0 && !fake.enrolled, "late callback");
                 fake.wait = false;
-                Run(worker, new Map { {"op","login"}, {"only",true} }, "local");
+                var only=Run(worker, new Map { {"op","login"}, {"only",true} }, "local");
+                Check(Frames.Text(only,"displayName")=="linzhou"&&Frames.Text(only,"account")==Account,"readable name retains UUID");
                 Check(!fake.enrolled && fake.kinds.Count == 0 && !File.Exists(Path.Combine(root,"library.sqlite3")), "only login");
                 fake.requireRecovery = true;
                 Run(worker, new Map { {"op","scopes"}, {"words",true} }, "recovery");
@@ -139,6 +144,11 @@ namespace ZapIMEAccount
                 Run(worker, Transfer.Op("sync"), "revoked");
                 worker.Tick();
                 Check(fake.logins == 2 && fake.posts == 0 && fake.kinds.Count == 4, "no automatic re-enrollment");
+                var old = vault.ReadState().Device.DeviceId;
+                Run(worker, new Map{{"op","login"},{"phrases",true}}, "synced");
+                Check(fake.enrollments == 2 && vault.ReadState().Device.DeviceId != old
+                    && vault.ReadState().ReplacedDevices.Contains(old), "fresh login after revocation replaces credential");
+                Check(vault.Material().Length == 72, "relogin retains old material");
                 Run(worker, Transfer.Op("logout"), "signedOut");
                 Check(!vault.ReadState().SignedIn && vault.Material().Length == 72, "logout retains binding");
             }

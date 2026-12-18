@@ -8,7 +8,7 @@ using zaplib::Json;
 
 enum class Page { login=1, home, waiting, devices, conflict, recovery, copies };
 inline constexpr const char *scopes[]={"words","phrases","favorites"};
-inline constexpr const wchar_t *scopeNames[]={L"个人词库",L"常用短语",L"收藏"};
+inline constexpr const wchar_t *scopeNames[]={L"手动个人词",L"常用短语",L"收藏"};
 
 inline int statusCode(const std::string &status){
     static const char *values[]={"reading","unconfigured","signedOut","waiting","local","syncing",
@@ -20,7 +20,7 @@ inline int statusCode(const std::string &status){
 struct View {
     Json snapshot=Json::object();
     Page page=Page::login;
-    std::array<bool,3> selection{true,true,true};
+    std::array<bool,3> selection{false,false,false};
     std::string choice="both";
     std::string dismissedConflict;
     bool deferredRecovery=false,known=false;

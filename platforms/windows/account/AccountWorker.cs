@@ -55,6 +55,7 @@ namespace ZapIMEAccount
             {
                 view = new Map {
                     {"status",status}, {"account",state.SignedIn ? state.Login.AccountId : ""},
+                    {"displayName",state.SignedIn ? state.Login.DisplayName ?? "" : ""},
                     {"words",Transfer.Includes(state.Scope,1)}, {"phrases",Transfer.Includes(state.Scope,3)},
                     {"favorites",Transfer.Includes(state.Scope,4)}, {"checked",state.Checked ?? ""},
                     {"message",message}, {"done",done}, {"total",total}, {"pending",state.Pending},
@@ -191,6 +192,22 @@ namespace ZapIMEAccount
                 SessionIdentity session = null;
                 try { session = identity.Session(state.Device, cancel); }
                 catch (IdentityException e) { if (e.Status != 401) throw; }
+                if (session == null && state.Expires > 0)
+                {
+                    // A successful previous enrollment and a fresh account
+                    // authentication distinguish revocation from a lost first
+                    // enrollment response. Persist the replacement before the
+                    // request, so a restart cannot generate extra identities.
+                    var previous = state.Device.DeviceId;
+                    var replacement = InstallationIdentity.Create(login.AccountId, login.SubjectFingerprint, "Windows");
+                    if (state.ReplacedDevices == null) state.ReplacedDevices = new List<string>();
+                    if (!state.ReplacedDevices.Contains(previous)) state.ReplacedDevices.Add(previous);
+                    state.Device = replacement;
+                    state.Expires = 0;
+                    state.Enrolled = false;
+                    state.Server = config.Server;
+                    vault.SaveState(state);
+                }
                 if (session == null) session = identity.Enroll(login, state.Device, token, cancel);
                 state.Expires = session.ExpiresAt.UtcDateTime.Ticks;
             }
@@ -290,7 +307,7 @@ namespace ZapIMEAccount
                     cancel, (count, max) => {
                         done = count; total = max;
                         if (op != "auto" || (max > 0 && conflict == null)) Publish("syncing","正在同步已开启的资料…");
-                    });
+                    }, state.ReplacedDevices);
                 transfer.Run(state.Scope);
                 cancel.ThrowIfCancellationRequested();
                 Refresh(data, material);
