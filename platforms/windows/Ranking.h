@@ -35,6 +35,24 @@ inline size_t firstFrame(const std::vector<std::wstring>& words,size_t count,std
     return 0;
 }
 
+// Only the final word varies. Score it against the shared decoded prefix,
+// leaving the displayed sentences and engine indices intact.
+inline bool sentenceTails(const std::vector<std::wstring>& words,size_t count,
+                          std::vector<std::wstring>& tails,std::wstring& prefix){
+    if(count<2||count>3||count>words.size()||words.front().size()<=2)return false;
+    const auto length=words.front().size()-2;
+    for(size_t i=0;i<count;++i){
+        if(words[i].size()!=length+2||words[i].compare(0,length,words.front(),0,length)!=0)return false;
+        auto tail=words[i].substr(length);
+        if(!std::all_of(tail.begin(),tail.end(),[](wchar_t c){return c>=0x3400&&c<=0x9fff;}))return false;
+        tails.push_back(std::move(tail));
+    }
+    size_t start=length;
+    while(start&&length-start<32&&words[0][start-1]>=0x3400&&words[0][start-1]<=0x9fff)--start;
+    prefix=words[0].substr(start,length-start);
+    return !prefix.empty();
+}
+
 // Only the popup changes order. The engine and TSF keep their original,
 // generation-bound indices, including menu commands and partial selections.
 struct Order {

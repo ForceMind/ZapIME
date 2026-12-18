@@ -44,6 +44,10 @@ impl InputSession {
         options.learning = !private;
         options.personal_context = !private;
         #[cfg(target_os = "windows")]
+        if private {
+            options.sentence_alternatives = true;
+        }
+        #[cfg(target_os = "windows")]
         let windows_candidates = private
             .then(|| windows_candidates::WindowsCandidates::new(options.clone()))
             .transpose()?;
@@ -385,6 +389,7 @@ impl InputSession {
         #[cfg(target_os = "windows")]
         if !self.nine_key {
             if let Some(candidates) = &self.windows_candidates {
+                windows_candidates::retain_sentence_tails(snapshot, &mut rows);
                 if !candidates.options.mixed {
                     rows.retain(|row| {
                         row.1.is_none_or(|index| {
@@ -444,6 +449,15 @@ impl InputSession {
             // Mark the engine rows before personal projection. A full answer
             // can still be a completion, a correction or a different split.
             let raw = snapshot.editing_text.as_str();
+            // Separate from exact dictionary matches: never credit a whole
+            // sentence as a learned occurrence of its last word.
+            let tails = candidates
+                .iter()
+                .take_while(|(_, i)| i.is_some_and(|n| snapshot.candidates[n].sentence_association))
+                .count();
+            if tails >= 2 {
+                value["sentence_count"] = json!(tails);
+            }
             let mut reading = None;
             value["exact"] = json!(candidates
                 .iter()

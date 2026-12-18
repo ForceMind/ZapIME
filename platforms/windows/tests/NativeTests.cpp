@@ -145,6 +145,26 @@ int main(){
             require(committed.at("commit")=="腺瘤"&&committed.at("preedit")=="","ranked original index commit");
             std::cout<<"PASS offline homophone ranking, replacement and selection mapping\n";
         }
+        {
+            require(rank("pingtaiweishenmexianliu","平台为什么限流")==2,"full input offers alternate tail");
+            auto projected=view;
+            zaplib::PersonalRows rows;
+            rows.initialize(projected);
+            require(rows.sentenceCount==3&&rows.rankablePrefix()==3&&!rows.entries[0].exact,
+                    "whole sentences stay distinct from exact learned words");
+            std::vector<std::wstring> visible,tails;
+            for(auto &row:rows.entries)visible.push_back(zapipc::widen(row.text));
+            std::wstring prefix;
+            require(zaprank::sentenceTails(visible,3,tails,prefix)&&prefix==L"平台为什么"&&
+                    zaprank::firstFrame(tails,3,prefix)==1,"first frame includes decoded sentence context");
+            require(!rows.entries[3].complete,"partial choices retained");
+            auto selectedRow=request(handle,{{"op","select"},{"index",rows.entries[1].source},
+                                               {"generation",view.at("generation")}});
+            require(selectedRow.at("commit")=="平台为什么限流"&&selectedRow.at("preedit")=="",
+                    "whole sentence source commits without leftover composition");
+            require(rank("nihao","你好吗")==2,"no sentence noise ahead of dictionary completions");
+            std::cout<<"PASS whole-spelling homophone alternatives and sentence commit\n";
+        }
         for(const auto &spell:{"nijinthenkaix","nijinthenkaixin","nijintianhenkaix","nijintianhenkaixin"}){
             require(rank(spell,"你今天很开心")==1,"full phrase ranked first");
             const auto serial=view.at("generation");

@@ -29,6 +29,7 @@ namespace ZapIME
         private const string PriorHash = "2ffa36ddd288c9b057eeab8b2df2471ea24bdedd380358f88b338eeb0744475e";
         private const string PriorW7 = "b6f685c";
         private const string PriorRanking = "173aa3a";
+        private const string PriorFast = "f01ee78";
         private static readonly Regex Digest = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
         private static readonly Regex Id = new Regex(@"\A[0-9a-f]{7}\z", RegexOptions.CultureInvariant);
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -469,6 +470,11 @@ namespace ZapIME
             string setupHash = ranking
                 ? "7c1dabd9d2fda8a79f3d07fb4f5166238bf47d175eb5ff08b3f54b3a1e644879"
                 : "1b17b6ee008939e4cd67f18a3a534109faacadbf9c7a2a6c5d07b0a025312e82";
+            if (Path.GetFileName(dir) == PriorFast)
+            {
+                manifestHash = "111fec82c2dea7d20d9b07d35782ea248605e28f407027549a681a7c83562310";
+                setupHash = "4399f4c2e009f766a7d2ee7b5d5672b24b16c8def5d15d9cc0eaf670ce9a2dce";
+            }
 #endif
             var files = ReadPayload(dir, manifestHash);
             if (Sha(Path.Combine(dir, Setup)) != setupHash ||
@@ -482,12 +488,12 @@ namespace ZapIME
 #if W7_TEST
         internal static string PrepareManagedFixture()
         {
-            string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorRanking);
+            string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorFast);
             Directory.Move(dir, old);
             SetRegistrationPath(Path.Combine(dir, "ZapIMETsf.dll"), Path.Combine(old, "ZapIMETsf.dll"));
             RegisterMaintenance(old);
             using (var key = Registry.CurrentUser.OpenSubKey(Removal, true))
-                key.SetValue("DisplayVersion", "开发版 " + PriorRanking, RegistryValueKind.String);
+                key.SetValue("DisplayVersion", "开发版 " + PriorFast, RegistryValueKind.String);
             VerifyPreviousW7(old);
             return old;
         }
@@ -572,8 +578,11 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            string ranked = Path.Combine(BaseDirectory(), PriorRanking);
-            if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
+            foreach (string id in new[] { PriorRanking, PriorFast })
+            {
+                string ranked = Path.Combine(BaseDirectory(), id);
+                if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
+            }
             bool managed = SamePath(prior, Path.Combine(previous, "ZapIMETsf.dll"));
             if (managed) VerifyPreviousW7(previous);
             else if (migrating && (!SamePath(prior, old) || Sha(old) != PriorHash))
