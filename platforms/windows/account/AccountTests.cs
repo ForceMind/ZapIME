@@ -32,7 +32,7 @@ namespace ZapIMEAccount
             }
             public LoginIdentity Login(string token, CancellationToken cancel)
             {
-                return new LoginIdentity { AccountId = Account, SubjectFingerprint = new string('1',64) };
+                return new LoginIdentity { AccountId = Account, SubjectFingerprint = new string('1',64), DisplayName="linzhou" };
             }
             public SessionIdentity Enroll(LoginIdentity login, InstallationIdentity d, string token, CancellationToken cancel)
             {
@@ -106,7 +106,8 @@ namespace ZapIMEAccount
                 Run(worker, Transfer.Op("cancel"), "signedOut");
                 Check(fake.logins == 0 && !fake.enrolled, "late callback");
                 fake.wait = false;
-                Run(worker, new Map { {"op","login"}, {"only",true} }, "local");
+                var only=Run(worker, new Map { {"op","login"}, {"only",true} }, "local");
+                Check(Frames.Text(only,"displayName")=="linzhou"&&Frames.Text(only,"account")==Account,"readable name retains UUID");
                 Check(!fake.enrolled && fake.kinds.Count == 0 && !File.Exists(Path.Combine(root,"library.sqlite3")), "only login");
                 fake.requireRecovery = true;
                 Run(worker, new Map { {"op","scopes"}, {"words",true} }, "recovery");

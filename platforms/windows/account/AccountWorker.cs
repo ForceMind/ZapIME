@@ -55,6 +55,7 @@ namespace ZapIMEAccount
             {
                 view = new Map {
                     {"status",status}, {"account",state.SignedIn ? state.Login.AccountId : ""},
+                    {"displayName",state.SignedIn ? state.Login.DisplayName ?? "" : ""},
                     {"words",Transfer.Includes(state.Scope,1)}, {"phrases",Transfer.Includes(state.Scope,3)},
                     {"favorites",Transfer.Includes(state.Scope,4)}, {"checked",state.Checked ?? ""},
                     {"message",message}, {"done",done}, {"total",total}, {"pending",state.Pending},

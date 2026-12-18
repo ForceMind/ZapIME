@@ -488,7 +488,8 @@ class Manager {
         auto note=[&](int y,int h=42,int reserve=14){item(accountMessage,accountNote(),left+scale(55),y,right-left-scale(55+reserve),h,true,detailFont);};
         auto back=[&](){action(accountBack,L"‹",left,22,34);};
         auto identity=[&](){
-            item(accountName,accountText(account.snapshot,"account"),left+scale(59),75,right-left-scale(259),38,true,bold);
+            auto name=accountText(account.snapshot,"displayName");
+            item(accountName,name.empty()?accountText(account.snapshot,"account"):name,left+scale(59),75,right-left-scale(259),38,true,bold);
             action(accountLogout,L"退出登录",right-scale(98),77,98);
         };
         switch(account.page){

@@ -94,10 +94,12 @@ namespace ZapIMEAccount
     {
         public string AccountId { get; set; }
         public string SubjectFingerprint { get; set; }
+        public string DisplayName { get; set; }
 
         internal void Validate()
         {
-            if (!IdentityWire.ValidUuid(AccountId) || !IdentityWire.ValidFingerprint(SubjectFingerprint))
+            if (!IdentityWire.ValidUuid(AccountId) || !IdentityWire.ValidFingerprint(SubjectFingerprint) ||
+                (DisplayName != null && !Regex.IsMatch(DisplayName, @"\A[a-z0-9][a-z0-9._-]{2,63}\z")))
                 throw new IdentityException("identity_mismatch");
         }
     }
@@ -514,7 +516,7 @@ namespace ZapIMEAccount
                     cancel.ThrowIfCancellationRequested();
                     OpenBrowser(browserUrl);
                 }
-                string code = WaitForCallback(listener, host, state, clock, cancel);
+                string code = WaitForCallback(listener, host, state, config.Issuer, clock, cancel);
                 lock (browserLock) browserUrl = null;
                 listener.Stop();
                 cancel.ThrowIfCancellationRequested();
@@ -551,7 +553,7 @@ namespace ZapIMEAccount
             }
         }
 
-        private static string WaitForCallback(TcpListener listener, string host, string state, Stopwatch clock, CancellationToken cancel)
+        private static string WaitForCallback(TcpListener listener, string host, string state, string issuer, Stopwatch clock, CancellationToken cancel)
         {
             while (clock.ElapsedMilliseconds < BrowserTimeout)
             {
@@ -568,7 +570,7 @@ namespace ZapIMEAccount
                         using (NetworkStream stream = client.GetStream())
                         {
                             string header = ReadHeader(stream, clock, cancel);
-                            if (header != null) ParseCallback(header, host, state, out code, out denied);
+                            if (header != null) ParseCallback(header, host, state, out code, out denied, issuer);
                             cancel.ThrowIfCancellationRequested();
                             bool accepted = code != null || denied;
                             string message = accepted ? "Return to ZapIME." : "Invalid callback.";
@@ -608,7 +610,7 @@ namespace ZapIMEAccount
             return null;
         }
 
-        internal static void ParseCallback(string header, string host, string expectedState, out string code, out bool denied)
+        internal static void ParseCallback(string header, string host, string expectedState, out string code, out bool denied, string issuer = null)
         {
             code = null;
             denied = false;
@@ -642,6 +644,8 @@ namespace ZapIMEAccount
             string state, valueCode, error;
             if (!query.TryGetValue("state", out state) || state.Length != expectedState.Length ||
                 !IdentityWire.Equal(Encoding.UTF8.GetBytes(state), Encoding.UTF8.GetBytes(expectedState))) return;
+            string returnedIssuer;
+            if (issuer != null && query.TryGetValue("iss", out returnedIssuer) && returnedIssuer != issuer) return;
             bool hasCode = query.TryGetValue("code", out valueCode);
             bool hasError = query.TryGetValue("error", out error);
             if (hasCode == hasError) return;
@@ -678,7 +682,7 @@ namespace ZapIMEAccount
         }
 
         private static HttpReply Send(string method, Uri uri, string bearer, string device, byte[] body, string contentType,
-            int maxResponseBytes, CancellationToken cancel)
+            int maxResponseBytes, CancellationToken cancel, bool accountDisplay = false)
         {
             cancel.ThrowIfCancellationRequested();
             if (maxResponseBytes < 0 || maxResponseBytes > MaxBody || (body != null && body.Length > MaxBody) ||
@@ -703,6 +707,7 @@ namespace ZapIMEAccount
             request.AllowWriteStreamBuffering = false;
             if (bearer != null) request.Headers[HttpRequestHeader.Authorization] = "Bearer " + bearer;
             if (device != null) request.Headers["X-ZapIME-Device"] = device;
+            if (accountDisplay) request.Headers["X-ZapIME-Account-Display"] = "1";
             if (body != null) { request.ContentType = contentType; request.ContentLength = body.Length; }
             else if (method == "POST" || method == "PUT") request.ContentLength = 0;
             int expired = 0;
@@ -789,10 +794,17 @@ namespace ZapIMEAccount
         public LoginIdentity Login(string accessToken, CancellationToken cancel)
         {
             RequireAccessToken(accessToken);
-            var reply = Send("GET", ServerUri("/v1/account-login"), accessToken, null, null, null, 4096, cancel);
-            var data = SuccessfulJson(reply, 4096);
+            var reply = Send("GET", ServerUri("/v1/account-login"), accessToken, null, null, null, 4096, cancel,
+                config.ClientId == "zapime-native");
+            return ParseLoginReply(config, SuccessfulJson(reply, 4096));
+        }
+
+        internal static LoginIdentity ParseLoginReply(AccountConfig config, Dictionary<string,object> data)
+        {
             IdentityWire.ProtocolOne(data);
             var result = new LoginIdentity { AccountId = IdentityWire.Text(data, "account_id"), SubjectFingerprint = IdentityWire.Text(data, "subject_fingerprint") };
+            if (config.ClientId == "zapime-native" && data.ContainsKey("display_name"))
+                result.DisplayName = IdentityWire.Text(data,"display_name");
             result.Validate();
             return result;
         }
