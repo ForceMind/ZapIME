@@ -270,8 +270,12 @@ void settingsPages(HWND m,Wait wait,Pump pump,Button button,Confirm confirm){
     send(GetDlgItem(m,452),WM_GETTEXT,64,reinterpret_cast<LPARAM>(entered));
     expect(std::wstring(entered)==L"https://synthetic.example.test","account_server_address_entered");
     expect(IsWindowEnabled(GetDlgItem(m,456))&&!IsWindowEnabled(GetDlgItem(m,410)),"account_requires_detection_before_login");
-    button(m,411);
-    wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountStatus")==2;},"account_status_reread");
+    // S7's unconfigured page reloads through navigation. Cancel only appears during a switch.
+    page(2);
+    button(m,307);
+    wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountStatus")==2&&
+        prop(m,L"ZapIME.AccountPage")==8&&IsWindowVisible(GetDlgItem(m,452))&&
+        !IsWindowEnabled(GetDlgItem(m,410));},"account_status_reread");
     std::cout<<"PASS S7 native server address page and disabled login before detection\n";
 }
 template<class Key,class Pump,class Body,class Candidate,class Save>
