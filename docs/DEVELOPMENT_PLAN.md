@@ -2,7 +2,14 @@
 
 ## 内置账号 S1–S6
 
-已确认实施范围。当前为视觉确认阶段，[登录与注册](design/builtin-login-preview.png) 和 [后台与首次安装](design/builtin-admin-preview.png) 待确认。确认后绘制交互线稿，再确认后实现。紫色标记主要操作，绿色表示正常，红色突出封禁。图中示例使用合成数据。两端都提供注册和登录，返回目标取决于发起端。
+已确认[登录与注册](design/builtin-login-preview.png)和[后台与首次安装](design/builtin-admin-preview.png)两张效果图。[八页交互线稿 PDF](design/builtin-accounts-S1-S6.pdf) 待确认，确认后开始实现。紫色标记主要操作，绿色表示正常，红色突出敏感操作。示例均为合成数据，验收页仅说明要检查的内容。
+
+| 交互线稿 | 关键选择 |
+| --- | --- |
+| [01 注册登录](design/account-flow-01.png) · [02 密码找回](design/account-flow-02.png) | 两端均可注册登录。邮件不可用时由管理员协助，密码重置与同步密钥恢复分开。 |
+| [03 管理后台](design/account-flow-03.png) | 管理员重新验证后签发一次性设密入口。下线、封禁、解封分别确认并审计。 |
+| [04 双端回跳](design/account-flow-04.png) · [05 自动同步](design/account-flow-05.png) · [06 冲突与恢复](design/account-flow-06.png) | 两端独立勾选，未选时仅登录。冲突默认保留两个版本，缺原密钥且无法自动取回时才提示恢复。 |
+| [07 安装向导](design/account-flow-07.png) · [08 验收与交付](design/account-flow-08.png) | 首管由向导创建，开放注册和外部登录分别选择。完整验收后再交付命令。 |
 
 | 顺序 | 交付及验收 |
 | --- | --- |
