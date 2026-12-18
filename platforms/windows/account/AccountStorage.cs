@@ -79,15 +79,16 @@ namespace ZapIMEAccount
         private byte[] Load(string name)
         {
             byte[] bytes;
-            try { bytes = File.ReadAllBytes(Path.Combine(Root, name)); }
+            try { string path=Path.Combine(Root,name); AccountRoutes.SafePath(path); bytes=File.ReadAllBytes(path); }
             catch (FileNotFoundException) { return null; }
             catch (DirectoryNotFoundException) { return null; }
             return ProtectedData.Unprotect(bytes, Entropy(name), DataProtectionScope.CurrentUser);
         }
         private void Save(string name, byte[] value)
         {
-            Directory.CreateDirectory(Root);
             string path = Path.Combine(Root, name), tmp = path + ".tmp";
+            AccountRoutes.SafePath(path);AccountRoutes.SafePath(tmp);
+            Directory.CreateDirectory(Root);
             var bytes = ProtectedData.Protect(value, Entropy(name), DataProtectionScope.CurrentUser);
             using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
             {

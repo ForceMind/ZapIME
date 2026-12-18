@@ -92,7 +92,8 @@ class QuickClipboard {
                         }
                         value = engine ? engineRequest(engine, job.input) : Json{{"error", "search_engine"}};
                     } else {
-                        value = zaplib::request(std::move(job.input));
+                        const auto expected=job.config.is_string()?zaplib::fs::u8path(job.config.get<std::string>()):zaplib::fs::path{};
+                        value=zaplib::request(std::move(job.input),expected,true);
                     }
                 } catch(...) {
                     value = {{"error", "storage"}};
@@ -189,6 +190,7 @@ class QuickClipboard {
     uint64_t pendingRevision = 0;
     std::deque<Key> keys;
     Json config;
+    std::string profile;
     Font title, normal, detailFont;
     Worker worker;
     std::function<void(Json)> notify;
@@ -242,7 +244,7 @@ class QuickClipboard {
         const char *kind = tab == 2 ? "favorite" : "clip";
         const char *filter = tab == 1 ? "pinned" : "all";
         if(!worker.post({Job::list, session, request, {{"op","list"}, {"kind",kind},
-                         {"filter",filter}, {"query",zaplib::utf8(query)}, {"offset",start}, {"limit",pageSize}}, {}})) {
+                         {"filter",filter}, {"query",zaplib::utf8(query)}, {"offset",start}, {"limit",pageSize}}, profile})) {
             listBusy = false;
             listError = true;
         }
@@ -289,7 +291,7 @@ class QuickClipboard {
             requestList(0, false, true);
             return;
         }
-        pasteBusy = worker.post({Job::paste, session, 0, {{"op","get"}, {"id",entry.id}, {"rev",entry.revision}}, {}});
+        pasteBusy = worker.post({Job::paste, session, 0, {{"op","get"}, {"id",entry.id}, {"rev",entry.revision}}, profile});
         if(pasteBusy) {
             pendingId = entry.id;
             pendingRevision = entry.revision;
@@ -384,7 +386,9 @@ class QuickClipboard {
         pressed = none;
         listBusy = false;
         listError = result.value.contains("error");
-        if(listError) return;
+        if(listError){if(result.value.value("error","")=="account_changed")finish({{"kind","close"}});return;}
+        profile=result.value.value("_profile","");
+        if(profile.empty()){finish({{"kind","close"}});return;}
         const auto &rows = result.value.at("rows");
         total = result.value.at("total").get<int>();
         for(const auto &row : rows) {
@@ -442,6 +446,7 @@ class QuickClipboard {
     }
     void onPaste(const Json &value) {
         pasteBusy = false;
+        if(value.value("error","")=="account_changed"){finish({{"kind","close"}});return;}
         auto row = value.find("row");
         if(row == value.end() || row->value("id",std::string{}) != pendingId ||
            row->value<uint64_t>("rev",0) != pendingRevision) {
@@ -987,6 +992,7 @@ public:
         candidates.clear();
         status.clear();
         config = nullptr;
+        profile.clear();
         fallbackAscii.clear();
         pendingSuffix.clear();
         pendingId.clear();

@@ -45,10 +45,10 @@ public:
         }
         changed.notify_one();return true;
     }
-    Json bounded(Json op,int ms=10){
+    Json bounded(Json op,int ms=10,const fs::path &expected={}){
         auto promise=std::make_shared<std::promise<Json>>();
         auto result=promise->get_future();
-        if(post([op=std::move(op),promise]{promise->set_value(request(op));})&&
+        if(post([op=std::move(op),promise,expected]{promise->set_value(request(op,expected,true));})&&
            result.wait_for(std::chrono::milliseconds(ms))==std::future_status::ready)return result.get();
         return Json{{"error","storage"}};
     }
@@ -74,6 +74,7 @@ struct PersonalRows {
     };
     std::vector<Entry> entries;
     std::string code;
+    fs::path profile;
     uint64_t revision=0;
     bool available=false;
     size_t sentenceCount=0;
@@ -104,7 +105,7 @@ struct PersonalRows {
         return count;
     }
     void initialize(Json &state){
-        entries.clear();available=false;
+        entries.clear();available=false;profile.clear();
         code=normalized(state.value("code",""));
         auto &words=state.at("candidates");
         singles=state.contains("singles")?std::move(state.at("singles")):Json(nullptr);
@@ -125,7 +126,9 @@ struct PersonalRows {
     }
     void applyLookup(Json &state,const Json &result){
         if(result.contains("error"))return;
-        available=true;revision=result.at("version").get<uint64_t>();
+        profile=fs::u8path(result.value("_profile",""));
+        available=!profile.empty();if(!available)return;
+        revision=result.at("version").get<uint64_t>();
         std::vector<Entry> priority,recent;
         for(auto &row:result.at("rows")){
             auto value=row.at("text").get<std::string>();

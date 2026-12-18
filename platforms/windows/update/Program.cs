@@ -117,7 +117,7 @@ namespace ZapIME
                 {
                     case "--account": ZapIMEAccount.AccountServer.Run(); break;
                     case "--watch":
-                        if (File.Exists(Path.Combine(Home, "account-config.json")))
+                        if (Installation.AccountConfigured(Home))
                             Start(Path.Combine(Home, "ZapIMESetup.exe"), "--account");
                         Watch(updates); break;
                     case "--check": case "--download": case "--recover":

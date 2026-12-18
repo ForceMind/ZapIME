@@ -64,7 +64,7 @@ $common = @('/nologo','/platform:x64','/optimize+','/codepage:65001','/warnaserr
     '/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll',
     "$build\SetupBuild.cs","$src\Program.cs","$src\SetupForm.cs","$src\Installation.cs","$src\Feed.cs","$src\Updates.cs")
 $common += @('/r:System.Security.dll', "$account\Identity.cs", "$account\AccountServer.cs",
-    "$account\AccountWorker.cs", "$account\AccountStorage.cs", "$account\Transfer.cs")
+    "$account\AccountWorker.cs", "$account\AccountStorage.cs", "$account\AccountRoutes.cs", "$account\Transfer.cs")
 & $csc /target:winexe "/out:$dir\ZapIMESetup.exe" @common
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
 & $csc /target:exe /define:W7_TEST /main:ZapIME.Tests "/out:$build\ZapIMEUpdateTests.exe" @common "$src\FeedTests.cs" "$src\Tests.cs"

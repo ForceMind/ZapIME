@@ -34,6 +34,11 @@ namespace ZapIMEAccount
         {
             var config = AccountConfig.Parse(Encoding.UTF8.GetBytes(Configuration));
             ConfigurationAndCallback(config);
+            Check(AccountConfig.Native(" HTTPS://SYNC.EXAMPLE:443/ ").Server=="https://sync.example","canonical default port");
+            Check(AccountConfig.Native("https://sync.example:8443").Server=="https://sync.example:8443","explicit server port");
+            foreach(var invalid in new [] { "http://sync.example", "https://sync.example/user", "https://user@sync.example",
+                "https://sync.example/../", "https://sync.example/?x=y", "https://sync.example/#x" })
+                Reject(()=>AccountConfig.Native(invalid),"endpoint_invalid");
             var builtin = Configuration.Replace("https://id.example/issuer", "https://sync.example/account")
                 .Replace("desktop-client", "zapime-native")
                 .Replace("https://id.example/authorize", "https://sync.example/console/auth/authorize")

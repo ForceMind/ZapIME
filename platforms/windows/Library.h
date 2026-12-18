@@ -35,18 +35,55 @@ inline fs::path root(){
     }
     return dir;
 }
-inline Json request(Json op)noexcept{
+inline void safeLibraryDirectory(const fs::path &path){
+    DWORD attr=GetFileAttributesW(path.c_str());
+    if(attr==INVALID_FILE_ATTRIBUTES){
+        DWORD error=GetLastError();
+        if(error!=ERROR_PATH_NOT_FOUND&&error!=ERROR_FILE_NOT_FOUND)throw std::runtime_error("account directory");
+    }else if((attr&FILE_ATTRIBUTE_REPARSE_POINT)||!(attr&FILE_ATTRIBUTE_DIRECTORY))throw std::runtime_error("account directory");
+}
+inline fs::path database(){
+    auto dir=root()/L"windows";
+    safeLibraryDirectory(dir);
+    zapipc::Handle route(CreateFileW((dir/L"account-route.txt").c_str(),GENERIC_READ,
+        FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+    if(!route){
+        DWORD error=GetLastError();
+        if(error!=ERROR_PATH_NOT_FOUND&&error!=ERROR_FILE_NOT_FOUND)throw std::runtime_error("account route");
+    }else{
+        BY_HANDLE_FILE_INFORMATION info{};
+        if(!GetFileInformationByHandle(route.h,&info)||info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT||
+           info.nFileSizeHigh||info.nFileSizeLow<4||info.nFileSizeLow>130)throw std::runtime_error("account route");
+        std::string text(info.nFileSizeLow,'\0');DWORD read=0;
+        if(!ReadFile(route.h,&text[0],info.nFileSizeLow,&read,nullptr)||read!=info.nFileSizeLow)throw std::runtime_error("account route");
+        auto end=text.find('\n');
+        if(end==std::string::npos||text.back()!='\n')throw std::runtime_error("account route");
+        auto base=text.substr(0,end),active=text.substr(end+1,text.size()-end-2);
+        auto valid=[](const std::string &key){return key=="-"||(key.size()==64&&key.find_first_not_of("0123456789abcdef")==std::string::npos);};
+        if(!valid(base)||!valid(active))throw std::runtime_error("account route");
+        if(active!="-"&&active!=base){
+            dir/=L"accounts";safeLibraryDirectory(dir);
+            dir/=wide(active);safeLibraryDirectory(dir);
+            dir/=L"data";safeLibraryDirectory(dir);
+        }
+    }
+    return dir/L"library.sqlite3";
+}
+inline Json request(Json op,const fs::path &expected={},bool includeProfile=false)noexcept{
     try{
-        static thread_local const auto file=[]{
-            auto dir=root()/L"windows";
-            fs::create_directories(dir);
-            return (dir/L"library.sqlite3").u8string();
-        }();
-        op["db"]=file;
+        auto path=database();
+        if(!expected.empty()&&expected!=path)return Json{{"error","account_changed"}};
+        fs::create_directories(path.parent_path());
+        op["db"]=path.u8string();
         const auto input=op.dump();
         auto buffer=zapime_library(reinterpret_cast<const uint8_t*>(input.data()),input.size());
         struct Guard{ZapBuffer b; ~Guard(){zapime_buffer_free(b);}} guard{buffer};
-        if(buffer.data&&buffer.len)return Json::parse(buffer.data,buffer.data+buffer.len);
+        if(buffer.data&&buffer.len){
+            auto answer=Json::parse(buffer.data,buffer.data+buffer.len);
+            if(includeProfile&&database()!=path)return Json{{"error","account_changed"}};
+            if(includeProfile&&answer.is_object())answer["_profile"]=path.u8string();
+            return answer;
+        }
     }catch(...){}
     return Json{{"error","storage"}};
 }
