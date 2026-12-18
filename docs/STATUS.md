@@ -1,5 +1,7 @@
 # ZapIME 项目执行状态
 
+**W8 服务端** 从 `8e14764` 独立开发。已验证 PostgreSQL 合成账号的分类拉取、跨账户拒绝和 schema 6 历史迁移。完整服务 CI 待复核。操作与恢复要求见 [服务说明](../services/sync/README.md)。
+
 **服务器一键部署** 2026-11-25，Ubuntu amd64、arm64 已交付同一版本 `0.1.0-server-preview.45611015601.1` 的原生验收试装包，并回下载核对签名、镜像架构与摘要。正式签名发布及上海双机待验。[下载与证据](SERVER_DEPLOY.md#可下载的双架构试装包)
 
 **2026-11-24 A3** `58ccfc7` 的 API28 新版自动流程已通过。 `b223e5f` 已在 API35/36 通过真实 Chrome 回跳、系统文件选择器取消及选文件、错码拒绝、原密钥恢复后自动加密同步和独立客户端解密。Go PostgreSQL 和普通 API28/35/36 系统输入通过。正式 SSO、可信存量首次发布和实体双机仍待验收。[证据与真机步骤](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md)

@@ -68,7 +68,7 @@ func lockEnrollmentToken(ctx context.Context, tx *sql.Tx, issuer, tokenID string
 
 func reserveAutomaticToken(ctx context.Context, tx *sql.Tx, account string, proof oidcauth.Subject, hash [32]byte) error {
 	issuer, _, tokenID, expiresAt := proof.Claims()
-	if err := lockEnrollmentToken(ctx, tx, issuer, tokenID); err != nil {
+	if err := markLoginToken(ctx, tx, account, proof); err != nil {
 		return err
 	}
 	if !time.Now().Before(expiresAt) {

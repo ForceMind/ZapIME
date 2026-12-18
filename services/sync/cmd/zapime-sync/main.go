@@ -66,13 +66,16 @@ func run() error {
 	db.SetMaxOpenConns(16)
 	db.SetMaxIdleConns(4)
 	db.SetConnMaxLifetime(30 * time.Minute)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// The schema7 upgrade can reconstruct old object-backed history metadata.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	store := &syncapi.Store{DB: db, Objects: objects}
 	err = store.Migrate(ctx)
-	if err == nil {
-		err = store.CheckConfiguration(ctx)
-	}
 	cancel()
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		err = store.CheckConfiguration(ctx)
+		cancel()
+	}
 	if err != nil {
 		return errors.New("database_migration_failed")
 	}

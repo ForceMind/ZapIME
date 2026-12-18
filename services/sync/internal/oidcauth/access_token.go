@@ -36,7 +36,7 @@ func (p AccessPolicy) valid() bool {
 // authorization, and redemption of the token ID are separate checks.
 type Subject struct {
 	issuer, id, tokenID, audience string
-	expiresAt                     time.Time
+	expiresAt, issuedAt, authTime time.Time
 }
 
 func (s Subject) Claims() (issuer, id, tokenID string, expiresAt time.Time) {
@@ -45,10 +45,18 @@ func (s Subject) Claims() (issuer, id, tokenID string, expiresAt time.Time) {
 
 func (s Subject) Audience() string { return s.audience }
 
+// RecentAuthentication is checked again inside the account transaction. An
+// access token refreshed from an old OIDC session cannot authorize revocation.
+func (s Subject) RecentAuthentication(now time.Time) bool {
+	return !s.authTime.IsZero() && !s.authTime.After(s.issuedAt) && !s.authTime.After(now) &&
+		now.Sub(s.authTime) <= 5*time.Minute && now.Before(s.expiresAt)
+}
+
 type accessClaims struct {
 	jwt.Claims
-	ClientID string `json:"client_id"`
-	Scope    string `json:"scope"`
+	ClientID string           `json:"client_id"`
+	Scope    string           `json:"scope"`
+	AuthTime *jwt.NumericDate `json:"auth_time"`
 }
 
 func httpsIdentifier(value string) bool {
@@ -104,7 +112,11 @@ func VerifyAccessToken(policy AccessPolicy, keys jose.JSONWebKeySet, wire string
 	if !now.Before(expires) || !issued.Before(expires) || expires.Sub(issued) > policy.MaxLifetime {
 		return Subject{}, ErrInvalidAccessToken
 	}
-	return Subject{issuer: claims.Issuer, id: claims.Subject, tokenID: claims.ID, audience: policy.Audience, expiresAt: expires}, nil
+	proof := Subject{issuer: claims.Issuer, id: claims.Subject, tokenID: claims.ID, audience: policy.Audience, expiresAt: expires, issuedAt: issued}
+	if claims.AuthTime != nil {
+		proof.authTime = claims.AuthTime.Time()
+	}
+	return proof, nil
 }
 
 func verificationKey(key jose.JSONWebKey) *rsa.PublicKey {

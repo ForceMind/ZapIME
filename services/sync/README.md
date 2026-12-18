@@ -8,7 +8,11 @@
 
 新增 `GET/PUT /v1/key-descriptor`：owner在空历史账号上明确登记一次 `{version:1,key_id,material_sha256}`；相同描述符重试幂等，不同描述符拒绝。member只能读取和核对。描述符不含根密钥、恢复码或恢复包，不会自动创建客户端材料或配对。登记后的新Push必须使用同key ID，旧API不能绕过登记写入另一套key。已有历史但没有描述符的账号保留旧v1操作兼容，但不能自动登记新根；legacy迁移、密钥轮换和客户端HTTP编排仍未完成。
 
-服务端数据库升级为 schema6，新增账号封禁、浏览器会话、查看审计及受保护的显式托管材料，旧版二进制拒绝打开。升级前保存成套备份。R2 对象 `storage_version=2`、客户端 SQLite 和 HTTP 协议 v1 保持原格式。密钥身份接口见[密钥身份说明](../../docs/SYNC_KEY_DESCRIPTOR.md)。
+schema 7 在 schema 6 的账号封禁、浏览器会话、查看审计和托管材料之上，为操作增加类别索引和身份令牌使用记录。升级前保存成套备份。升级会读取旧对象校验类别，缺失或损坏则回滚。恢复旧库先导入对象再迁移，禁止直接降级。R2 对象 `storage_version=2`、客户端 SQLite 和原 HTTP v1 保持原格式。密钥身份接口见[密钥身份说明](../../docs/SYNC_KEY_DESCRIPTOR.md)。
+
+W8 使用 `GET /v1/changes/scoped?kind=1&after=0&limit=50`。1、3、4 分别对应个人词库、短语和收藏。每类有独立的 after、next_cursor、head，记录 revision 仍为账号全局修订。客户端不得把分类游标用于旧接口。
+
+`POST /v1/account/devices/revoke` 同时检查 X-ZapIME-Device 的本机令牌和 Authorization Bearer 中重新登录的 OIDC 访问令牌。请求体为目标 device_id。OIDC 需提供最近五分钟的 auth_time 和新 jti，直接用于本次撤销。只可撤销本账号其他普通设备，拒绝本人当前设备、所有者和跨账号操作。响应中断先重读设备列表。
 
 A3 预置身份由管理员在服务运行环境内用 `zapime-sync bind-oidc-subject <account-uuid> <issuer> <subject>` 绑定到现有账号。参数是事先核实的签发者与主体，邮箱仅用于展示。相同绑定允许重试，改绑已关联主体会拒绝。映射表随 PostgreSQL 完整备份保存。[A3 执行记录](../../docs/ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md)
 

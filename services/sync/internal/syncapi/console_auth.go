@@ -327,6 +327,9 @@ func (s *Store) createConsoleSession(ctx context.Context, proof oidcauth.Subject
 		return "", err
 	}
 	defer tx.Rollback()
+	if err = markLoginToken(ctx, tx, account, proof); err != nil {
+		return "", err
+	}
 	session, err := randomConsoleSecret()
 	if err != nil {
 		return "", err
