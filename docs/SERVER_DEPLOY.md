@@ -5,10 +5,10 @@
 登录全新的 Linux 服务器，在交互式 SSH 的 Bash 终端执行。需 curl、sha256sum、root 或 sudo，以及访问 GitHub 和构建依赖的网络。已有其他版本请走升级流程。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/c5571edb52c7189a5cbf32eca9546b71b64dc141/deploy/install-online.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/d1cb0d2eaf7d3e153f400fc8994358cab707b02a/deploy/install-online.sh)
 ```
 
-入口 `c5571ed` 固定下载 [8c0b272 安装脚本](https://github.com/ForceMind/ZapIME/blob/8c0b272c516a7078cb2d38b66f141b4572714127/deploy/install.sh)，校验 SHA-256 后在服务器构建。已回读公开脚本并验证摘要不符时拒绝执行。[amd64 和 arm64 隔离安装记录](https://github.com/ForceMind/ZapIME/actions/runs/50343059275) 使用 MinIO 和测试域名。
+入口 `d1cb0d2` 固定下载 [f3e44c5 安装脚本](https://github.com/ForceMind/ZapIME/blob/f3e44c56ae6bb641c73326e06decc34f87cab468/deploy/install.sh)，校验 SHA-256 后在服务器构建。已回读公开脚本并验证摘要不符时拒绝执行。[amd64 和 arm64 隔离安装记录](https://github.com/ForceMind/ZapIME/actions/runs/50378155123) 使用 MinIO 和测试域名。
 
 1. 准备可用的 Linux amd64 或 arm64 主机、独立同步域名和私有 R2 桶。向导会询问 Cloudflare 账号 ID、桶名、区域和桶级读写凭据。不要把凭据发给其他人。
 2. 在 SSH 里执行固定版安装入口。选择 Caddy 时让域名指向服务器并开放 80 和 443。选择 Cloudflare Tunnel 时，把同一主机名映射至 `http://127.0.0.1:8787`，保留 `/console/`、`/v1/` 和 `/.well-known/` 路由。可复用已有连接器。
