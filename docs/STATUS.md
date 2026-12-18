@@ -1,6 +1,12 @@
 # ZapIME 项目执行状态
 
+<a id="w8-results"></a>
+
 ## 2026-12-18 · Windows W8
+
+`5dd0f93` 的 [Windows 原生验收](https://github.com/ForceMind/ZapIME/actions/runs/50234048852/job/154930659789) 通过。覆盖临时用户的安装、切换、回退、四模型、整句上屏、剪贴板清空保留收藏、未配置账户页、短语保存查询及合成账户流程。上一次清空超时未复现，未确认根因。[Windows、Linux、macOS 共享核心](https://github.com/ForceMind/ZapIME/actions/runs/50234048919) 均通过。[开发包](https://github.com/ForceMind/ZapIME/actions/runs/50234048852/artifacts/17199640207) 不包含正式服务配置。
+
+服务端独立分支的 [Actions](https://github.com/ForceMind/ZapIME/actions/runs/50229431519) 未能检出 VoiceKey 子模块。Windows 分支自带的旧服务在 [Go 漏洞检查](https://github.com/ForceMind/ZapIME/actions/runs/50234048868/job/154930660062) 失败，不能用于验收 #140。两处均保留门禁。服务端尚未完成竞态、真实 S3 兼容存储和安装升级联验。
 
 从四模型分支 `4500874` 继续。[交互与进度](DEVELOPMENT_PLAN.md#windows-w8) · [配置和验收](WINDOWS_NATIVE.md#w8)。服务端草稿 [#140](https://github.com/ForceMind/ZapIME/pull/140) 的 `efac788` 已推送，尚未部署。未替换本机输入法。
 

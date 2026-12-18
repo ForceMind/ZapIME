@@ -53,7 +53,7 @@ W1–W3、W4 个人词库和 W5 本地剪贴板已通过 Windows Actions 及本�
 
 1. 已核对 Windows、服务协议和线稿，已引入既有同步库及设计原稿。
 2. 已实现本人登录、分类传输与回执、账户绑定、设备撤销、冲突副本、恢复和六个界面。独立后台与真实 SQLite 的合成账户测试通过。网络身份由合成提供方替代。
-3. 验证中。服务端独立分支见 [PR #140](https://github.com/ForceMind/ZapIME/pull/140)。隔离 PostgreSQL 已验证，服务 Actions 在检出语音依赖时中断。继续 Windows 工程回归并同步草稿分支。未授权部署或改装本机。
+3. Windows 隔离验收通过并已同步 [PR #141](https://github.com/ForceMind/ZapIME/pull/141)。服务端 [PR #140](https://github.com/ForceMind/ZapIME/pull/140) 已验证隔离 PostgreSQL，完整服务 CI 受阻。[证据与未验范围](STATUS.md#w8-results)。下一步须先处理服务 CI 的检出和 Go 版本，再接正式 OIDC、浏览器及两台设备。未部署或改装本机。
 
 <a id="windows-w7"></a>
 
