@@ -22,6 +22,7 @@ type API struct {
 	AllowAutomaticEnrollment bool
 	slots                    chan struct{}
 	oidc                     *oidcauth.Verifier
+	local                    *localProvider
 }
 
 func NewAPI(store *Store) *API { return NewAPIWithOIDC(store, nil) }
@@ -103,6 +104,14 @@ func (api *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	if r.URL.Path == "/.well-known/assetlinks.json" && (r.Method == "GET" || r.Method == "HEAD") && api.local != nil && len(api.local.links) > 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method == "GET" {
+			_, _ = w.Write(api.local.links)
+		}
+		return
+	}
 	if r.URL.Path == "/console" || strings.HasPrefix(r.URL.Path, "/console/") {
 		api.consoleHTTP(ctx, w, r)
 		return
@@ -158,7 +167,7 @@ func (api *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, state)
 	case (r.URL.Path == "/v1/key-descriptor" || r.URL.Path == "/v1/key-descriptor/initialize") && r.Method == http.MethodPut:
 		initialize := r.URL.Path == "/v1/key-descriptor/initialize"
-		if initialize && (api.oidc == nil || !api.AllowAutomaticEnrollment) {
+		if initialize && ((api.oidc == nil && api.local == nil) || !api.AllowAutomaticEnrollment) {
 			write(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}

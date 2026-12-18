@@ -22,6 +22,9 @@ func (api *API) consoleHTTP(ctx context.Context, w http.ResponseWriter, r *http.
 		http.NotFound(w, r)
 		return
 	}
+	if api.local != nil && api.serveLocal(ctx, w, r) {
+		return
+	}
 	if api.serveConsoleAuth(ctx, w, r) {
 		return
 	}

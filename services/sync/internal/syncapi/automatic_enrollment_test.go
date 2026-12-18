@@ -46,8 +46,13 @@ func newAutomaticInstallation(t *testing.T) automaticInstallation {
 
 func (installation automaticInstallation) request(t *testing.T, account, subject, access, name string) automaticEnrollmentRequest {
 	t.Helper()
-	fingerprint := enrollmentHash("zapime-auto-device-v1", enrollmentIssuer, enrollmentResource, account, installation.device,
-		accountLoginFingerprint(enrollmentIssuer, subject, enrollmentResource, account), name, string(installation.publicKey), string(installation.hash))
+	return installation.requestAt(t, account, subject, access, name, enrollmentIssuer, enrollmentResource)
+}
+
+func (installation automaticInstallation) requestAt(t *testing.T, account, subject, access, name, issuer, resource string) automaticEnrollmentRequest {
+	t.Helper()
+	fingerprint := enrollmentHash("zapime-auto-device-v1", issuer, resource, account, installation.device,
+		accountLoginFingerprint(issuer, subject, resource, account), name, string(installation.publicKey), string(installation.hash))
 	accessHash := sha256.Sum256([]byte(access))
 	digest := enrollmentHash("zapime-auto-device-sign-v1", string(fingerprint[:]), string(accessHash[:]))
 	signature, err := ecdsa.SignASN1(rand.Reader, installation.key, digest[:])

@@ -17,7 +17,7 @@ type accountLoginIdentity struct {
 }
 
 func (api *API) accountLogin(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	if api.oidc == nil || r.Method != http.MethodGet {
+	if (api.oidc == nil && api.local == nil) || r.Method != http.MethodGet {
 		write(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
 	}
@@ -30,7 +30,7 @@ func (api *API) accountLogin(ctx context.Context, w http.ResponseWriter, r *http
 		failure(w, err)
 		return
 	}
-	proof, err := api.oidc.Verify(token, time.Now())
+	proof, err := api.verifyLogin(ctx, token, time.Now())
 	if err != nil {
 		failure(w, ErrUnauthorized)
 		return
@@ -92,7 +92,7 @@ func (api *API) deviceEnrollment(ctx context.Context, w http.ResponseWriter, r *
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	proof, err := api.oidc.Verify(token, time.Now())
+	proof, err := api.verifyExternal(ctx, token, time.Now())
 	if err != nil {
 		failure(w, ErrUnauthorized)
 		return

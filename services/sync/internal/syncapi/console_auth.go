@@ -52,6 +52,9 @@ func NewConsoleFromEnv(_ *Store, verifier *oidcauth.Verifier) (*Console, error) 
 	}
 	c := &Console{Origin: origin, AuthorizationEndpoint: os.Getenv("ZAPIME_CONSOLE_AUTHORIZATION_ENDPOINT"), TokenEndpoint: os.Getenv("ZAPIME_CONSOLE_TOKEN_ENDPOINT"), ClientID: os.Getenv("ZAPIME_OIDC_CLIENT_ID"), ClientSecret: os.Getenv("ZAPIME_CONSOLE_CLIENT_SECRET"), Audience: os.Getenv("ZAPIME_OIDC_AUDIENCE"), Verifier: verifier, Admins: make(map[string]bool), PasswordResetEndpoint: os.Getenv("ZAPIME_CONSOLE_PASSWORD_RESET_ENDPOINT"), PasswordResetToken: os.Getenv("ZAPIME_CONSOLE_PASSWORD_RESET_TOKEN")}
 	u, err := url.Parse(origin)
+	if os.Getenv("ZAPIME_BUILTIN_ACCOUNTS") == "1" && verifier == nil && err == nil && consoleHTTPS(origin) && u.Path == "" && c.AuthorizationEndpoint == "" && c.TokenEndpoint == "" {
+		return c, nil
+	}
 	if err != nil || !consoleHTTPS(origin) || u.Path != "" || verifier == nil || c.ClientID == "" || !consoleHTTPS(c.Audience) || !consoleHTTPS(c.AuthorizationEndpoint) || !consoleHTTPS(c.TokenEndpoint) || (c.PasswordResetEndpoint == "") != (c.PasswordResetToken == "") || (c.PasswordResetEndpoint != "" && !consoleHTTPS(c.PasswordResetEndpoint)) {
 		return nil, oidcauth.ErrConfiguration
 	}
@@ -162,7 +165,16 @@ func (api *API) serveConsoleAuth(ctx context.Context, w http.ResponseWriter, r *
 		if api.Console.PasswordResetEndpoint == "" {
 			reason = "password_reset_provider_not_configured"
 		}
-		write(w, 200, map[string]any{"account_id": actor.AccountID, "display_name": actor.AccountID, "admin": actor.Admin, "csrf_token": csrf, "password_reset_available": api.Console.PasswordResetEndpoint != "", "password_reset_reason": reason})
+		if api.local != nil && actor.Issuer == api.local.issuer {
+			a, e := api.Store.LocalAccountByID(ctx, actor.AccountID)
+			if e != nil {
+				failure(w, e)
+				break
+			}
+			write(w, 200, map[string]any{"account_id": actor.AccountID, "display_name": a.Username, "username": a.Username, "admin": actor.Admin, "local": true, "device_id": actor.Device.DeviceID, "email_present": a.Email != "", "email_verified": a.EmailVerified, "csrf_token": csrf, "password_reset_available": true, "password_reset_reason": ""})
+			break
+		}
+		write(w, 200, map[string]any{"account_id": actor.AccountID, "display_name": actor.AccountID, "local": false, "admin": actor.Admin, "csrf_token": csrf, "password_reset_available": api.Console.PasswordResetEndpoint != "", "password_reset_reason": reason})
 	case "/console/auth/logout":
 		actor, err := api.consoleActor(ctx, w, r, true)
 		if r.Method != http.MethodPost {
@@ -388,6 +400,13 @@ func (api *API) consoleActor(ctx context.Context, _ http.ResponseWriter, r *http
 	actor.Device.AccountID = actor.AccountID
 	actor.Device.Role = "member"
 	actor.Admin = api.Console.Admins[actor.Issuer+"\x00"+actor.Subject]
+	if api.local != nil && actor.Issuer == api.local.issuer {
+		a, e := api.Store.LocalAccountByID(ctx, actor.AccountID)
+		if e != nil || a.Subject != actor.Subject {
+			return ConsoleActor{}, ErrUnauthorized
+		}
+		actor.Admin = a.Admin
+	}
 	if r.URL.Path != "/console/api/session" && r.Header.Get("X-Console-Account-ID") != actor.AccountID {
 		return ConsoleActor{}, ErrUnauthorized
 	}
@@ -419,6 +438,9 @@ func (api *API) consoleLock(ctx context.Context, actor ConsoleActor, target stri
 		return nil, 0, ErrUnauthorized
 	}
 	admin := api.Console.Admins[actor.Issuer+"\x00"+actor.Subject]
+	if api.local != nil && actor.Issuer == api.local.issuer {
+		admin = actor.Admin
+	}
 	if target != actor.AccountID && (!admin || mutation) {
 		return nil, 0, ErrForbidden
 	}
@@ -450,7 +472,12 @@ func (api *API) consoleLock(ctx context.Context, actor ConsoleActor, target stri
 			head = revision
 		}
 	}
-	if err = requireConsoleActor(ctx, tx, actor); err != nil {
+	if admin && api.local != nil && actor.Issuer == api.local.issuer {
+		err = requireLocalAdmin(ctx, tx, actor)
+	} else {
+		err = requireConsoleActor(ctx, tx, actor)
+	}
+	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
 	}

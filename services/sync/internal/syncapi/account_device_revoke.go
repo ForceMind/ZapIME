@@ -11,7 +11,7 @@ import (
 )
 
 func (api *API) accountDeviceRevoke(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	if api.oidc == nil || r.Method != http.MethodPost {
+	if (api.oidc == nil && api.local == nil) || r.Method != http.MethodPost {
 		write(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
 	}
@@ -25,7 +25,7 @@ func (api *API) accountDeviceRevoke(ctx context.Context, w http.ResponseWriter, 
 		failure(w, ErrUnauthorized)
 		return
 	}
-	proof, err := api.oidc.Verify(access, time.Now())
+	proof, err := api.verifyLogin(ctx, access, time.Now())
 	if err != nil || !proof.RecentAuthentication(time.Now()) {
 		failure(w, ErrUnauthorized)
 		return
@@ -115,6 +115,11 @@ func (s *Store) revokeAccountDevice(ctx context.Context, actor Identity, proof o
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zapime_oidc_subjects
         WHERE account_id=$1 AND issuer=$2 AND subject=$3)`, actor.AccountID, issuer, subject).Scan(&bound); err != nil {
 		return err
+	}
+	if epoch, local := proof.LocalEpoch(); local {
+		if err = checkLocalEpochTx(ctx, tx, issuer, subject, epoch); err != nil {
+			return err
+		}
 	}
 	if !bound {
 		return ErrUnauthorized

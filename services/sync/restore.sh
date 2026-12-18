@@ -20,6 +20,9 @@ DO $$ BEGIN
       WHERE id IN (SELECT device_id FROM zapime_console_sessions);
     DELETE FROM zapime_console_sessions;
     DELETE FROM zapime_console_logins;
+    IF to_regclass('\''public.zapime_local_tokens'\'') IS NOT NULL THEN
+      DELETE FROM zapime_local_tokens;
+    END IF;
   END IF;
 END $$;' >/dev/null
 refs=$("${compose[@]}" exec -T db psql -U zapime -d zapime -Atc "SELECT count(*) FROM zapime_operations WHERE change->>'storage_version'='2'")
