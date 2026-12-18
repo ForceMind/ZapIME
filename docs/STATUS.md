@@ -1,6 +1,8 @@
 # ZapIME 项目执行状态
 
-**W8 服务端** 从 `8e14764` 独立开发。已验证 PostgreSQL 合成账号的分类拉取、跨账户拒绝和 schema 6 历史迁移。完整服务 CI 待复核。操作与恢复要求见 [服务说明](../services/sync/README.md)。
+**2026-12-18 · W8 服务端** 从 `8e14764` 独立开发。[草稿 #140](https://github.com/ForceMind/ZapIME/pull/140) 的 `efac788` 已在隔离 PostgreSQL 17.12 运行 Go 测试，分类拉取、跨账户拒绝、重新认证、防重放、schema 6 历史迁移和升级前令牌拒绝均通过。对象测试使用合成实现。本机未开竞态检测，外部身份、Rust 互通及 S3 用例跳过。
+
+[服务 CI](https://github.com/ForceMind/ZapIME/actions/runs/50229431519/job/154915687644) 在检出 VoiceKey 依赖时中断。须处理检出问题并核对 Go 工具链，再验证竞态、S3、互通及安装升级。未调整工作流、部署或签发服务器包。操作与恢复见 [服务说明](../services/sync/README.md)，Windows 接入见 [草稿 #141](https://github.com/ForceMind/ZapIME/pull/141)。
 
 **服务器一键部署** 2026-11-25，Ubuntu amd64、arm64 已交付同一版本 `0.1.0-server-preview.45611015601.1` 的原生验收试装包，并回下载核对签名、镜像架构与摘要。正式签名发布及上海双机待验。[下载与证据](SERVER_DEPLOY.md#可下载的双架构试装包)
 
