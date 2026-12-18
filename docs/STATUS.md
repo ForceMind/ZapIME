@@ -4,6 +4,8 @@
 
 ## 2026-12-18 · Windows W8
 
+`f2f6f86` 的 [Windows 完整复测](https://github.com/ForceMind/ZapIME/actions/runs/50236966824/job/154940164233) 通过。RichEdit 上下文排序、候选与上屏、清空临时记录保留收藏、账户与短语、四模型升级和清理均通过。[三个平台共享核心](https://github.com/ForceMind/ZapIME/actions/runs/50236966849) 通过。[x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/50236966824/artifacts/17199783089) 未配置正式服务，登录按钮禁用。联网身份与服务器响应仍使用合成夹具，未部署、未改装本机。
+
 仅改文档的 `f594bc3` [首次复测及重跑](https://github.com/ForceMind/ZapIME/actions/runs/50235012116) 分别在编辑器候选窗和清空临时记录后失败。后者数据库为临时 0、收藏 1，原管理窗口已失效。隔离桌面合成操作未复现。将确认动作排到按钮消息返回后，避免在点击栈里销毁控件，并在超时时读取原进程退出码。尚未确认两次失败的根因。
 
 `5dd0f93` 的 [Windows 原生验收](https://github.com/ForceMind/ZapIME/actions/runs/50234048852/job/154930659789) 通过。覆盖临时用户的安装、切换、回退、四模型、整句上屏、剪贴板清空保留收藏、未配置账户页、短语保存查询及合成账户流程。上一次清空超时未复现，未确认根因。[Windows、Linux、macOS 共享核心](https://github.com/ForceMind/ZapIME/actions/runs/50234048919) 均通过。[开发包](https://github.com/ForceMind/ZapIME/actions/runs/50234048852/artifacts/17199640207) 不包含正式服务配置。
