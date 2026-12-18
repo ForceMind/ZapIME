@@ -2,6 +2,7 @@
 "use strict";
 (() => {
   const API = "/console/api";
+  const LOCAL = API + "/local";
   const messages = {
     unauthorized: "会话已失效，请重新登录。", forbidden: "没有此操作的权限。",
     account_banned: "此账号已被封禁，暂时无法访问用户中心或云同步。",
@@ -16,7 +17,10 @@
     csrf_failed: "页面验证已失效，请重新载入后再操作。",
     record_expired: "这条剪贴板已过期，请重新载入列表。",
     record_deleted: "这条资料已删除，请重新载入列表。",
-    not_found: "这条资料已不存在，请重新载入列表。"
+    not_found: "这条资料已不存在，请重新载入列表。",
+    username_taken: "此用户名已被使用，请换一个用户名。",
+    email_already_verified: "此邮箱已被其他账号验证，请联系管理员。",
+    limit_reached: "操作频率过高，请稍后再试。"
   };
   class APIError extends Error {
     constructor(status, code) { super(messages[code] || (status === 409 ? messages.conflict : status === 410 ? messages.record_expired : "请求失败，请稍后重试。")); this.status = status; this.code = code; }
@@ -60,10 +64,27 @@
   const adminMode = location.pathname.startsWith("/console/admin");
   const gate = newGate();
   const accountsGate = newGate();
+  const configGate = newGate();
+  const devicesGate = newGate();
+  const authTokenPattern = /^[A-Za-z0-9_-]{43}$/;
+  const queryRequest = new URLSearchParams(location.search || "").getAll("request");
+  const nativeRequest = queryRequest.length === 1 && authTokenPattern.test(queryRequest[0]) ? queryRequest[0] : "";
+  const invalidRequest = queryRequest.length > 0 && !nativeRequest;
+  const tokenParams = new URLSearchParams((location.hash || "").replace(/^#/, ""));
+  let linkMode = "";
+  let authToken = "";
+  for (const mode of ["reset", "verify"]) {
+    if (!tokenParams.has(mode)) continue;
+    linkMode = mode;
+    if (tokenParams.size === 1 && tokenParams.getAll(mode).length === 1 && authTokenPattern.test(tokenParams.get(mode))) authToken = tokenParams.get(mode);
+  }
+  if (linkMode && typeof history !== "undefined") history.replaceState(null, "", location.pathname + (location.search || ""));
   let expiryTimer;
   let searchTimer;
   const uncertainAccounts = new Map();
-  const state = { session: null, kind: "dictionary", rows: [], accounts: [], account: null, next: "", accountNext: "", loading: false, error: "", notice: "", editor: null, confirm: null, busy: false, unknown: false, unknownAction: "", keyRequired: false, keyState: "available", filter: "", accountsLoading: false, accountsError: "", started: false };
+  const state = { session: null, kind: "dictionary", rows: [], accounts: [], account: null, next: "", accountNext: "", loading: false, error: "", notice: "", editor: null, confirm: null, busy: false, unknown: false, unknownAction: "", keyRequired: false, keyState: "available", filter: "", accountsLoading: false, accountsError: "", started: false,
+    config: null, configLoading: false, configError: "", authMode: linkMode || "login", authLogin: "", authEmail: "",
+    security: false, localPanel: null, resetURL: "", resetFor: "", resetTarget: "", devices: [], devicesVisible: false, devicesLoading: false, devicesError: "" };
   function el(tag, attrs = {}, ...children) {
     const node = document.createElement(tag);
     for (const [key, value] of Object.entries(attrs)) {
@@ -83,26 +104,170 @@
   const btn = (text, click, cls = "", disabled = false, attrs = {}) => el("button", { type: "button", class: cls, onclick: click, disabled, "data-focus": typeof text === "string" ? text : undefined, ...attrs }, text);
   function dateText(value) { const d = new Date(value); return Number.isNaN(d.getTime()) ? "未知" : new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(d); }
   function accountID(account) { return account.account_id; }
-  function accountName(account) { return account.display_name || account.account_id; }
+  function accountName(account) { return account.username || account.display_name || account.account_id; }
   function errorText(error) { return error instanceof APIError ? error.message : "网络连接中断或响应超时，请检查连接后重试。"; }
   function authenticated(path, options = {}) { return request(path, { ...options, account: state.session?.account_id }); }
   function clearPrivate() {
     clearTimeout(expiryTimer); clearTimeout(searchTimer);
-    gate.advance(); accountsGate.advance(); state.rows = []; state.accounts = []; state.account = null; state.editor = null; state.confirm = null; state.next = ""; state.accountNext = ""; state.filter = ""; state.keyRequired = false; state.notice = ""; state.error = ""; state.unknown = false; state.unknownAction = ""; state.busy = false; state.loading = false; state.accountsLoading = false;
+    gate.advance(); accountsGate.advance(); devicesGate.advance(); configGate.advance(); state.rows = []; state.accounts = []; state.account = null; state.editor = null; state.confirm = null; state.next = ""; state.accountNext = ""; state.filter = ""; state.keyRequired = false; state.notice = ""; state.error = ""; state.unknown = false; state.unknownAction = ""; state.busy = false; state.loading = false; state.accountsLoading = false;
+    state.security = false; state.localPanel = null; state.resetURL = ""; state.resetFor = ""; state.resetTarget = ""; state.devices = []; state.devicesVisible = false; state.devicesLoading = false; state.devicesError = ""; state.configLoading = false;
     state.checking = false; state.checkError = ""; state.inflightAction = ""; state.keyState = "available"; uncertainAccounts.clear();
     state.suspended = document.visibilityState === "hidden";
   }
   function authFailure(error) {
     if (!(error instanceof APIError) || ![401, 403].includes(error.status)) return false;
     const text = error.code === "account_banned" || error.code === "banned" ? messages.account_banned : error.status === 401 ? messages.unauthorized : "页面验证或访问权限已失效，请重新登录。";
-    clearPrivate(); state.session = null; state.error = text; render(); return true;
+    const legacy = state.session && state.session.local === undefined;
+    clearPrivate(); state.session = null; state.authMode = "login"; state.error = text;
+    if (legacy && !state.config) state.config = legacyConfig();
+    render(); if (!state.config) loadConfig(); return true;
+  }
+  // Password confirmation and an expired browser session share HTTP 401.
+  // Verify the live session before retaining any protected DOM or draft.
+  async function sensitiveFailure(error, generation) {
+    if (!(error instanceof APIError)) return false;
+    if (error.status === 403) return authFailure(error);
+    if (error.status !== 401) return false;
+    const previous = state.session;
+    state.checking = true; render();
+    try {
+      const current = await request(API + "/session");
+      if (!gate.current(generation)) return true;
+      state.checking = false;
+      if (current.account_id === previous.account_id && current.csrf_token === previous.csrf_token && current.admin === previous.admin) {
+        state.session = current; return false;
+      }
+      clearPrivate(); state.session = current;
+      if (adminMode && !current.admin) { state.session = null; state.error = messages.forbidden; render(); return true; }
+      if (adminMode) await loadAccounts(); else await loadRows();
+      return true;
+    } catch (checkError) {
+      if (!gate.current(generation) || authFailure(checkError)) return true;
+      state.checking = false; state.busy = false; state.inflightAction = "";
+      state.checkError = "暂时无法核对当前登录会话，资料已收起，请重试。"; render(); return true;
+    }
   }
   function announce(message) { state.notice = message; }
   function navigate(kind) {
     if (state.busy || state.checking || state.checkError || state.suspended) return;
-    state.kind = kind; state.editor = null; state.confirm = null; state.notice = "";
+    state.kind = kind; state.editor = null; state.confirm = null; state.notice = ""; state.security = false; state.localPanel = null; state.resetURL = "";
+    devicesGate.advance(); state.devices = []; state.devicesVisible = false; state.devicesLoading = false;
     if (!adminMode || !state.unknown) { state.error = ""; state.unknown = false; }
     loadRows();
+  }
+  function legacyConfig() {
+    return { enabled: false, registration_open: false, oidc_available: true, oidc_enabled: true, mail_enabled: false, client: "" };
+  }
+  async function loadConfig() {
+    const generation = configGate.advance();
+    state.configLoading = true; state.configError = ""; render();
+    try {
+      const config = await request(LOCAL + "/config" + (nativeRequest ? "?request=" + encodeURIComponent(nativeRequest) : ""));
+      if (!configGate.current(generation)) return;
+      if (!["enabled", "registration_open", "oidc_available", "oidc_enabled", "mail_enabled"].every((key) => typeof config[key] === "boolean") ||
+          !["", "windows", "android"].includes(config.client) || Boolean(config.client) !== Boolean(nativeRequest)) throw new APIError(502, "invalid_response");
+      state.config = config;
+    } catch (error) {
+      if (!configGate.current(generation)) return;
+      if (!nativeRequest && error instanceof APIError && error.status === 404) state.config = legacyConfig();
+      else { state.config = null; state.configError = nativeRequest ? "登录请求已失效或暂时不可用。请回到输入法重新发起登录。" : "暂时无法读取站点的登录配置，请检查连接后重试。"; }
+    }
+    if (!configGate.current(generation)) return;
+    state.configLoading = false; render();
+  }
+  function localError(error) {
+    if (!(error instanceof APIError)) return errorText(error);
+    if (error.status === 401) return "账号或密码不正确，或验证已失效，请重新核对。";
+    if (error.status === 429) return messages.limit_reached;
+    if (error.status === 410) return "此入口已过期或使用过，请重新申请。";
+    if (error.code === "username_taken" || error.code === "email_already_verified") return messages[error.code];
+    if (error.status === 409) return "当前账号或设置状态已变化，请核对后重试。";
+    return errorText(error);
+  }
+  function validPassword(password) {
+    return [...password].length >= 12 && [...password].length <= 128 && new TextEncoder().encode(password).length <= 512 && !password.includes("\u0000");
+  }
+  function validUsername(username) { return /^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$/.test(username); }
+  function inputValue(id) { return document.getElementById(id)?.value || ""; }
+  function localView(mode) {
+    if (state.busy) return;
+    gate.advance(); state.authMode = mode; state.error = ""; state.notice = "";
+    if (!["reset", "verify"].includes(mode)) { authToken = ""; linkMode = ""; }
+    render();
+  }
+  function safeNativeRedirect(value) {
+    if (typeof value !== "string" || !nativeRequest) return null;
+    try {
+      const u = new URL(value);
+      if (u.username || u.password || u.hash) return null;
+      if (state.config.client === "windows" && u.protocol === "http:" && u.hostname === "127.0.0.1" && Number(u.port) >= 1024 && u.pathname === "/callback") return u.href;
+      if (state.config.client === "android" && u.origin === location.origin && u.protocol === "https:" && u.pathname === "/account-login/callback") return u.href;
+    } catch { }
+    return null;
+  }
+  async function submitLogin(event) {
+    event.preventDefault();
+    if (state.busy || state.configLoading || !state.config?.enabled || invalidRequest) return;
+    const mode = state.authMode;
+    if (!["login", "register", "forgot", "reset", "verify"].includes(mode)) return;
+    const login = inputValue("local-login").trim();
+    const password = inputValue("local-password");
+    const email = inputValue("local-email").trim();
+    let body;
+    if (mode === "login") {
+      state.authLogin = login;
+      if (!login || !password) { state.error = "请填写账号和密码。"; render(); return; }
+      body = { login, password };
+    } else if (mode === "register") {
+      if (!state.config.registration_open || adminMode) return;
+      state.authLogin = login; state.authEmail = email;
+      if (!validUsername(login)) { state.error = "用户名须为 3–64 位英文字母、数字、点、下划线或短横线，且以字母或数字开头。"; render(); return; }
+      if (!validPassword(password)) { state.error = "密码须为 12–128 个字符，且不超过 512 字节。"; render(); return; }
+      body = { username: login, password, email };
+    } else if (mode === "forgot") {
+      if (!state.config.mail_enabled) return;
+      state.authLogin = login;
+      if (!login) { state.error = "请填写用户名或已验证的邮箱。"; render(); return; }
+      body = { login };
+    } else if (mode === "reset") {
+      if (!authToken) return;
+      if (!validPassword(password) || password !== inputValue("local-repeat")) { state.error = "请设置 12–128 个字符的密码，并确认两次输入一致。"; render(); return; }
+      body = { token: authToken, password };
+    } else {
+      if (!authToken) return;
+      body = { token: authToken };
+    }
+    if (nativeRequest && ["login", "register"].includes(mode)) body.request = nativeRequest;
+    const generation = gate.advance();
+    state.busy = true; state.error = ""; state.notice = ""; render();
+    try {
+      const result = await request(LOCAL + "/" + mode, { method: "POST", body });
+      if (!gate.current(generation)) return;
+      if (result.ok !== true) throw new APIError(502, "invalid_response");
+      state.busy = false;
+      if (mode === "login" || mode === "register") {
+        state.authEmail = ""; state.authLogin = "";
+        if (nativeRequest) {
+          const redirect = safeNativeRedirect(result.redirect);
+          if (!redirect) throw new APIError(502, "invalid_response");
+          state.authMode = "returned"; render(); location.assign(redirect); return;
+        }
+        clearPrivate(); state.authMode = "login"; await session(); return;
+      }
+      if (mode === "forgot") {
+        state.notice = "若账号符合条件，邮件将发出。请检查邮箱，或联系管理员协助重置。";
+      } else {
+        authToken = ""; linkMode = ""; state.authMode = "login";
+        state.notice = mode === "reset" ? "密码已更新，请使用新密码重新登录。原资料和同步密钥保持不变。" : "邮箱验证成功，可以使用该邮箱登录或找回密码。";
+      }
+    } catch (error) {
+      if (!gate.current(generation)) return;
+      state.busy = false; state.error = ["reset", "verify"].includes(mode) && error instanceof APIError && [400, 401, 410].includes(error.status) ? "此入口无效、已过期或已经使用，请重新申请。" : localError(error);
+      if (mode === "register" && error instanceof APIError && error.status === 403) {
+        state.error = "暂时无法注册，请联系管理员。"; await loadConfig();
+      }
+    }
+    render();
   }
   async function session() {
     const generation = gate.advance();
@@ -111,20 +276,23 @@
       const result = await request(API + "/session");
       if (!gate.current(generation)) return;
       state.session = result;
-      if (adminMode && !result.admin) { state.session = null; state.error = messages.forbidden; state.loading = false; render(); return; }
+      if (result.local === undefined) state.config = legacyConfig();
+      if (adminMode && !result.admin) { state.session = null; state.error = messages.forbidden; state.loading = false; render(); if (!state.config) loadConfig(); return; }
       state.loading = false;
+      if (result.local !== undefined && !state.config) loadConfig();
       if (adminMode) await loadAccounts(); else await loadRows();
     } catch (error) {
       if (!gate.current(generation)) return;
       state.loading = false;
       if (!(error instanceof APIError && error.status === 401)) state.error = errorText(error);
-      render();
+      render(); if (!state.config) loadConfig();
     }
   }
   async function revalidateSession() {
     if (!state.session || state.checking) return;
     const previous = state.session;
-    const generation = gate.advance(); accountsGate.advance(); const pendingSearch = Boolean(searchTimer); clearTimeout(searchTimer); searchTimer = undefined;
+    const generation = gate.advance(); accountsGate.advance(); devicesGate.advance(); state.resetURL = ""; state.localPanel = null; state.devicesLoading = false;
+    const pendingSearch = Boolean(searchTimer); clearTimeout(searchTimer); searchTimer = undefined;
     const interrupted = state.busy; const action = state.inflightAction;
     const reloadRows = state.loading; const reloadAccounts = state.accountsLoading || pendingSearch;
     state.checking = true; state.checkError = ""; state.busy = false; state.loading = false; state.accountsLoading = false; state.inflightAction = "";
@@ -135,14 +303,23 @@
       if (result.account_id !== previous.account_id || result.csrf_token !== previous.csrf_token || result.admin !== previous.admin) {
         clearPrivate(); state.session = result;
         if (adminMode && !result.admin) { state.session = null; state.error = messages.forbidden; render(); return; }
+        if (result.local !== undefined && !state.config) loadConfig();
         if (adminMode) await loadAccounts(); else await loadRows();
         return;
       }
       state.session = result; state.checking = false;
+      if (state.devicesVisible) await loadDevices();
       if (interrupted) {
-        state.unknown = true; state.unknownAction = adminMode ? action : "";
-        state.error = action === "password-reset" ? "密码重置结果待核实，请到登录服务核对后再操作。" : "页面重新激活前的提交结果待核实，请先重新载入核对。";
-        if (adminMode && state.account) uncertainAccounts.set(accountID(state.account), { action, error: state.error });
+        if (action?.startsWith("local-")) {
+          state.confirm = null;
+          state.error = "页面重新激活前的提交结果待核实，请核对最新状态后再操作。";
+          if (action === "local-settings") await loadConfig();
+          if (action === "local-create") await loadAccounts();
+        } else {
+          state.unknown = true; state.unknownAction = adminMode ? action : "";
+          state.error = action === "password-reset" ? "密码重置结果待核实，请核对后再操作。" : "页面重新激活前的提交结果待核实，请先重新载入核对。";
+          if (adminMode && state.account) uncertainAccounts.set(accountID(state.account), { action, error: state.error });
+        }
       }
       if (reloadAccounts) await loadAccounts();
       if (!gate.current(generation)) return;
@@ -164,13 +341,16 @@
       if (!Array.isArray(result.accounts)) throw new APIError(502, "invalid_response");
       state.accounts = append ? state.accounts.concat(result.accounts) : result.accounts;
       state.accountNext = result.next_after || "";
+      const selected = state.account && result.accounts.find((v) => accountID(v) === accountID(state.account));
+      if (selected) state.account = selected;
     } catch (error) { if (!accountsGate.current(generation) || authFailure(error)) return; state.accountsError = errorText(error); }
     if (!accountsGate.current(generation)) return;
     state.accountsLoading = false; render();
   }
   function chooseAccount(account) {
     if (state.busy || state.checking || state.checkError || state.suspended) return;
-    gate.advance(); state.account = account; state.rows = []; state.next = ""; state.editor = null; state.confirm = null; state.error = ""; state.notice = ""; state.unknown = false; state.unknownAction = ""; state.keyRequired = false; state.loading = false;
+    gate.advance(); devicesGate.advance(); state.account = account; state.rows = []; state.next = ""; state.editor = null; state.confirm = null; state.error = ""; state.notice = ""; state.unknown = false; state.unknownAction = ""; state.keyRequired = false; state.loading = false;
+    state.resetURL = ""; state.localPanel = null; state.devices = []; state.devicesVisible = false; state.devicesLoading = false; state.devicesError = "";
     const uncertain = uncertainAccounts.get(accountID(account));
     if (uncertain) { state.unknown = true; state.unknownAction = uncertain.action; state.error = uncertain.error; }
     // Viewing another account's contents is a separate, deliberate, audited action.
@@ -231,10 +411,11 @@
   }
   async function logout() {
     if (state.busy) return;
-    const csrf = state.session.csrf_token; const account = state.session.account_id; clearPrivate(); state.session = null; state.loading = true; render();
+    const reloadConfig = state.session.local !== undefined;
+    const csrf = state.session.csrf_token; const account = state.session.account_id; clearPrivate(); state.session = null; state.authMode = "login"; state.loading = true; render();
     try { await request("/console/auth/logout", { method: "POST", csrf, account }); }
     catch { state.error = "退出请求未确认，请关闭本页并在登录服务中核对会话。"; }
-    state.loading = false; render();
+    state.loading = false; render(); if (reloadConfig || !state.config) loadConfig();
   }
   function startEdit(view = null) {
     if (state.checking || state.checkError || state.suspended) return;
@@ -292,20 +473,34 @@
   }
   async function accountAction(action) {
     if (state.busy || !state.account || state.checking || state.checkError || state.suspended) return;
-    const generation = gate.value(); const target = accountID(state.account); state.busy = true; state.inflightAction = action; state.error = ""; render();
+    const generation = gate.value(); const target = accountID(state.account);
+    const localReset = state.account.local === true && action === "password-reset";
+    const needsPassword = state.session.local === true && (localReset || action !== "password-reset");
+    const password = needsPassword ? inputValue("admin-account-password") : "";
+    if (needsPassword && !password) { state.error = "请输入管理员密码确认操作。"; render(); return; }
+    if (localReset && !needsPassword) return;
+    state.busy = true; state.inflightAction = action; state.error = ""; state.resetURL = ""; render();
     try {
-      const result = await authenticated(API + "/admin/accounts/" + encodeURIComponent(target) + "/" + action, { method: "POST", csrf: state.session.csrf_token, body: {} });
+      const result = await authenticated(localReset ? LOCAL + "/reset-user" : API + "/admin/accounts/" + encodeURIComponent(target) + "/" + action, { method: "POST", csrf: state.session.csrf_token, body: localReset ? { account_id: target, password } : needsPassword ? { password } : {} });
       if (!gate.current(generation)) return;
-      if (action === "password-reset" ? result.accepted !== true : result.account_id !== target || result.banned !== (action === "ban")) throw new APIError(502, "invalid_response");
+      if (localReset) {
+        state.resetURL = validatedResetURL(result.reset_url);
+        if (!state.resetURL) throw new APIError(502, "invalid_response");
+        state.resetFor = accountName(state.account);
+        state.resetTarget = target;
+      } else if (action === "password-reset" ? result.accepted !== true : result.account_id !== target || result.banned !== (action === "ban")) throw new APIError(502, "invalid_response");
       if (action !== "password-reset") {
+        // Authorization counts are only authoritative after a fresh directory read.
         state.account = { ...state.account, banned: action === "ban" };
+        delete state.account.authorized_devices;
         state.accounts = state.accounts.map((v) => accountID(v) === target ? state.account : v);
       }
-      state.confirm = null; announce(action === "password-reset" ? "登录服务已受理密码重置，请用户按登录服务指引设置新密码。资料密钥未改变。" : action === "ban" ? "账号已封禁，已有会话和新的云同步访问均会被拒绝。" : "账号已解封，已恢复访问资格。");
+      state.confirm = null; announce(localReset ? "已签发一次性密码重置入口，请通过可信渠道发送给本人。" : action === "password-reset" ? "登录服务已受理密码重置，请用户按登录服务指引设置新密码。资料密钥未改变。" : action === "ban" ? "账号已封禁，已有会话和新的云同步访问均会被拒绝。" : "账号已解封，已恢复访问资格。");
+      if (state.session.local && action !== "password-reset") await loadAccounts();
     } catch (error) {
-      if (!gate.current(generation) || authFailure(error)) return;
+      if (!gate.current(generation) || (needsPassword ? await sensitiveFailure(error, generation) : authFailure(error)) || !gate.current(generation)) return;
       const known = error instanceof APIError && (error.status < 500 || error.code === "password_reset_unavailable");
-      state.error = known ? errorText(error) : action === "password-reset" ? "密码重置结果待核实，请到登录服务核对后再操作。" : "变更结果待核实，请重新获取账号状态。";
+      state.error = known ? needsPassword ? localError(error) : errorText(error) : action === "password-reset" ? localReset ? "密码重置结果待核实。未收到有效入口，请核对后再决定是否签发。" : "密码重置结果待核实，请到登录服务核对后再操作。" : "变更结果待核实，请重新获取账号状态。";
       if (!known) { state.unknown = true; state.unknownAction = action; uncertainAccounts.set(target, { action, error: state.error }); }
     }
     if (!gate.current(generation)) return;
@@ -325,6 +520,142 @@
     if (!gate.current(generation)) return;
     state.loading = false; render();
   }
+  function validatedResetURL(value) {
+    if (typeof value !== "string") return "";
+    try {
+      const u = new URL(value, location.origin);
+      const fragment = new URLSearchParams(u.hash.slice(1));
+      if (u.origin === location.origin && u.protocol === "https:" && !u.username && !u.password && u.pathname === "/console/" && !u.search &&
+          fragment.size === 1 && fragment.getAll("reset").length === 1 && authTokenPattern.test(fragment.get("reset"))) return u.href;
+    } catch { }
+    return "";
+  }
+  function openLocalPanel(type) {
+    if (state.busy || state.checking || state.suspended || !state.session.local) return;
+    state.localPanel = { type, username: "", email: "", registration_open: state.config?.registration_open, oidc_enabled: state.config?.oidc_enabled };
+    state.confirm = null; state.resetURL = ""; state.error = ""; state.notice = ""; render();
+  }
+  async function submitAdmin(event) {
+    event.preventDefault();
+    if (state.busy || state.checking || state.suspended || !state.session.local || !state.localPanel) return;
+    const panel = state.localPanel;
+    const password = inputValue("local-admin-password");
+    if (!password) { state.error = "请输入管理员密码确认操作。"; render(); return; }
+    let body;
+    if (panel.type === "create") {
+      panel.username = inputValue("create-username").trim(); panel.email = inputValue("create-email").trim();
+      if (!validUsername(panel.username)) { state.error = "用户名须为 3–64 位英文字母、数字、点、下划线或短横线，且以字母或数字开头。"; render(); return; }
+      body = { username: panel.username, email: panel.email, password };
+    } else {
+      body = { registration_open: panel.registration_open, oidc_enabled: panel.oidc_enabled, password };
+    }
+    const generation = gate.value();
+    state.busy = true; state.inflightAction = "local-" + panel.type; state.error = ""; state.resetURL = ""; render();
+    try {
+      const result = await authenticated(LOCAL + "/" + panel.type, { method: "POST", csrf: state.session.csrf_token, body });
+      if (!gate.current(generation)) return;
+      if (panel.type === "create") {
+        state.resetURL = validatedResetURL(result.reset_url);
+        if (!state.resetURL) throw new APIError(502, "invalid_response");
+        state.resetFor = panel.username;
+        state.resetTarget = "";
+        announce("已创建普通用户，请将一次性设密入口发送给本人。");
+      } else {
+        if (result.ok !== true) throw new APIError(502, "invalid_response");
+        announce("账号注册与外部登录设置已保存。");
+      }
+      state.localPanel = null; state.busy = false; state.inflightAction = "";
+      if (panel.type === "create") await loadAccounts(); else await loadConfig();
+    } catch (error) {
+      if (!gate.current(generation) || await sensitiveFailure(error, generation)) return;
+      state.busy = false; state.inflightAction = "";
+      if (!(error instanceof APIError) || error.status >= 500) {
+        state.localPanel = null;
+        state.error = panel.type === "create" ? "创建结果待核实，请刷新用户目录，确认该账号是否存在后再操作。" : "设置结果待核实，请重新获取站点配置。";
+        if (panel.type === "create") await loadAccounts(); else await loadConfig();
+      } else state.error = localError(error);
+    }
+    render();
+  }
+  function deviceTarget() { return adminMode ? state.account && accountID(state.account) : state.session?.account_id; }
+  async function loadDevices() {
+    const target = deviceTarget();
+    if (!target || !state.session?.local || state.suspended) return;
+    const generation = devicesGate.advance();
+    state.devicesVisible = true; state.devicesLoading = true; state.devicesError = ""; state.devices = []; render();
+    try {
+      const result = await authenticated(LOCAL + "/devices?account_id=" + encodeURIComponent(target));
+      if (!devicesGate.current(generation) || target !== deviceTarget()) return;
+      if (!Array.isArray(result.devices) || !result.devices.every((v) => typeof v.id === "string" && typeof v.name === "string")) throw new APIError(502, "invalid_response");
+      state.devices = result.devices;
+    } catch (error) {
+      if (!devicesGate.current(generation) || authFailure(error)) return;
+      state.devicesError = errorText(error);
+    }
+    if (!devicesGate.current(generation)) return;
+    state.devicesLoading = false; render();
+  }
+  function activeDevice(device) {
+    const expiry = new Date(device.expires_at).getTime();
+    return !device.revoked_at && Number.isFinite(expiry) && expiry > Date.now();
+  }
+  function canSignout(device) { return activeDevice(device) && device.role !== "owner" && device.id !== state.session?.device_id; }
+  async function signoutDevice() {
+    const target = deviceTarget(); const device = state.confirm?.device;
+    if (state.busy || state.checking || state.suspended || !target || !device || !state.devices.some((v) => v.id === device.id && canSignout(v))) return;
+    const password = inputValue("device-password");
+    if (!password) { state.error = "请输入当前账号密码。"; render(); return; }
+    const generation = gate.value(); state.busy = true; state.inflightAction = "local-signout"; state.error = ""; render();
+    try {
+      const result = await authenticated(LOCAL + "/signout", { method: "POST", csrf: state.session.csrf_token, body: { account_id: target, device_id: device.id, password } });
+      if (!gate.current(generation)) return;
+      if (result.ok !== true) throw new APIError(502, "invalid_response");
+      announce("已下线指定设备，设备上的本地资料仍会保留。");
+      state.busy = false; state.inflightAction = ""; state.confirm = null; await loadDevices();
+      if (adminMode && gate.current(generation)) await loadAccounts();
+    } catch (error) {
+      if (!gate.current(generation) || await sensitiveFailure(error, generation)) return;
+      state.busy = false; state.inflightAction = "";
+      if (!(error instanceof APIError) || error.status >= 500) {
+        state.confirm = null; state.error = "下线结果待核实，请刷新设备状态后再操作。"; await loadDevices();
+      } else state.error = localError(error);
+    }
+    if (gate.current(generation)) render();
+  }
+  function openSecurity() {
+    if (state.busy || state.checking || state.suspended) return;
+    gate.advance(); state.rows = []; state.loading = false; state.editor = null; state.confirm = null; state.security = true; state.error = ""; state.notice = ""; render();
+  }
+  async function securityAction(event, action) {
+    event?.preventDefault();
+    if (state.busy || state.checking || state.suspended || !state.session?.local || !state.security) return;
+    let body = {};
+    if (action === "change") {
+      const password = inputValue("security-old-password");
+      const replacement = inputValue("security-new-password");
+      if (!password || !validPassword(replacement) || replacement !== inputValue("security-repeat-password")) {
+        state.error = "请核对当前密码，新密码须为 12–128 个字符，且两次输入一致。"; render(); return;
+      }
+      body = { password, new_password: replacement };
+    } else if (!state.config?.mail_enabled || !state.session.email_present || state.session.email_verified) return;
+    const generation = gate.value();
+    state.busy = true; state.inflightAction = "local-" + action; state.error = ""; render();
+    try {
+      const result = await authenticated(LOCAL + "/" + action, { method: "POST", csrf: state.session.csrf_token, body });
+      if (!gate.current(generation)) return;
+      if (result.ok !== true) throw new APIError(502, "invalid_response");
+      if (action === "change") {
+        clearPrivate(); state.session = null; state.authMode = "login"; state.notice = "密码已更新，请使用新密码重新登录。原资料和同步密钥保持不变。"; render(); return;
+      }
+      announce("若邮箱符合条件，验证邮件将发出。请检查邮箱。");
+    } catch (error) {
+      if (!gate.current(generation)) return;
+      if (action === "change" ? await sensitiveFailure(error, generation) : authFailure(error)) return;
+      state.error = action === "change" && (!(error instanceof APIError) || error.status >= 500) ? "修改结果待核实，请重新登录核对当前密码是否有效。" : localError(error);
+    }
+    if (!gate.current(generation)) return;
+    state.busy = false; state.inflightAction = ""; render();
+  }
   async function enableMaterial() {
     if (state.checking || state.checkError || state.suspended) return;
     const consent = document.getElementById("escrow-consent"); if (!consent?.checked || state.busy) return;
@@ -339,6 +670,87 @@
     }
   }
   function brand() { return el("div", { class: "brand" }, el("span", { class: "logo", "aria-hidden": "true" }, "ϟ"), el("div", {}, "ZapIME", el("small", {}, "闪电输入法"))); }
+  function accountField(id, label, options = {}, hint = "") {
+    return el("label", { class: "field", for: id }, label, el("input", { id, name: id, disabled: state.busy, oninput: () => {}, ...options }), hint && el("span", { class: "hint" }, hint));
+  }
+  function passwordField(id, label, autocomplete = "current-password", hint = "") {
+    const input = el("input", { id, name: id, type: "password", autocomplete, maxlength: 256, required: true, disabled: state.busy, oninput: () => {} });
+    let revealed = false;
+    const toggle = btn("显示", () => {
+      revealed = !revealed;
+      input.setAttribute("type", revealed ? "text" : "password");
+      toggle.textContent = revealed ? "隐藏" : "显示";
+      toggle.setAttribute("aria-pressed", String(revealed));
+    }, "password-visibility link small", state.busy, { "aria-label": "显示或隐藏" + label, "aria-pressed": "false", "data-focus": id + "-visibility" });
+    return el("div", { class: "field" }, el("label", { for: id }, label), el("div", { class: "password-wrap" }, input, toggle), hint && el("span", { class: "hint" }, hint));
+  }
+  function submitButton(label) { return el("button", { type: "submit", class: "primary", disabled: state.busy }, state.busy ? "正在处理…" : label); }
+  function secretResult() {
+    if (!state.resetURL) return null;
+    return el("section", { class: "reset-result", role: "region", "aria-label": "一次性设密入口" },
+      el("h3", {}, "一次性设密入口"),
+      el("p", {}, "目标账号：" + state.resetFor),
+      el("p", {}, "请通过可信渠道发送给本人。入口包含一次性凭据，请勿公开。"),
+      accountField("reset-url-result", "重置链接", { value: state.resetURL, readonly: true, autocomplete: "off", spellcheck: "false" }),
+      btn("关闭入口", () => { state.resetURL = ""; state.resetFor = ""; state.resetTarget = ""; render(); }, "small"));
+  }
+  function adminSettings() {
+    if (!state.session.local) return null;
+    const panel = state.localPanel;
+    return el("section", { class: "card local-admin", "aria-label": "账号设置" }, el("div", { class: "local-admin-head" }, el("h2", {}, "账号管理"), btn("＋ 创建用户", () => openLocalPanel("create"), "primary small", state.busy || state.unknown)),
+      state.configError && el("div", { class: "notice error", role: "alert" }, state.configError, btn("重新读取配置", loadConfig, "small", state.configLoading || state.busy)),
+      state.configLoading && busyState("正在读取站点配置…"),
+      state.config?.enabled && el("div", { class: "configuration-switches" },
+        el("button", { type: "button", class: "setting-switch", role: "switch", "aria-checked": String(state.config.registration_open), disabled: state.busy || state.unknown,
+          onclick: () => { openLocalPanel("settings"); if (state.localPanel?.type !== "settings") return; state.localPanel.registration_open = !state.config.registration_open; render(); } }, el("span", { class: "switch-track", "aria-hidden": "true" }), "开放注册"),
+        el("button", { type: "button", class: "setting-switch", role: "switch", "aria-checked": String(state.config.oidc_enabled), disabled: state.busy || state.unknown || !state.config.oidc_available,
+          onclick: () => { openLocalPanel("settings"); if (state.localPanel?.type !== "settings") return; state.localPanel.oidc_enabled = !state.config.oidc_enabled; render(); } }, el("span", { class: "switch-track", "aria-hidden": "true" }), "外部登录（OIDC）"),
+        !state.config.oidc_available && el("span", { class: "record-sub" }, "外部登录尚未配置。")),
+      panel && ["settings", "create"].includes(panel.type) && el("form", { method: "post", class: "local-admin-form", onsubmit: submitAdmin },
+        el("h3", {}, panel.type === "create" ? "创建普通用户" : "确认修改账号设置"),
+        panel.type === "create" ? [
+          accountField("create-username", "用户名", { autocomplete: "off", value: panel.username, maxlength: 64, required: true, autocapitalize: "none", spellcheck: "false", oninput: (e) => { panel.username = e.target.value; } }),
+          accountField("create-email", "邮箱（选填）", { type: "email", autocomplete: "off", value: panel.email, maxlength: 254, oninput: (e) => { panel.email = e.target.value; } }),
+          el("p", { class: "record-sub" }, "创建后获得一次性设密入口，由本人设置密码。")
+        ] : [
+          el("p", {}, "开放注册：" + (panel.registration_open ? "开启" : "关闭") + " · 外部登录：" + (panel.oidc_enabled ? "开启" : "关闭")),
+          el("p", { class: "record-sub" }, "变更需要管理员重新验证。")
+        ],
+        passwordField("local-admin-password", "管理员密码"),
+        el("div", { class: "form-actions" }, btn("取消", () => { state.localPanel = null; render(); }, "", state.busy), submitButton(panel.type === "create" ? "创建并签发设密入口" : "保存设置"))),
+      !state.resetTarget && secretResult());
+  }
+  function devicesPanel() {
+    if (!state.session.local) return null;
+    if (!state.devicesVisible) return btn("设备管理", loadDevices, "small", state.busy || state.unknown);
+    const selected = state.confirm?.type === "signout" ? state.confirm.device : null;
+    return el("section", { class: "devices-panel", "aria-label": "设备管理" },
+      el("div", { class: "local-admin-head" }, el("h3", {}, "设备管理"), btn("刷新设备", loadDevices, "link small", state.busy || state.devicesLoading)),
+      state.devicesError && el("p", { class: "field-error", role: "alert" }, state.devicesError),
+      state.devicesLoading ? busyState("正在读取设备授权…") : el("ul", { class: "device-list" }, state.devices.map((device) => el("li", {},
+        el("div", { class: "device-title" }, el("strong", {}, device.name), el("small", {}, device.id),
+          el("span", { class: "badge " + (activeDevice(device) ? "" : "neutral") }, device.revoked_at ? "已撤销" : device.id === state.session.device_id ? "当前设备" : activeDevice(device) ? "已授权" : "已过期")),
+        btn("下线设备", () => { if (!canSignout(device)) return; state.confirm = { type: "signout", device }; state.resetURL = ""; state.error = ""; render(); }, "danger small", state.busy || !canSignout(device))))),
+      !state.devicesLoading && !state.devicesError && !state.devices.length && el("p", { class: "muted" }, "没有已登记的设备。"),
+      selected && el("section", { class: "inline-confirm" }, el("h3", {}, "确认下线「" + selected.name + "」？"), el("p", {}, "设备标识：" + selected.id + "。目标设备下次联网需核对授权。"),
+        passwordField("device-password", adminMode ? "管理员密码" : "当前密码"),
+        el("div", { class: "form-actions" }, btn("取消下线", () => { state.confirm = null; render(); }, "", state.busy), btn(state.busy ? "正在处理…" : "确认下线", signoutDevice, "danger", state.busy))),
+      btn("收起设备", () => { devicesGate.advance(); state.devices = []; state.devicesVisible = false; state.devicesLoading = false; state.confirm = null; render(); }, "link small", state.busy));
+  }
+  function securityCard() {
+    return el("section", { class: "card security-card", "aria-label": "账号安全" }, el("div", { class: "account-head" },
+      el("h2", {}, accountName(state.session)),
+      el("p", { class: "muted" }, "邮箱：" + (state.session.email_verified ? "已验证" : state.session.email_present ? "未验证" : "未设置")),
+      state.session.email_present && !state.session.email_verified && state.config?.mail_enabled && btn("发送邮箱验证邮件", () => securityAction(null, "send-verification"), "small", state.busy),
+      !state.session.email_verified && !state.config?.mail_enabled && el("p", { class: "record-sub" }, "未开通邮件找回，可联系管理员协助重置密码。")),
+      el("form", { method: "post", class: "editor", onsubmit: (event) => securityAction(event, "change") }, el("h2", {}, "修改密码"),
+        passwordField("security-old-password", "当前密码"),
+        passwordField("security-new-password", "新密码", "new-password", "12–128 个字符，最多 512 字节。"),
+        passwordField("security-repeat-password", "再次输入新密码", "new-password"),
+        el("p", { class: "record-sub" }, "修改成功后，旧会话失效，所有设备需要重新登录。"),
+        el("div", { class: "form-actions" }, submitButton("确认修改密码"))),
+      el("div", { class: "account-head" }, devicesPanel()));
+  }
   function notice() {
     return [state.error && el("div", { class: "notice error", role: "alert" }, state.error,
       state.unknown && state.unknownAction !== "password-reset" && btn(adminMode ? "重新获取账号状态" : "重新载入核对", () => {
@@ -406,36 +818,98 @@
     const type = state.confirm?.type;
     if (!["ban", "unban", "password-reset"].includes(type)) return null;
     const name = accountName(state.account); const banned = state.account.banned;
+    const localReset = type === "password-reset" && state.account.local === true;
     return el("section", { class: "inline-confirm", role: "region", "aria-label": "确认账号操作" }, el("h3", {}, type === "password-reset" ? "为「" + name + "」发起密码重置？" : (type === "ban" ? "确认封禁「" : "确认解封「") + name + "」？"),
       el("p", {}, "账号：" + accountID(state.account) + " · 当前状态：" + (banned ? "已封禁" : "正常")),
-      el("p", {}, type === "password-reset" ? "由登录服务引导用户设置新密码。现有词库、剪贴板和资料密钥保持原状；重置密码不等于恢复资料密钥。" : type === "ban" ? "用户将无法访问用户中心或继续云同步，已有会话也会被拒绝。设备上已有的本地资料仍会保留。" : "将恢复此账号访问用户中心和云同步的资格。"),
-      el("div", { class: "form-actions" }, btn("取消", () => { state.confirm = null; render(); }, "", state.busy), btn(state.busy ? "正在处理…" : type === "password-reset" ? "发起重置" : type === "ban" ? "确认封禁" : "确认解封", () => accountAction(type), type === "ban" ? "danger" : "primary", state.busy || state.unknown)));
+      el("p", {}, localReset ? "核实用户身份后签发一次性重置入口。本人设置新密码后，旧会话失效。重置密码与同步密钥恢复分别处理。" : type === "password-reset" ? "由登录服务引导用户设置新密码。现有词库、剪贴板和资料密钥保持原状；重置密码不等于恢复资料密钥。" : type === "ban" ? "用户将无法访问用户中心或继续云同步，已有会话也会被拒绝。设备上已有的本地资料仍会保留。" : "将恢复此账号访问用户中心和云同步的资格。"),
+      state.session.local && (localReset || type !== "password-reset") && passwordField("admin-account-password", "管理员密码"),
+      el("div", { class: "form-actions" }, btn("取消", () => { state.confirm = null; render(); }, "", state.busy), btn(state.busy ? "正在处理…" : localReset ? "签发一次性重置入口" : type === "password-reset" ? "发起重置" : type === "ban" ? "确认封禁" : "确认解封", () => accountAction(type), type === "ban" || localReset ? "danger" : "primary", state.busy || state.unknown)));
   }
   function directory() {
     const filtered = state.accounts;
-    return el("section", { class: "card directory", "aria-label": "注册用户目录" }, el("div", { class: "card-toolbar" }, el("h2", {}, "用户目录"), el("p", {}, "按账号标识查找，选择后查看详情"), el("label", { class: "search", for: "account-search" }, "查找注册账号", el("input", { id: "account-search", type: "search", placeholder: "账号 ID 前缀或完整登录标识", value: state.filter, disabled: state.busy, oninput: (event) => { state.filter = event.target.value; clearTimeout(searchTimer); accountsGate.advance(); searchTimer = setTimeout(() => loadAccounts(), 300); } }))),
+    return el("section", { class: "card directory", "aria-label": "注册用户目录" }, el("div", { class: "card-toolbar" }, el("h2", {}, "用户目录"), el("p", {}, "搜索后选择用户查看详情"), el("label", { class: "search", for: "account-search" }, "查找注册账号", el("input", { id: "account-search", type: "search", placeholder: state.config?.enabled ? "用户名或账号 ID" : "账号 ID 前缀或完整登录标识", value: state.filter, disabled: state.busy, oninput: (event) => { state.filter = event.target.value; clearTimeout(searchTimer); accountsGate.advance(); searchTimer = setTimeout(() => loadAccounts(), 300); } }))),
       state.accountsError && el("div", { class: "notice error", role: "alert" }, state.accountsError, btn("重试目录", () => loadAccounts(), "small")),
-      state.accountsLoading ? busyState("正在载入账号…") : el("ul", { class: "user-list" }, filtered.map((account) => el("li", {}, btn([el("span", { class: "user-title" }, accountName(account), el("small", {}, accountID(account))), el("span", { class: "badge" + (account.banned ? " blocked" : "") }, account.banned ? "已封禁" : "正常")], () => chooseAccount(account), "user-item" + (state.account && accountID(state.account) === accountID(account) ? " active" : ""), state.busy, { "aria-pressed": Boolean(state.account && accountID(state.account) === accountID(account)) })))),
+      state.accountsLoading ? busyState("正在载入账号…") : el("ul", { class: "user-list" }, filtered.map((account) => el("li", {}, btn([el("span", { class: "user-title" }, accountName(account), el("small", {}, accountID(account)), accountFacts(account) && el("small", {}, accountFacts(account))), el("span", { class: "badge" + (account.banned ? " blocked" : "") }, account.banned ? "已封禁" : "正常")], () => chooseAccount(account), "user-item" + (state.account && accountID(state.account) === accountID(account) ? " active" : ""), state.busy, { "aria-pressed": Boolean(state.account && accountID(state.account) === accountID(account)) })))),
       !state.accountsLoading && !state.accountsError && !filtered.length && el("div", { class: "state" }, el("p", {}, state.filter.trim() ? "没有找到匹配的注册账号。" : "暂无注册账号。")),
       state.accountNext && el("div", { class: "pagination" }, btn("载入更多用户", () => loadAccounts(state.accountNext, true), "small", state.busy || state.accountsLoading)));
+  }
+  function accountFacts(account) {
+    const values = [];
+    if (typeof account.admin === "boolean") values.push(account.admin ? "管理员" : "普通用户");
+    if (validRevision(account.authorized_devices)) values.push("已授权设备 " + account.authorized_devices + " 台");
+    return values.join(" · ");
   }
   function adminDetail() {
     if (!state.account) return el("section", { class: "card" }, statePanel("选择一个账号", "从左侧目录选择注册用户，再点击资料类别进行查看。"));
     const account = state.account;
-    const resetEnabled = state.session.password_reset_available;
+    const resetEnabled = account.local === true ? state.session.local === true : state.session.password_reset_available;
     return el("section", { class: "card", "aria-label": "所选账号详情" }, el("div", { class: "account-head" }, el("div", { class: "page-heading" }, el("h2", {}, accountName(account)), el("span", { class: "badge" + (account.banned ? " blocked" : "") }, account.banned ? "已封禁" : "正常")), el("p", { class: "account-id" }, "账号标识 · " + accountID(account)),
-      el("div", { class: "account-actions" }, btn("重置密码", () => { state.confirm = { type: "password-reset" }; render(); }, "small", state.busy || !resetEnabled || state.unknown, { title: resetEnabled ? "由登录服务受理" : messages.password_reset_unavailable }), btn(account.banned ? "解封账号" : "封禁账号", () => { state.confirm = { type: account.banned ? "unban" : "ban" }; render(); }, account.banned ? "small" : "danger small", state.busy || state.unknown || accountID(account) === state.session.account_id), btn("刷新状态", refreshAccount, "link small", state.busy || state.loading)),
+      accountFacts(account) && el("p", { class: "record-sub" }, accountFacts(account)),
+      el("div", { class: "account-actions" }, btn("重置密码", () => { state.confirm = { type: "password-reset" }; state.resetURL = ""; render(); }, "small", state.busy || !resetEnabled || state.unknown, { title: resetEnabled ? account.local === true ? "为本人签发一次性重置入口" : "由登录服务受理" : messages.password_reset_unavailable }), btn(account.banned ? "解封账号" : "封禁账号", () => { state.confirm = { type: account.banned ? "unban" : "ban" }; state.resetURL = ""; render(); }, account.banned ? "small" : "danger small", state.busy || state.unknown || accountID(account) === state.session.account_id), btn("刷新状态", refreshAccount, "link small", state.busy || state.loading)),
+      state.session.local && el("div", { class: "account-actions" }, devicesPanel()),
       accountID(account) === state.session.account_id && el("p", { class: "record-sub" }, "当前管理员账号不能在此封禁自己。"),
       !resetEnabled && el("p", { class: "record-sub" }, messages.password_reset_unavailable)),
-      state.unknownAction === "password-reset" && el("div", { class: "inline-confirm" }, el("h3", {}, "密码重置结果待核实"), el("p", {}, "请先到登录服务核对。以下操作仅清除本页待核实提示，不会再次发起重置或声称重置成功。"), btn("我已到登录服务核对", () => { uncertainAccounts.delete(accountID(account)); state.unknown = false; state.unknownAction = ""; state.error = ""; state.confirm = null; announce("已清除本页待核实提示；密码重置状态以登录服务结果为准。"); render(); }, "small", state.busy)),
-      accountConfirmation(), el("div", { class: "card-toolbar" }, tabs()), el("p", { class: "audit-note" }, "此次查看会记录管理员、目标账号、资料类别和时间。正文仅供读取，不写入审计日志。"),
+      state.unknownAction === "password-reset" && el("div", { class: "inline-confirm" }, el("h3", {}, "密码重置结果待核实"), el("p", {}, account.local === true ? "未取得有效重置入口，请先与用户核对，再决定是否签发新的入口。" : "请先到登录服务核对。以下操作仅清除本页待核实提示，不会再次发起重置或声称重置成功。"), btn(account.local === true ? "我已与用户核对" : "我已到登录服务核对", () => { uncertainAccounts.delete(accountID(account)); state.unknown = false; state.unknownAction = ""; state.error = ""; state.confirm = null; announce(account.local === true ? "已清除待核实提示，可以重新核对操作。" : "已清除本页待核实提示；密码重置状态以登录服务结果为准。"); render(); }, "small", state.busy)),
+      accountConfirmation(), state.resetTarget === accountID(account) && secretResult(), el("div", { class: "card-toolbar" }, tabs()), el("p", { class: "audit-note" }, "此次查看会记录管理员、目标账号、资料类别和时间。正文仅供读取，不写入审计日志。"),
       state.started ? records() : statePanel("点击资料类别开始查看", "仅在权限与审计记录均确认后载入正文。", btn("查看词库", () => navigate("dictionary"), "primary")));
   }
   function login() {
+    if (invalidRequest || state.config?.enabled || state.configLoading || state.configError || nativeRequest || linkMode || !state.config) return localLogin();
     return el("div", { class: "login-layout" }, el("aside", { class: "login-intro" }, brand(), el("h1", {}, adminMode ? "管理后台" : "用户中心")),
       el("main", { id: "main", class: "login-form" }, el("div", { class: "login-panel" }, el("h2", {}, adminMode ? "登录管理后台" : "管理我的同步资料"), el("p", {}, "使用与手机相同的账号登录。"), state.error && el("div", { class: "notice error", role: "alert" }, state.error),
-        state.loading ? busyState("正在核对会话…") : btn("使用账号登录 →", () => { location.assign("/console/auth/login" + (adminMode ? "?return_to=admin" : "")); }, "primary"),
+        state.loading ? busyState("正在核对会话…") : state.config.oidc_available && state.config.oidc_enabled ? btn("使用账号登录 →", () => { location.assign("/console/auth/login" + (adminMode ? "?return_to=admin" : "")); }, "primary") : el("p", { role: "alert" }, "站点暂未开放登录，请联系管理员。"),
         el("div", { class: "login-note" }, "这里只展示已同步到当前账号的词条与剪贴板。服务端托管模式下，获授权管理员可查看同步正文。", el("p", { class: "record-sub" }, "登录取消后可重新尝试。资料密钥恢复与密码重置分别处理。")))));
+  }
+  function localLogin() {
+    const mode = state.authMode;
+    const client = state.config?.client;
+    const headings = { login: "登录闪电账号", register: "创建闪电账号", forgot: "找回密码", reset: "设置新密码", verify: "验证邮箱", returned: "已完成登录" };
+    const description = client === "windows" ? "登录后将返回 Windows 输入法。" : client === "android" ? "登录后将返回 Android 输入法。" : adminMode ? "使用管理员账号登录。" : "登录后即可管理同步资料。";
+    let content;
+    if (invalidRequest) content = el("p", { role: "alert" }, "登录请求无效。请回到输入法重新发起登录。");
+    else if (state.loading || state.configLoading || !state.config && !state.configError) content = busyState("正在核对登录配置…");
+    else if (state.configError) content = [el("div", { class: "notice error", role: "alert" }, state.configError), btn("重新读取配置", loadConfig, "primary")];
+    else if (mode === "returned") content = [el("div", { class: "notice success" }, "身份已核验，正在返回输入法。"), el("p", {}, "等待应用确认。如果没有返回，请回到输入法重新发起登录。")];
+    else if (!state.config?.enabled) content = el("p", { role: "alert" }, "内置登录未启用，请联系管理员。");
+    else if (["reset", "verify"].includes(mode) && !authToken) content = [el("p", { role: "alert" }, "此入口无效，请重新申请。"), btn("返回登录", () => localView("login"), "primary")];
+    else if (mode === "register" && (!state.config.registration_open || adminMode)) content = [el("p", { role: "alert" }, "当前未开放注册，请联系管理员。"), btn("返回登录", () => localView("login"), "primary")];
+    else {
+      const loginField = (label, autocomplete = "username") => accountField("local-login", label, { value: state.authLogin, autocomplete, maxlength: 254, required: true, autocapitalize: "none", spellcheck: "false", oninput: (e) => { state.authLogin = e.target.value; } });
+      const back = btn("返回登录", () => localView("login"), "link", state.busy);
+      if (mode === "login") content = [
+        el("form", { method: "post", class: "local-auth-form", onsubmit: submitLogin },
+          loginField("用户名或已验证邮箱"), passwordField("local-password", "密码"),
+          el("div", { class: "forgot-link" }, btn("忘记密码？", () => localView("forgot"), "link", state.busy)),
+          submitButton("登录")),
+        !adminMode && state.config.registration_open && el("div", { class: "auth-switch" }, "没有账号？", btn("立即注册", () => localView("register"), "link", state.busy)),
+        !nativeRequest && state.config.oidc_available && state.config.oidc_enabled && el("div", { class: "external-login" }, btn("使用外部账号登录（OIDC）", () => { location.assign("/console/auth/login" + (adminMode ? "?return_to=admin" : "")); }, "", state.busy)),
+        adminMode && el("div", { class: "auth-switch" }, el("a", { href: "/console/" }, "进入用户中心"))
+      ];
+      else if (mode === "register") content = [
+        el("form", { method: "post", class: "local-auth-form", onsubmit: submitLogin },
+          loginField("用户名"),
+          accountField("local-email", "邮箱（选填）", { type: "email", autocomplete: "email", value: state.authEmail, maxlength: 254, oninput: (e) => { state.authEmail = e.target.value; } }, state.config.mail_enabled ? "验证后可用于找回密码。" : "站点启用邮件服务并验证后可用于找回密码。"),
+          passwordField("local-password", "设置密码", "new-password", "12–128 个字符，最多 512 字节。"),
+          submitButton("注册并登录")),
+        el("div", { class: "auth-switch" }, "已有账号？", back)
+      ];
+      else if (mode === "forgot") content = [
+        state.config.mail_enabled ? el("form", { method: "post", class: "local-auth-form", onsubmit: submitLogin }, loginField("用户名或已验证邮箱"), submitButton("发送重置邮件")) : el("div", { class: "notice" }, "站点未配置邮件找回密码。请联系管理员核实身份并签发一次性重置入口。"),
+        state.config.mail_enabled && el("p", { class: "muted" }, "没有已验证的邮箱？请联系管理员协助重置。"),
+        el("div", { class: "auth-switch" }, back)
+      ];
+      else if (mode === "reset") content = [
+        el("form", { method: "post", class: "local-auth-form", onsubmit: submitLogin }, passwordField("local-password", "新密码", "new-password", "12–128 个字符，最多 512 字节。"), passwordField("local-repeat", "再次输入新密码", "new-password"),
+          el("p", { class: "record-sub" }, "重置成功后所有旧会话失效，需要重新登录。同步密钥和原资料保持不变。"), submitButton("确认重置")),
+        el("div", { class: "auth-switch" }, back)
+      ];
+      else content = [el("form", { method: "post", class: "local-auth-form", onsubmit: submitLogin }, el("p", {}, "确认使用此一次性入口验证邮箱。"), submitButton("确认验证邮箱")), el("div", { class: "auth-switch" }, back)];
+    }
+    return el("main", { id: "main", class: "local-login", tabindex: "-1" }, el("section", { class: "local-login-card" },
+      brand(), el("h1", {}, headings[mode] || headings.login), el("p", { class: "local-login-subtitle" }, mode === "login" || mode === "register" ? description : "闪电账号安全"),
+      state.error && el("div", { class: "notice error", role: "alert" }, state.error),
+      state.notice && el("div", { class: "notice success", role: "status" }, state.notice),
+      content));
   }
   function render() {
     const activeID = document.activeElement?.id;
@@ -468,22 +942,24 @@
     if (live) live.textContent = state.error || state.notice || (state.busy ? "正在提交，请稍候。" : state.loading ? "正在载入资料。" : "");
     document.title = "ZapIME · " + (adminMode ? "管理后台" : "用户中心");
     if (!state.session) { app.replaceChildren(login()); restoreFocus(); return; }
-    const name = state.session.display_name || state.session.account_id || "当前账号";
-    const nav = adminMode ? [btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▤"), "用户管理"], () => {}, "active")] : [btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▤"), "我的词库"], () => navigate("dictionary"), state.kind === "dictionary" ? "active" : "", state.busy), btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▣"), "云剪贴板"], () => navigate("clipboard"), state.kind === "clipboard" ? "active" : "", state.busy)];
+    const name = accountName(state.session) || "当前账号";
+    const nav = adminMode ? [btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▤"), "用户管理"], () => {}, "active")] : [btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▤"), "我的词库"], () => navigate("dictionary"), !state.security && state.kind === "dictionary" ? "active" : "", state.busy), btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▣"), "云剪贴板"], () => navigate("clipboard"), !state.security && state.kind === "clipboard" ? "active" : "", state.busy)];
+    if (state.session.local && !adminMode) nav.push(btn("账号安全", openSecurity, state.security ? "active" : "", state.busy));
     if (state.session.admin) nav.push(btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "⚙"), adminMode ? "返回用户中心" : "管理后台"], () => { clearPrivate(); location.assign(adminMode ? "/console/" : "/console/admin/"); }, "", state.busy));
     app.replaceChildren(el("div", { class: "shell" }, el("aside", { class: "sidebar" }, brand(), el("nav", { class: "nav", "aria-label": "主要导航" }, nav)),
-      el("div", { class: "workspace" }, el("header", { class: "topbar" }, el("span", { class: "crumb" }, adminMode ? "管理后台 / 用户管理" : "用户中心 / " + (state.kind === "dictionary" ? "我的词库" : "云剪贴板")), el("div", { class: "identity" }, el("span", { class: "avatar", "aria-hidden": "true" }, name.slice(0, 1)), el("span", { class: "identity-name" }, name), btn("退出", logout, "link small", state.busy))),
+      el("div", { class: "workspace" }, el("header", { class: "topbar" }, el("span", { class: "crumb" }, adminMode ? "管理后台 / 用户管理" : "用户中心 / " + (state.security ? "账号安全" : state.kind === "dictionary" ? "我的词库" : "云剪贴板")), el("div", { class: "identity" }, el("span", { class: "avatar", "aria-hidden": "true" }, name.slice(0, 1)), el("span", { class: "identity-name" }, name), btn("退出", logout, "link small", state.busy))),
         el("main", { id: "main", class: "content", tabindex: "-1" },
-          el("h1", {}, adminMode ? "用户管理" : state.kind === "dictionary" ? "我的词库" : "云剪贴板"),
+          el("h1", {}, adminMode ? "用户管理" : state.security ? "账号安全" : state.kind === "dictionary" ? "我的词库" : "云剪贴板"),
           notice(),
-          adminMode ? el("div", { class: "account-layout" }, directory(), adminDetail()) : recordCard(),
-          !adminMode && el("p", { class: "footnote" }, "离线设备会在下次成功同步时取得变更。")))));
+          adminMode ? [adminSettings(), el("div", { class: "account-layout" }, directory(), adminDetail())] : state.security ? securityCard() : recordCard(),
+          !adminMode && !state.security && el("p", { class: "footnote" }, "离线设备会在下次成功同步时取得变更。")))));
     restoreFocus();
   }
   // Returning from another identity-provider session must never reveal cached data.
-  window.addEventListener("pageshow", (event) => { if (event.persisted) { clearPrivate(); state.session = null; session(); } });
-  window.addEventListener("pagehide", () => { clearPrivate(); state.session = null; app.replaceChildren(); });
+  function start() { if (nativeRequest || invalidRequest || linkMode) { render(); if (!invalidRequest) loadConfig(); } else session(); }
+  window.addEventListener("pageshow", (event) => { if (event.persisted) { clearPrivate(); state.session = null; start(); } });
+  window.addEventListener("pagehide", () => { clearPrivate(); authToken = ""; state.session = null; state.authLogin = ""; state.authEmail = ""; app.replaceChildren(); });
   window.addEventListener("focus", () => { if (document.visibilityState !== "hidden") revalidateSession(); });
-  document.addEventListener("visibilitychange", () => { state.suspended = document.visibilityState === "hidden"; if (!state.suspended && state.session) revalidateSession(); else render(); });
-  session();
+  document.addEventListener("visibilitychange", () => { state.suspended = document.visibilityState === "hidden"; if (state.suspended) state.resetURL = ""; if (!state.suspended && state.session) revalidateSession(); else render(); });
+  start();
 })();

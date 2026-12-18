@@ -13,13 +13,15 @@ import (
 )
 
 type consoleAccount struct {
-	Username    string    `json:"username,omitempty"`
-	Local       bool      `json:"local,omitempty"`
-	AccountID   string    `json:"account_id"`
-	DisplayName string    `json:"display_name"`
-	Banned      bool      `json:"banned"`
-	CreatedAt   time.Time `json:"created_at"`
-	Revision    int64     `json:"revision"`
+	Admin             *bool     `json:"admin,omitempty"`
+	AuthorizedDevices int       `json:"authorized_devices"`
+	Username          string    `json:"username,omitempty"`
+	Local             bool      `json:"local,omitempty"`
+	AccountID         string    `json:"account_id"`
+	DisplayName       string    `json:"display_name"`
+	Banned            bool      `json:"banned"`
+	CreatedAt         time.Time `json:"created_at"`
+	Revision          int64     `json:"revision"`
 }
 
 func (api *API) serveConsoleAdmin(ctx context.Context, w http.ResponseWriter, r *http.Request) bool {
@@ -135,7 +137,9 @@ func (api *API) consoleAccounts(ctx context.Context, w http.ResponseWriter, r *h
 	defer tx.Rollback()
 	// The directory exposes registered local accounts only. No arbitrary IdP
 	// query, provider token, or user text is included in the response.
-	rows, err := tx.QueryContext(ctx, `SELECT a.id::text,a.disabled_at IS NOT NULL,a.created_at,a.revision,COALESCE(l.username,'') FROM zapime_accounts a LEFT JOIN zapime_local_accounts l ON l.account_id=a.id
+	rows, err := tx.QueryContext(ctx, `SELECT a.id::text,a.disabled_at IS NOT NULL,a.created_at,a.revision,COALESCE(l.username,''), l.is_admin,
+ (SELECT count(*) FROM zapime_devices d WHERE d.account_id=a.id AND d.revoked_at IS NULL AND d.expires_at>now() AND a.disabled_at IS NULL AND NOT EXISTS(SELECT 1 FROM zapime_console_sessions cs WHERE cs.device_id=d.id))
+ FROM zapime_accounts a LEFT JOIN zapime_local_accounts l ON l.account_id=a.id
 	WHERE ($1='' OR a.id::text>$1) AND ($2='' OR starts_with(a.id::text,lower($2)) OR starts_with(l.username,lower($2)) OR EXISTS(SELECT 1 FROM zapime_oidc_subjects b WHERE b.account_id=a.id AND b.subject=$2)) ORDER BY a.id LIMIT $3`, q.Get("after"), q.Get("q"), limit+1)
 	if err != nil {
 		failure(w, err)
@@ -145,7 +149,7 @@ func (api *API) consoleAccounts(ctx context.Context, w http.ResponseWriter, r *h
 	next := ""
 	for rows.Next() {
 		var a consoleAccount
-		if err = rows.Scan(&a.AccountID, &a.Banned, &a.CreatedAt, &a.Revision, &a.Username); err != nil {
+		if err = rows.Scan(&a.AccountID, &a.Banned, &a.CreatedAt, &a.Revision, &a.Username, &a.Admin, &a.AuthorizedDevices); err != nil {
 			break
 		}
 		a.DisplayName = a.AccountID
