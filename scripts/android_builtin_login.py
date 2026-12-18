@@ -95,8 +95,16 @@ def exercise(report, adb, api, folder):
             boxes = wait_for(fields, lambda b: len(b) >= 2, 45, "builtin_fields_missing")
             x, y, right, bottom = boxes[-2]
             adb.run("shell", "input", "tap", str((x + right)//2), str((y + bottom)//2))
+            def focused_field(index):
+                edits = [n for n in window_nodes(adb, marker) if n.get("package") == browser
+                         and n.get("class") == "android.widget.EditText"
+                         and n.get("resource-id") not in (browser + ":id/url_bar", browser + ":id/search_box_text")]
+                return len(edits) >= 2 and edits[index].get("focused") == "true"
+
+            wait_for(lambda: focused_field(-2), bool, 12, "username_focus_missing")
             enter(username)
             adb.run("shell", "input", "keyevent", "KEYCODE_TAB")
+            wait_for(lambda: focused_field(-1), bool, 12, "password_focus_missing")
             enter(password)
             adb.run("shell", "input", "keyevent", "KEYCODE_ENTER")
             report["stage"] = "verified_return"
@@ -132,15 +140,23 @@ def exercise(report, adb, api, folder):
                           "JOIN zapime_account_keys k USING (account_id) JOIN zapime_local_accounts a USING (account_id) "
                           "WHERE k.registered_by=d.device_id").splitlines()[-1] == b"1", "builtin_device_key_missing")
             report["verified_return_and_sync"] = "PASS"
-            report["stage"] = "save_phrase"
-            adb.run("shell", "am", "start", "-W", "-n", MAIN_PACKAGE + "/.MainActivity")
+            report["stage"] = "return_home"
+            # NEW_TASK alone may just bring the existing account screen to front.
+            adb.run("shell", "am", "start", "-W", "--activity-clear-top", "-n", MAIN_PACKAGE + "/.MainActivity")
+            wait_for(lambda: adb.shell("dumpsys", "activity", "activities"),
+                     lambda raw: any("resumedactivity" in line.lower() and MAIN_PACKAGE in line
+                                     and "MainActivity" in line for line in raw.splitlines()),
+                     15, "home_not_resumed")
             click_text(adb, marker, "个人资料 · 离线管理与备份", scroll=True)
+            report["stage"] = "phrase_code"
             click_text(adb, marker, "personal-code", scroll=True)
             enter("cs")
+            report["stage"] = "phrase_text"
             click_text(adb, marker, "personal-text", scroll=True)
             enter("syntheticphrase")
             if "mInputShown=true" in adb.shell("dumpsys", "input_method"):
                 adb.run("shell", "input", "keyevent", "KEYCODE_BACK")
+            report["stage"] = "save_phrase"
             click_text(adb, marker, "保存到本机", scroll=True)
             report["stage"] = "check_automatic_upload"
             wait_for(lambda: query("SELECT count(*) FROM " + schema + ".zapime_operations WHERE kind=3"),

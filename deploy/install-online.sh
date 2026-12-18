@@ -3,8 +3,8 @@
 # Online entry for the installer and configuration wizard verified in CI.
 
 zapime_install_online() {
-  local revision=a21e9f361b510c37b2940be6f82506ca30984585
-  local digest=c4bd3dfd4bdc2e0e6ffd668f56df7330ff2d6569c2c267df078398a1cedebfb8
+  local revision=c3084892b7ade2d7b694e522bd55f5335d69c546
+  local digest=089260c630d6fa85d2a9c77f0d1e48539936b89efd03052dddeba19739a27dd1
   local -a elevate=()
   if (( EUID != 0 )); then
     elevate=(sudo --)
