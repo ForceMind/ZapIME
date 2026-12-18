@@ -6,9 +6,11 @@ tools="$ANDROID_HOME/build-tools/35.0.0"
 platform="$ANDROID_HOME/platforms/android-36/android.jar"
 output=$1
 config=$2
+config_args=()
+if [[ "$config" != - ]]; then config_args=(--config "$config"); fi
 mkdir -p "$output/classes" "$output/dex"
 python3 scripts/android_account_login_config.py platforms/android/AndroidManifest.xml "$output/AndroidManifest.xml" \
-  "$output/generated/org/zapime/android/AccountLoginDeployment.java" --config "$config"
+  "$output/generated/org/zapime/android/AccountLoginDeployment.java" "${config_args[@]}"
 python3 - "$output/AndroidManifest.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
