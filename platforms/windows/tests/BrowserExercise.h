@@ -10,6 +10,7 @@ static void browserExercise(){
     auto file=dir/L"input.html";
     std::ofstream page(file);
     page<<R"HTML(<!doctype html><meta charset=utf-8><title>ZapIME-loading</title>
+    <style>textarea{width:95vw;height:80vh;font-size:20px}</style>
     <textarea autofocus spellcheck="false" rows="6" cols="60"></textarea>
     <script>
     const box=document.querySelector("textarea");
@@ -65,10 +66,20 @@ static void browserExercise(){
             return false;
         },12000),"browser_autofocus");
         auto stage=[&]{
-            uintptr_t value=0;
-            for(HWND h=nullptr;(h=FindWindowExW(HWND_MESSAGE,h,L"STATIC",nullptr));)
-                if(owns(h))value=std::max(value,exercise::prop(h,L"ZapIME.Stage"));
-            return value;
+            auto tid=GetWindowThreadProcessId(window,nullptr);
+            for(HWND h=nullptr;(h=FindWindowExW(HWND_MESSAGE,h,L"STATIC",nullptr));){
+                if(GetWindowThreadProcessId(h,nullptr)!=tid)continue;
+                if(auto value=exercise::prop(h,L"ZapIME.Stage"))return value;
+            }
+            return uintptr_t{0};
+        };
+        auto report=[&]{
+            GUITHREADINFO gui{sizeof(gui)};
+            GetGUIThreadInfo(GetWindowThreadProcessId(window,nullptr),&gui);
+            std::cout<<"browser_probe stage="<<stage()<<" visible="<<(editorPopup(pi.dwProcessId)!=nullptr)
+                     <<" focus="<<(gui.hwndFocus&&GetAncestor(gui.hwndFocus,GA_ROOT)==window)
+                     <<" ready="<<titled(window,L"ZapIME-ready")<<" composing="<<titled(window,L"ZapIME-composing")
+                     <<" other="<<titled(window,L"ZapIME-other")<<" blur="<<titled(window,L"ZapIME-blur")<<std::endl;
         };
         auto press=[&](WORD key,bool switching=false){
             require(window==GetForegroundWindow()&&titled(window,L"ZapIME-"),"browser_focus");
@@ -82,11 +93,24 @@ static void browserExercise(){
             if(switching)add(VK_LWIN,KEYEVENTF_EXTENDEDKEY|KEYEVENTF_KEYUP);
             require(SendInput(n,keys,sizeof(INPUT))==n,"browser_input");
         };
+        // Autofocus can precede creation of the renderer's TSF document.
+        // Click the middle of the page, then check the focused DOM element.
+        pumpFor(600);
+        RECT client{};POINT old{};
+        require(GetClientRect(window,&client)&&GetCursorPos(&old),"browser_bounds");
+        POINT at{client.right/2,client.bottom/2};
+        require(ClientToScreen(window,&at)&&window==GetForegroundWindow()&&
+                GetAncestor(WindowFromPoint(at),GA_ROOT)==window&&SetCursorPos(at.x,at.y),"browser_hit");
+        INPUT click[2]{};click[0].type=click[1].type=INPUT_MOUSE;
+        click[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;click[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+        auto sent=SendInput(2,click,sizeof(INPUT));pumpFor(200);
+        require(SetCursorPos(old.x,old.y)&&sent==2&&titled(window,L"ZapIME-ready"),"browser_click");
+        report();
         // The shell may give the new foreground browser its previous input
         // source. Use ordinary switching only on this isolated app window.
         for(int i=0;i<4&&!wait([&]{return stage()!=0;},600);++i){
             require(titled(window,L"ZapIME-ready"),"browser_switch_target");
-            press(VK_SPACE,true);pumpFor(500);
+            press(VK_SPACE,true);pumpFor(500);report();
         }
         std::cout<<"browser_probe activation="<<stage()<<std::endl;
         require(stage()!=0&&titled(window,L"ZapIME-ready"),"browser_active_zapime");
@@ -96,6 +120,11 @@ static void browserExercise(){
             for(auto key:std::string("NIHAO")){
                 press(static_cast<WORD>(key));
                 pumpFor(125);
+                if(!last&&!editorPopup(pi.dwProcessId)){
+                    report();
+                    wait([&]{return editorPopup(pi.dwProcessId)!=nullptr;},1200);
+                }
+                report();
                 auto popup=editorPopup(pi.dwProcessId);
                 auto current=exercise::prop(popup,L"ZapIME.CandidateGeneration");
                 std::cout<<"browser_probe stage="<<stage()<<" generation="<<current
