@@ -2,7 +2,9 @@
 
 ## Windows 日常输入体验 · 2026-12-17
 
-2026-12-18 · [本地同音词排序与快打首选](WINDOWS_NATIVE.md#local-ranking) 已通过独立 Windows Actions 和本机隔离 RichEdit 实测。当前本机 `f01ee78` 由四模型体验包 `173aa3a` 升级，原句末键与空格同批发送时可选中预期首项。
+2026-12-18 · [浏览器逐键候选窗](STATUS.md#windows-浏览器候选窗--2026-12-18) 已通过 Windows Actions 的 Chrome、Edge 和 RichEdit 原生验收。本机从 `2db710c` 升至 `93e5702`，Chrome 和 Edge 独立窗口均验证实际加载、全拼连续更新和选词上屏。原有旧进程需正常退出重开。
+
+2026-12-18 · [整句快打、单字调频与下一字预测](WINDOWS_NATIVE.md#local-ranking) 已在本机由 `a32b63c` 升级至 `2db710c`。隔离 RichEdit 验证正常选词与原生粘贴后预判下一字，首字母与空格同批命中。外部插入须有可用的 TSF 正文变更通知。
 
 W1–W3、W4 个人词库和 W5 本地剪贴板已通过 Windows Actions 及本机独立编辑器验收。[W6 设置与外观](#windows-w6)已通过 Windows Actions，`b4d8aea` 已通过本机独立编辑器实测。[W7 安装与自动更新](#windows-w7)开发版 `b6f685c` 已通过 Actions 并完成本机迁移与实测。正式源和公钥待配置。[W8 账户与同步](#windows-w8) 已确认交互。保留已确认的日夜外观，默认横排首行五项，最多三行。输入仅用本地资源，验收只用合成数据。先检查真实编辑框的正文和选区，再看候选。每批复查上一批用例。
 
@@ -54,6 +56,8 @@ W1–W3、W4 个人词库和 W5 本地剪贴板已通过 Windows Actions 及本�
 1. 已核对 Windows、服务协议和线稿，已引入既有同步库及设计原稿。
 2. 已实现本人登录、分类传输与回执、账户绑定、设备撤销、冲突副本、恢复和六个界面。独立后台与真实 SQLite 的合成账户测试通过。网络身份由合成提供方替代。
 3. Windows 隔离验收通过并已同步 [PR #141](https://github.com/ForceMind/ZapIME/pull/141)。服务端 [PR #140](https://github.com/ForceMind/ZapIME/pull/140) 已验证隔离 PostgreSQL，完整服务 CI 受阻。[证据与未验范围](STATUS.md#w8-results)。下一步须先处理服务 CI 的检出和 Go 版本，再接正式 OIDC、浏览器及两台设备。未部署或改装本机。
+
+4. 已在 W8 开发分支接入浏览器修复分支 `3137032` 和上屏、粘贴后的下一字预测，保留短语不参与学习的规则。已通过本机 `93e5702` 只读升级预检。接续 Windows 原生输入、账户和升级隔离回归，服务端联验独立跟进。
 
 <a id="windows-w7"></a>
 

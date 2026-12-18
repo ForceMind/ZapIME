@@ -21,6 +21,7 @@
 #include "Session.h"
 #include "Settings.h"
 #include "ChineseMarks.h"
+#include "CandidateAnchor.h"
 using Microsoft::WRL::ComPtr;
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -126,6 +127,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     HWND richEdit=nullptr;
     RECT richBounds{};
+    zapui::CandidateAnchor candidateAnchor;
     // RichEdit 5 can terminate the composition before dispatching a TSF
     // mouse notification. Only intercept a plain press inside the active
     // ASCII preedit in the focused control on this apartment.
@@ -206,11 +208,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     static LRESULT CALLBACK signalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         auto s=shiftOwner;
-        if(s&&s->signalWindow==hwnd&&(message==manageMessage||message==changedMessage||message==tapMessage||message==caretMessage||message==zapipc::picked||message==WM_APP+88)){
+        if(s&&s->signalWindow==hwnd&&(message==manageMessage||message==changedMessage||message==pasteMessage||message==tapMessage||message==caretMessage||message==zapipc::picked||message==WM_APP+88)){
             s->AddRef();
             try{
                 if(message==manageMessage){if(w==s->epoch&&!s->composition)s->openManager(false);}
                 else if(message==changedMessage){if(w==s->epoch)s->closeQuick();}
+                else if(message==pasteMessage)s->finishPaste(w);
                 else if(message==tapMessage)s->finishTap();
                 else if(message==zapipc::picked)s->takePick();
                 else if(message==caretMessage)s->moveMouseCaret(w,l);
@@ -269,6 +272,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     Json engine(const Json &op){return call({{"action","engine"},{"operation",op},{"personal",personalComposition}});}
     void hide()noexcept{
+        candidateAnchor.clear();
         hint=false;
         try{if(session)call({{"action","hide"}});}catch(...){}
     }
@@ -281,6 +285,11 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     bool secureMode=false,quick=false,menu=false,personalComposition=false;
     ComPtr<ITfRange> origin;
     ComPtr<ITfSource> observedEditor;
+    ComPtr<ITfContext> observedContext;
+    bool ownEdit=false;
+    static constexpr UINT pasteMessage=WM_APP+92;
+    HWND pasteEditor=nullptr;
+    uint64_t pasteTicket=0;
     DWORD editorCookie=TF_INVALID_COOKIE;
     HWND quickEditor=nullptr;
     RECT quickAnchor{};
@@ -332,9 +341,52 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     void detachQuick()noexcept{
         quick=false;quickEditor=nullptr;origin.Reset();
+    }
+    void unwatchEditor()noexcept{
+        pasteEditor=nullptr;
+        observedContext.Reset();
         auto sourcePtr=std::move(observedEditor);
         auto cookie=editorCookie;editorCookie=TF_INVALID_COOKIE;
         if(sourcePtr&&cookie!=TF_INVALID_COOKIE)sourcePtr->UnadviseSink(cookie);
+    }
+    bool watchEditor(ITfContext *context){
+        if(context&&context==observedContext.Get())return true;
+        unwatchEditor();
+        if(!context||!manager||secureMode||!session)return false;
+        ComPtr<ITfSource> src;
+        DWORD cookie=TF_INVALID_COOKIE;
+        if(context->QueryInterface(IID_PPV_ARGS(&src))!=S_OK||
+           src->AdviseSink(IID_ITfTextEditSink,static_cast<ITfTextEditSink*>(this),&cookie)!=S_OK)return false;
+        observedContext=context;observedEditor=std::move(src);editorCookie=cookie;
+        return true;
+    }
+    void watchFocus(){
+        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
+        if(manager&&manager->GetFocus(&doc)==S_OK&&doc&&doc->GetTop(&ctx)==S_OK)
+            watchEditor(ctx.Get());
+        else unwatchEditor();
+    }
+    bool canPredict(HWND editor)const{
+        return !secureMode&&!quick&&!english&&!composition&&!composing()&&session&&
+               (session->keyboard()&zapset::allowPrediction)&&editor&&editor==GetFocus()&&
+               safeWindow(editor)&&!recording();
+    }
+    void queuePaste(HWND editor){
+        if(signalWindow&&canPredict(editor)&&PostMessageW(signalWindow,pasteMessage,++pasteTicket,0))
+            pasteEditor=editor;
+    }
+    void finishPaste(uint64_t ticket)noexcept{
+        if(ticket!=pasteTicket||!pasteEditor)return;
+        HWND editor=pasteEditor;pasteEditor=nullptr;
+        try{
+            ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
+            if(!manager||!canPredict(editor)||manager->GetFocus(&doc)!=S_OK||!doc||
+               doc->GetTop(&ctx)!=S_OK||!ctx||ctx.Get()!=observedContext.Get()||
+               (activeContext&&activeContext.Get()!=ctx.Get())||!editable(ctx.Get(),true))return;
+            activeContext=ctx;
+            editNow(ctx.Get(),{{"op","predict"},{"editor",reinterpret_cast<uintptr_t>(editor)},
+                               {"epoch",epoch}},TF_ES_READ);
+        }catch(...){} // A missed forecast must not cancel an edit.
     }
     void closeQuick()noexcept{
         if(!quick&&!origin)return;
@@ -369,8 +421,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
             LogicalToPhysicalPointForPerMonitorDPI(editor,&a);LogicalToPhysicalPointForPerMonitorDPI(editor,&b);
             detachQuick();
             traceStage(12);
-            if(range->Clone(&origin)!=S_OK||context->QueryInterface(IID_PPV_ARGS(&observedEditor))!=S_OK||
-               observedEditor->AdviseSink(IID_ITfTextEditSink,static_cast<ITfTextEditSink*>(this),&editorCookie)!=S_OK){
+            if(range->Clone(&origin)!=S_OK||!watchEditor(context)){
                 detachQuick();return E_ABORT;
             }
             traceStage(13);
@@ -399,7 +450,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(range->SetText(cookie,0,text.data(),static_cast<LONG>(text.size()))!=S_OK)return E_FAIL;
         if(range->Collapse(cookie,TF_ANCHOR_END)!=S_OK)return E_FAIL;
         TF_SELECTION caret{range.Get(),{TF_AE_NONE,FALSE}};
-        return context->SetSelection(cookie,1,&caret);
+        auto hr=context->SetSelection(cookie,1,&caret);
+        if(hr==S_OK&&context==activeContext.Get())queuePaste(original);
+        return hr;
     }
     void openManager(bool clipboard){
         auto term=std::move(pendingTerm);pendingTerm.clear();
@@ -458,7 +511,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         hide();
     }
     void cancelContext() {
-        pendingTerm.clear();closeQuick();
+        pasteEditor=nullptr;pendingTerm.clear();closeQuick();
         shiftFocus=pendingFocus=nullptr;
         if(activeContext && composition && client!=TF_CLIENTID_NULL){
             auto edit=new(std::nothrow) Edit(this,activeContext.Get(),{{"op","reset"}});
@@ -552,6 +605,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         return {{"op","command"},{"name","CommitRaw"}};
     }
     HRESULT editNow(ITfContext *context,Json op,DWORD access=TF_ES_READWRITE){
+        pasteEditor=nullptr;
+        struct Restore{bool &flag,old;~Restore(){flag=old;}} guard{ownEdit,ownEdit};
+        ownEdit=true;
         auto edit=new(std::nothrow) Edit(this,context,std::move(op));if(!edit)return E_OUTOFMEMORY;
         HRESULT result=E_FAIL;
         HRESULT hr=context->RequestEditSession(client,edit,TF_ES_SYNC|access,&result);
@@ -571,16 +627,47 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     void traceStage(uintptr_t stage){
         if(signalWindow)SetPropW(signalWindow,L"ZapIME.Stage",reinterpret_cast<HANDLE>(stage));
     }
+    // Called only for eligible rankings and verified commits under the same edit lock.
+    void addContext(TfEditCookie cookie,ITfContext *context,ITfRange *range,HWND focus,Json &frame){
+        ComPtr<ITfRange> left;
+        LONG moved=0;ULONG count=0;WCHAR prefix[32]{};
+        if(range->Clone(&left)==S_OK&&left->Collapse(cookie,TF_ANCHOR_START)==S_OK&&
+           SUCCEEDED(left->ShiftStart(cookie,-32,&moved,nullptr))&&moved<=0&&moved>=-32&&
+           SUCCEEDED(left->GetText(cookie,0,prefix,32,&count))&&count<=32){
+            // Keep only this sentence's contiguous Han suffix. Do not send
+            // numbers, URLs, control characters or text across a line break.
+            auto start=count;
+            while(start&&prefix[start-1]>=0x3400&&prefix[start-1]<=0x9fff)--start;
+            char utf8[96]{};
+            auto n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,prefix+start,
+                      static_cast<int>(count-start),utf8,sizeof(utf8),nullptr,nullptr);
+            if(focus==GetFocus()&&frame.at("epoch")==epoch&&context==activeContext.Get())
+                frame["context"]=std::string(utf8,n);
+        }
+    }
     void showCandidates(TfEditCookie cookie,ITfContext *context,ITfRange *range,bool mode=false) {
         traceStage(3);
         if(!mode&&(!composing()||view.at("candidates").empty())){hide();return;}
         traceStage(4);
-        ComPtr<ITfContextView> contextView;RECT rect{};BOOL clipped=FALSE;
-        if(context->GetActiveView(&contextView)!=S_OK||!contextView||
-           contextView->GetTextExt(cookie,range,&rect,&clipped)!=S_OK||clipped){hide();return;}
-        HWND focus=GetFocus();
+        ComPtr<ITfContextView> contextView;RECT rect{},bounds{};BOOL clipped=FALSE;
+        const HWND focus=GetFocus();
+        const auto stamp=epoch;
+        if(!focus||context->GetActiveView(&contextView)!=S_OK||!contextView){hide();return;}
+        const auto result=contextView->GetTextExt(cookie,range,&rect,&clipped);
+        if(mode||focus==richEdit||!GetWindowRect(focus,&bounds)){
+            candidateAnchor.clear();
+            if(result!=S_OK||clipped||rect.bottom<=rect.top){hide();return;}
+        }else if(!candidateAnchor.locate(focus,bounds,stamp,GetTickCount64(),result,clipped,rect,
+            [&](RECT &point,BOOL &cut)->HRESULT{
+                ComPtr<ITfRange> start;
+                if(range->Clone(&start)!=S_OK||!start||start->Collapse(cookie,TF_ANCHOR_START)!=S_OK)
+                    return E_FAIL;
+                return contextView->GetTextExt(cookie,start.Get(),&point,&cut);
+            })){hide();return;}
+        if(stamp!=epoch||focus!=GetFocus()||(!mode&&(!composition||activeContext.Get()!=context))){
+            hide();return;
+        }
         POINT a{rect.left,rect.top},b{rect.right,rect.bottom};
-        if(!focus){hide();return;}
         if(focus==richEdit&&!mode){
             richBounds=rect;
             MapWindowPoints(HWND_DESKTOP,focus,reinterpret_cast<POINT*>(&richBounds),2);
@@ -591,26 +678,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         Json frame={{"action","show"},{"editor",reinterpret_cast<uintptr_t>(focus)},{"epoch",epoch},
               {"rect",{a.x,a.y,b.x,b.y}},{"generation",view.at("generation")},
               {"mode",mode?(english?"英":"中"):""}};
-        // Read only ambiguous full spellings, inside this edit lock. The range
-        // starts at the preedit, including after a partial selection.
         if(!mode&&personalComposition&&composition&&view.value("rank",false)&&
-           context==activeContext.Get()&&focus==GetFocus()&&canUseLibrary(cookie,context,range)){
-            ComPtr<ITfRange> left;
-            LONG moved=0;ULONG count=0;WCHAR prefix[32]{};
-            if(range->Clone(&left)==S_OK&&left->Collapse(cookie,TF_ANCHOR_START)==S_OK&&
-               SUCCEEDED(left->ShiftStart(cookie,-32,&moved,nullptr))&&moved<=0&&moved>=-32&&
-               SUCCEEDED(left->GetText(cookie,0,prefix,32,&count))&&count<=32){
-                // Keep only this sentence's contiguous Han suffix. Do not send
-                // numbers, URLs, control characters or text across a line break.
-                auto start=count;
-                while(start&&prefix[start-1]>=0x3400&&prefix[start-1]<=0x9fff)--start;
-                char utf8[96]{};
-                auto n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,prefix+start,
-                          static_cast<int>(count-start),utf8,sizeof(utf8),nullptr,nullptr);
-                if(focus==GetFocus()&&frame.at("epoch")==epoch&&context==activeContext.Get())
-                    frame["context"]=std::string(utf8,n);
-            }
-        }
+           context==activeContext.Get()&&focus==GetFocus()&&canUseLibrary(cookie,context,range))
+            addContext(cookie,context,range,focus,frame);
         call(frame);
         traceStage(richEdit?7:6);
     }
@@ -646,13 +716,15 @@ public:
             startShiftObserver();
             if(shiftOwner!=this||!ensureSession()){Deactivate();return E_FAIL;}
             syncRouting(true);
+            watchFocus();
             zapipc::activationStage(14);
             traceStage(14); // Active sink, live engine and initial input preferences.
             return S_OK;
         }catch(...){Deactivate();return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
-        detachQuick();pendingTerm.clear();personalComposition=false;menu=false;
+        candidateAnchor.clear();
+        detachQuick();unwatchEditor();pendingTerm.clear();personalComposition=false;menu=false;
         stopMouse();stopShiftObserver();english=false;
         if(source && sourceCookie!=TF_INVALID_COOKIE)source->UnadviseSink(sourceCookie);
         sourceCookie=TF_INVALID_COOKIE;source.Reset();
@@ -660,7 +732,9 @@ public:
         keys.Reset();manager.Reset();activeContext.Reset();composition.Reset();client=TF_CLIENTID_NULL;
         session.reset();++epoch;hint=false;view.clear();return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {try{if(!foreground)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
+    HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {
+        try{if(foreground)watchFocus();else{unwatchEditor();cancelContext();}return S_OK;}catch(...){return E_FAIL;}
+    }
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *context,WPARAM key,LPARAM,BOOL *eaten) override {
         if(!eaten)return E_POINTER;*eaten=FALSE;
         try{
@@ -688,6 +762,7 @@ public:
             menu=false;
             traceStage(1);
             if(!composition&&!composing()&&!ensureSession())return S_OK;
+            if(context!=observedContext.Get())watchEditor(context);
             traceStage(2);
             if(clipChord(key)){
                 if(activeContext.Get()!=context){cancelContext();activeContext=context;}
@@ -755,9 +830,23 @@ public:
     HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext *,REFGUID,BOOL *eaten) override {if(!eaten)return E_POINTER;*eaten=FALSE;return S_OK;}
     HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr *) override{return S_OK;}
     HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr *) override{return S_OK;}
-    HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr *,ITfDocumentMgr *) override {try{cancelContext();return S_OK;}catch(...){return E_FAIL;}}
-    HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext *) override {return S_OK;}
-    HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext *context) override {try{shiftFocus=pendingFocus=nullptr;if(activeContext.Get()==context)cancelContext();return S_OK;}catch(...){return E_FAIL;}}
+    HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr *doc,ITfDocumentMgr *) override {
+        try{
+            unwatchEditor();cancelContext();
+            ComPtr<ITfContext> ctx;
+            if(doc&&doc->GetTop(&ctx)==S_OK)watchEditor(ctx.Get());
+            return S_OK;
+        }catch(...){return E_FAIL;}
+    }
+    HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext *) override {try{watchFocus();return S_OK;}catch(...){return E_FAIL;}}
+    HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext *context) override {
+        try{
+            shiftFocus=pendingFocus=nullptr;
+            if(observedContext.Get()==context)unwatchEditor();
+            if(activeContext.Get()==context)cancelContext();
+            return S_OK;
+        }catch(...){return E_FAIL;}
+    }
     HRESULT STDMETHODCALLTYPE OnMouseEvent(ULONG edge,ULONG,DWORD buttons,BOOL *eaten) override {
         if(!eaten)return E_POINTER;
         *eaten=FALSE;
@@ -772,8 +861,32 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie,ITfComposition *) override {try{if(!ending){composition.Reset();reset();}return S_OK;}catch(...){return E_FAIL;}}
 
-    HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext *context,TfEditCookie,ITfEditRecord *record) override{
-        if(!quick||activeContext.Get()!=context)return S_OK;
+    HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext *context,TfEditCookie cookie,ITfEditRecord *record) override{
+        if(context!=observedContext.Get())return S_OK;
+        if(!quick){
+            if(ownEdit)return S_OK;
+            pasteEditor=nullptr;
+            try{
+                // External insertion ending at a collapsed caret. TSF exposes
+                // the changed range, not the clipboard or the paste command.
+                HWND editor=GetFocus();
+                if(!record||!canPredict(editor))return S_OK;
+                ComPtr<IEnumTfRanges> changes;ComPtr<ITfRange> added;
+                ULONG count=0;BOOL empty=TRUE;
+                if(record->GetTextAndPropertyUpdates(TF_GTP_INCL_TEXT,nullptr,0,&changes)!=S_OK||!changes||
+                   changes->Next(1,&added,&count)!=S_OK||!added||added->IsEmpty(cookie,&empty)!=S_OK||empty)return S_OK;
+                TF_SELECTION selected{};
+                if(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selected,&count)!=S_OK||count!=1)return S_OK;
+                ComPtr<ITfRange> caret;caret.Attach(selected.range);
+                LONG delta=0;
+                if(caret&&caret->IsEmpty(cookie,&empty)==S_OK&&empty&&
+                   added->CompareEnd(cookie,caret.Get(),TF_ANCHOR_START,&delta)==S_OK&&!delta&&
+                   canUseLibrary(cookie,context,caret.Get())&&context==observedContext.Get())
+                    queuePaste(editor);
+            }catch(...){}
+            return S_OK;
+        }
+        if(activeContext.Get()!=context)return S_OK;
         BOOL changed=FALSE;
         if(!record||record->GetSelectionStatus(&changed)!=S_OK||changed){
             quick=false;
@@ -782,6 +895,18 @@ public:
         return S_OK;
     }
     HRESULT apply(TfEditCookie cookie,ITfContext *context,const Json &op) {
+        if(op.at("op")=="predict"){
+            auto editor=reinterpret_cast<HWND>(op.at("editor").get<uintptr_t>());
+            if(op.at("epoch")!=epoch||context!=activeContext.Get()||!canPredict(editor))return E_ABORT;
+            TF_SELECTION selected{};ULONG n=0;BOOL empty=FALSE;
+            if(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selected,&n)!=S_OK||n!=1)return E_ABORT;
+            ComPtr<ITfRange> caret;caret.Attach(selected.range);
+            if(!caret||caret->IsEmpty(cookie,&empty)!=S_OK||!empty||!canUseLibrary(cookie,context,caret.Get()))return E_ABORT;
+            Json hintFrame={{"action","predict"},{"editor",op.at("editor")},{"epoch",op.at("epoch")}};
+            addContext(cookie,context,caret.Get(),editor,hintFrame);
+            if(canPredict(editor)&&!hintFrame.value("context","").empty())call(hintFrame);
+            return S_OK;
+        }
         if(op.at("op")=="quickOpen"||op.at("op")=="paste"||op.at("op")=="manageClip")
             return quickEdit(cookie,context,op);
         if(op.at("op")=="menu"){
@@ -900,6 +1025,7 @@ public:
             reset();return S_OK;
         };
         if(!prefix.empty()&&!preedit.empty()){
+            candidateAnchor.clear();
             LONG moved=0;
             auto count=static_cast<LONG>(prefix.size());
             if(FAILED(range->ShiftStart(cookie,count,&moved,nullptr))||moved!=count)return failAfterWrite();
@@ -916,6 +1042,7 @@ public:
             ending=true;hr=composition->EndComposition(cookie);ending=false;composition.Reset();
             if(FAILED(hr))return failAfterWrite();
         }else if(!preedit.empty()&&!composition){
+            candidateAnchor.clear();
             ComPtr<ITfContextComposition> composer;
             if(FAILED(context->QueryInterface(IID_PPV_ARGS(&composer)))||
                FAILED(composer->StartComposition(cookie,range.Get(),this,&composition))||!composition)
@@ -937,7 +1064,15 @@ public:
         view=std::move(next);
         if(personalComposition&&operation.at("op")=="select"&&!op.contains("mark")&&!prefix.empty()&&
            preedit.empty()&&owner==GetFocus()&&canUseLibrary(cookie,context,caret.Get())){
-            try{call({{"action","learn"},{"generation",view.at("generation")}});}catch(...){}
+            try{
+                Json ack={{"action","learn"},{"generation",view.at("generation")}};
+                if(view.value("predict",false)){
+                    ack["editor"]=reinterpret_cast<uintptr_t>(owner);
+                    ack["epoch"]=stamp;
+                    addContext(cookie,context,caret.Get(),owner,ack);
+                }
+                if(owner==GetFocus()&&context==activeContext.Get()&&stamp==epoch)call(ack);
+            }catch(...){}
         }
         if(!composition&&!pendingTerm.empty()&&owner==GetFocus()&&personalComposition)
             PostMessageW(signalWindow,manageMessage,epoch,0);

@@ -16,10 +16,12 @@ struct Settings {
                                    vertical,learning,fuzzy,theme,font,count,shift,marks,clip)
 };
 
-// Only keyboard routing travels through the shared frame. An atomic load keeps
+// Only routing and the prediction permission travel through the shared flag. An atomic load keeps
 // OnTestKeyDown independent of disk, message pumps and the engine thread.
+constexpr LONG64 allowPrediction=1LL<<26;
 inline LONG64 routing(const Settings &s){
-    return s.marks|(s.clip<<11)|(s.shift<<22)|(int(s.english)<<24)|(int(s.chineseMarks)<<25);
+    return s.marks|(s.clip<<11)|(s.shift<<22)|(int(s.english)<<24)|(int(s.chineseMarks)<<25)|
+           (s.learning?allowPrediction:0);
 }
 inline int chord(WPARAM vk){
     if(vk>255||GetKeyState(VK_LWIN)<0||GetKeyState(VK_RWIN)<0||GetKeyState(VK_RMENU)<0)return 0;

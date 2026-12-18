@@ -6,10 +6,35 @@
 #include "../AccountPage.h"
 #include <tlhelp32.h>
 #include <inputscope.h>
+#include <richole.h>
+#include <tom.h>
 #include <iostream>
 namespace exercise {
 using zaplib::Json;
 inline void expect(bool result,const char *stage){if(!result)throw std::runtime_error(stage);}
+// Use RichEdit's own paste operation without taking ownership of the clipboard.
+inline void pasteFixture(HWND edit,const std::wstring &text){
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IRichEditOle> ole;
+    ComPtr<ITextDocument> doc;
+    ComPtr<ITextSelection> sel;
+    expect(SendMessageW(edit,EM_GETOLEINTERFACE,0,reinterpret_cast<LPARAM>(ole.GetAddressOf()))&&
+           ole&&ole.As(&doc)==S_OK&&doc->GetSelection(&sel)==S_OK&&sel,"paste_selection");
+    ComPtr<IDataObject> data;
+    expect(SHCreateDataObject(nullptr,0,nullptr,nullptr,IID_PPV_ARGS(&data))==S_OK&&data,"paste_object");
+    FORMATETC format{CF_UNICODETEXT,nullptr,DVASPECT_CONTENT,-1,TYMED_HGLOBAL};
+    STGMEDIUM medium{};medium.tymed=TYMED_HGLOBAL;
+    auto bytes=(text.size()+1)*sizeof(wchar_t);
+    medium.hGlobal=GlobalAlloc(GMEM_MOVEABLE,bytes);
+    auto buffer=GlobalLock(medium.hGlobal);
+    if(!buffer){GlobalFree(medium.hGlobal);throw std::runtime_error("paste_allocate");}
+    memcpy(buffer,text.c_str(),bytes);GlobalUnlock(medium.hGlobal);
+    if(data->SetData(&format,&medium,TRUE)!=S_OK){
+        ReleaseStgMedium(&medium);throw std::runtime_error("paste_data");
+    }
+    VARIANT value{};value.vt=VT_UNKNOWN;value.punkVal=data.Get();
+    expect(sel->Paste(&value,CF_UNICODETEXT)==S_OK,"paste_text");
+}
 inline void isolate(){
     GUID id{};wchar_t text[40]{};
     expect(CoCreateGuid(&id)==S_OK&&StringFromGUID2(id,text,40)>0,"scope_id");
@@ -288,6 +313,26 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     prefix.resize(originalLength);
     pump(100);expect(body()==prefix,"context_fixture_restore");
     std::cout<<"PASS local context changes homophone leader and RichEdit commit\n";
+    {
+        auto insert=std::wstring(L"。任务完成");
+        auto version=db({{"op","lookup"},{"code","l"}}).at("version");
+        pasteFixture(edit,insert);pump(120);
+        expect(body()==prefix+insert&&!candidate()&&db({{"op","lookup"},{"code","l"}}).at("version")==version,
+               "paste_no_learning");
+        expect(GetFocus()==edit&&GetForegroundWindow()==GetAncestor(edit,GA_ROOT),"paste_foreground");
+        INPUT batch[4]{};
+        for(int i=0;i<4;++i){
+            auto &v=batch[i];v.type=INPUT_KEYBOARD;v.ki.wVk=i<2?'L':VK_SPACE;
+            v.ki.wScan=static_cast<WORD>(MapVirtualKeyW(v.ki.wVk,MAPVK_VK_TO_VSC));
+            if(i%2)v.ki.dwFlags=KEYEVENTF_KEYUP;
+        }
+        expect(SendInput(4,batch,sizeof(INPUT))==4,"paste_batch");
+        wait([&]{return body()==prefix+insert+L"了"&&!candidate();},"paste_prediction_commit");
+        SendMessageW(edit,EM_SETSEL,originalLength,-1);
+        SendMessageW(edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L""));
+        pump(100);expect(body()==prefix,"paste_restore");
+        std::cout<<"PASS RichEdit paste prediction and immediate initial plus space\n";
+    }
     auto menu=[](){return find(L"ZapIME.CandidateMenu");};
     auto right=[&]{
         mouse(candidate(),32,23,true);

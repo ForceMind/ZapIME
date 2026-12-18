@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 
 namespace zaprank {
 using zapipc::Json;
@@ -71,6 +72,42 @@ inline Json score(const Json &request){
     return Json::parse(b.data,b.data+b.len);
 }
 
+// A single-use result belongs to one confirmed commit. A late worker can
+// finish its own slot but cannot replace the forecast for a newer edit.
+struct Forecast {
+    HWND editor;
+    uint64_t revision;
+    size_t fingerprint;
+    std::atomic<bool> ready{false};
+    std::unordered_map<wchar_t,double> scores;
+    Forecast(HWND window,uint64_t settings,const std::string &context)
+        :editor(window),revision(settings),fingerprint(std::hash<std::string>{}(context)){}
+    void fill(const Json &result){
+        if(!result.contains("prediction"))return;
+        for(auto &row:result.at("prediction")){
+            auto word=zapipc::widen(row.at(0).get<std::string>());
+            if(word.size()==1)scores.emplace(word[0],row.at(1).get<double>());
+        }
+        ready.store(true);
+    }
+    size_t pick(HWND window,uint64_t settings,const std::string &context,
+                const std::vector<std::wstring> &words,size_t count)const{
+        if(!ready.load()||window!=editor||revision!=settings||context.empty()||
+           fingerprint!=std::hash<std::string>{}(context)||count<2||count>8||count>words.size())return 0;
+        size_t best=0;
+        double high=-1e9,second=-1e9;
+        for(size_t i=0;i<count;++i){
+            if(words[i].size()!=1)return 0;
+            auto it=scores.find(words[i][0]);
+            if(it==scores.end())continue;
+            if(it->second>high){second=high;high=it->second;best=i;}
+            else second=std::max(second,it->second);
+        }
+        // Keep the learned order on weak evidence or a near tie.
+        return high>-5.0&&high-second>0.45?best:0;
+    }
+};
+
 // One running job and one replaceable slot. No model work under the mutex.
 // Tickets also guard UI messages already enqueued when selection begins.
 class Worker {
@@ -110,6 +147,19 @@ public:
         current.reset();
         std::lock_guard<std::mutex> guard(mutex);
         next=nullptr;
+    }
+    std::shared_ptr<Forecast> predict(HWND editor,uint64_t revision,std::string context){
+        if(!thread.joinable()||!editor||context.empty()||context.size()>96)return {};
+        cancel();
+        auto result=std::make_shared<Forecast>(editor,revision,context);
+        auto job=[this,slot=std::weak_ptr<Forecast>(result),context=std::move(context)]{
+            auto live=slot.lock();
+            if(live)live->fill(score({{"resources",resources},{"stage","predict"},
+                                      {"words",Json::array()},{"context",context}}));
+        };
+        {std::lock_guard<std::mutex> guard(mutex);next=std::move(job);}
+        wake.notify_one();
+        return result;
     }
     void submit(Json words,std::string context,Publish publish,size_t initial=0){
         if(!thread.joinable())return;

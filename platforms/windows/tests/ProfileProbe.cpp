@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -257,17 +258,21 @@ static bool activeZap(const TF_INPUTPROCESSORPROFILE &p){
     return p.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&p.clsid==ZapClsid&&p.guidProfile==ZapProfile
         &&p.langid==ZapLanguage&&(p.dwFlags&TF_IPP_FLAG_ACTIVE);
 }
+struct CandidateSearch { DWORD editor; HWND found; };
 static BOOL CALLBACK findCandidate(HWND window,LPARAM param){
+    auto &search=*reinterpret_cast<CandidateSearch*>(param);
     wchar_t name[96]{};
     if(IsWindowVisible(window)&&GetClassNameW(window,name,96)&&wcsncmp(name,L"ZapIME.Candidates.",18)==0&&
-       reinterpret_cast<uintptr_t>(GetPropW(window,L"ZapIME.EditorPID"))==GetCurrentProcessId()){
-        *reinterpret_cast<HWND*>(param)=window;return FALSE;
+       reinterpret_cast<uintptr_t>(GetPropW(window,L"ZapIME.EditorPID"))==search.editor){
+        search.found=window;return FALSE;
     }
     return TRUE;
 }
-static HWND popup(){
-    HWND found=nullptr;EnumWindows(findCandidate,reinterpret_cast<LPARAM>(&found));return found;
+static HWND editorPopup(DWORD pid){
+    CandidateSearch search{pid,nullptr};
+    EnumWindows(findCandidate,reinterpret_cast<LPARAM>(&search));return search.found;
 }
+static HWND popup(){return editorPopup(GetCurrentProcessId());}
 static std::wstring popupText(){
     wchar_t label[1024]{};if(auto h=popup())GetWindowTextW(h,label,1024);return label;
 }
@@ -275,14 +280,15 @@ static bool candidateVisible(){return popupText().find(L"1 你好  ")==0;}
 // Sampling after a key misses a hide followed by a show in the same edit.
 // Observe only the candidate service PID / thread, including transient hides.
 struct VisibilityTrace {
-    HWND window=popup();
+    DWORD editor;
+    HWND window;
     HWINEVENTHOOK hook=nullptr;
     unsigned hides=0;
     inline static thread_local VisibilityTrace *active=nullptr;
     static void CALLBACK event(HWINEVENTHOOK,DWORD,HWND h,LONG object,LONG,DWORD,DWORD){
         if(active&&active->window==h&&object==OBJID_WINDOW)++active->hides;
     }
-    VisibilityTrace(){
+    explicit VisibilityTrace(DWORD owner=GetCurrentProcessId()):editor(owner),window(editorPopup(editor)){
         DWORD pid=0;auto tid=GetWindowThreadProcessId(window,&pid);
         require(tid&&pid&&pid!=GetCurrentProcessId()&&!active,"own_service_window");
         hook=SetWinEventHook(EVENT_OBJECT_HIDE,EVENT_OBJECT_HIDE,nullptr,event,pid,tid,WINEVENT_OUTOFCONTEXT);
@@ -291,9 +297,10 @@ struct VisibilityTrace {
     }
     ~VisibilityTrace(){active=nullptr;UnhookWinEvent(hook);}
     void check() const{
-        require(window&&popup()==window&&hides==0&&!popupText().empty(),"candidate_interrupted");
+        require(window&&editorPopup(editor)==window&&hides==0&&GetWindowTextLengthW(window)>0,"candidate_interrupted");
     }
 };
+#include "BrowserExercise.h"
 static void verifyGeometry(){
     using namespace zapui;
     require(px(18,144)==27&&px(14,144)==21&&px(46,144)==69,"dpi_metrics");
@@ -391,6 +398,7 @@ static int editorTest(bool personal){
         if(personal){
             exercise::run(window.focusEdit,key,pumpFor,body,popup,[&]{return seedClipboard(window.focusEdit);});
         }else{
+        std::optional<VisibilityTrace> continuity;
         for(char k:std::string("NIHAO")){
             auto begin=GetTickCount64();
             key(static_cast<WORD>(k));
@@ -399,8 +407,13 @@ static int editorTest(bool personal){
             std::cout<<"profile_probe composition_step length="<<body().size()<<" visible="<<(popup()!=nullptr)
                      <<" drawn="<<exercise::prop(popup(),L"ZapIME.CandidateGeneration")
                      <<" elapsed="<<(GetTickCount64()-begin)<<" stage="<<probeStage(L"ZapIME.Stage")<<" worker="<<worker<<" fault="<<fault<<"\n";
+            if(!continuity)continuity.emplace();
+            else continuity->check();
         }
         pumpFor(250);
+        continuity->check();
+        continuity.reset();
+        std::cout<<"PASS uninterrupted candidate window from first initial through full spelling\n";
         std::cout<<"profile_probe editor_preedit_length="<<body().size()<<" drawn="<<exercise::prop(popup(),L"ZapIME.CandidateGeneration")<<" candidate="<<candidateVisible()<<"\n";
         require(!body().empty()&&body()!=L"你好"&&candidateVisible(),"editor_composition_and_candidate");
         key('1');pumpFor(150);require(body()==L"你好"&&!candidateVisible(),"editor_selected_text");
@@ -802,7 +815,7 @@ static bool queryFreshProcess(const wchar_t *mode=L"--query-runtime"){
     BOOL created=CreateProcessW(executable,command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&start,&child);
     std::cout<<"profile_probe child_started="<<(created?1:0)<<" error="<<(created?0:GetLastError())<<"\n";if(!created)return false;
     CloseHandle(child.hThread);DWORD exitCode=1;bool finished=false,quit=false;
-    ULONGLONG deadline=GetTickCount64()+((!wcscmp(mode,L"--editor")||!wcscmp(mode,L"--personal-editor"))?45000:15000);
+    ULONGLONG deadline=GetTickCount64()+((!wcscmp(mode,L"--editor")||!wcscmp(mode,L"--personal-editor")||!wcscmp(mode,L"--browser"))?45000:15000);
     while(GetTickCount64()<deadline){
         ULONGLONG now=GetTickCount64();if(now>=deadline)break;
         DWORD remaining=static_cast<DWORD>(deadline-now);if(remaining>250)remaining=250;
@@ -884,7 +897,8 @@ int main(int argc,char **argv){
     try{
         // This executable is not part of local ctest/build_windows execution.
         require(env(L"GITHUB_ACTIONS")==L"true"&&env(L"RUNNER_ENVIRONMENT")==L"github-hosted"&&digits(env(L"GITHUB_RUN_ID"))&&digits(env(L"GITHUB_RUN_ATTEMPT")),"dedicated_github_hosted_runner_required");
-        bool verify=argc==2&&std::string(argv[1])=="--verify";
+        bool browser=argc==2&&std::string(argv[1])=="--browser";
+        bool verify=browser||(argc==2&&std::string(argv[1])=="--verify");
         bool removed=argc==2&&std::string(argv[1])=="--removed";
         bool personal=argc==2&&std::string(argv[1])=="--personal-editor";
         bool editor=personal||(argc==2&&std::string(argv[1])=="--editor");
@@ -892,6 +906,7 @@ int main(int argc,char **argv){
         environmentSummary();
         if(argc==2&&!verify&&!removed&&!editor&&std::string(argv[1])!="--control")return queryOnly(std::string(argv[1])!="--query-only");
         require(env(L"ZAPIME_EMPTY_ZH_FIXTURE")==env(L"GITHUB_RUN_ID"),"dedicated_empty_zh_fixture_required");
+        if(browser)exercise::isolate();
         if(argc==2&&std::string(argv[1])=="--control")return queryOnly(true,true);
         if(editor)return editorTest(personal);
         HRESULT comHr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);probe.com=SUCCEEDED(comHr);checked("com_init",comHr);
@@ -950,8 +965,10 @@ int main(int argc,char **argv){
             // Exercise the packaged pointer before the upgrade fixture mutates it.
             const bool libraryPassed=queryFreshProcess(L"--personal-editor");
             const bool typingPassed=queryFreshProcess(L"--editor");
+            const bool browserPassed=queryFreshProcess(L"--browser");
             require(typingPassed,"independent_editor_typing");
             require(libraryPassed,"independent_personal_library");
+            require(browserPassed,"independent_browser_typing");
         }else{
             probe.beforeLayout=GetKeyboardLayout(0);require(probe.beforeLayout!=nullptr,"verify_layout");
             probe.focus.createFocusWindow();
@@ -985,6 +1002,10 @@ int main(int argc,char **argv){
             TF_INPUTPROCESSORPROFILE active{};checked("query_active",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&active));
             require(active.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&active.clsid==ZapClsid&&active.guidProfile==ZapProfile&&active.langid==ZapLanguage&&(active.dwFlags&TF_IPP_FLAG_ACTIVE)!=0,"active_profile_is_zapime");
             std::cout<<"PASS process-local TSF profile registration and activation; NOT application typing\n";
+            if(browser){
+                browserExercise(false);
+                browserExercise(true);
+            }
         }
         code=0;
     }catch(const std::exception &e){std::cerr<<"FAIL profile_probe "<<e.what()<<"\n";}

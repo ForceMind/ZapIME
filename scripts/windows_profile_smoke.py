@@ -36,7 +36,11 @@ def main():
         result = subprocess.run(fixture_command, cwd=directory, capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=120)
     except subprocess.TimeoutExpired as error:
-        (directory / "profile-probe.log").write_bytes((error.stdout or b"") + (error.stderr or b""))
+        # Windows can return decoded output and an absent stream on timeout.
+        def captured(stream):
+            return stream.encode("utf-8") if isinstance(stream, str) else (stream or b"")
+
+        (directory / "profile-probe.log").write_bytes(captured(error.stdout) + captured(error.stderr))
         raise SystemExit("TSF language/profile fixture timed out; cleanup and language restoration are NOT verified")
     (directory / "profile-probe.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
@@ -45,6 +49,8 @@ def main():
     if (result.returncode != 0 or "profile_probe cleanup=PASS" not in lines
             or "profile_probe editor_cleanup=PASS" not in lines
             or "PASS independent RichEdit TSF composition, candidate 1 and committed text after blur" not in lines
+            or "PASS Chrome TSF candidate continuity, commit and exit" not in lines
+            or "PASS Edge TSF candidate continuity, commit and exit" not in lines
             or "PASS held Shift UI and unchanged Chinese mode" not in lines
             or "PASS left and right bare Shift switch English and Chinese" not in lines
             or "PASS mixed preedit, Shift+Space and shifted punctuation" not in lines

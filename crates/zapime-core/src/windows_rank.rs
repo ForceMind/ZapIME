@@ -309,6 +309,7 @@ struct Resources {
     bigram: Option<NgramTable>,
     trigram: Option<NgramTable>,
     keyboard: Option<Arc<SentenceModel>>,
+    keyboard_tokens: Vec<(char, usize)>,
     // The outer Option remembers whether initialization has been attempted.
     desktop: Option<Option<Arc<SentenceModel>>>,
     embeddings: Option<Embeddings>,
@@ -324,9 +325,35 @@ impl Resources {
             bigram,
             trigram,
             keyboard,
+            keyboard_tokens: Vec::new(),
             desktop: None,
             embeddings: None,
         }
+    }
+
+    // One forward pass before the next key, independent of the spelling.
+    // Only retain the immutable vocabulary mapping, never a prefix or scores.
+    fn predict(&mut self, context: &str) -> Option<Value> {
+        let model = self.keyboard.as_ref()?;
+        if self.keyboard_tokens.is_empty() {
+            self.keyboard_tokens = ('\u{3400}'..='\u{9fff}')
+                .filter_map(|c| Some((c, model.token(c)? as usize)))
+                .collect();
+        }
+        let scores = model.next_log_probabilities(context);
+        let mut likely: Vec<_> = self
+            .keyboard_tokens
+            .iter()
+            .filter_map(|&(c, i)| {
+                let score = *scores.get(i)?;
+                score.is_finite().then_some((c, score))
+            })
+            .collect();
+        if likely.len() > 128 {
+            likely.select_nth_unstable_by(128, |a, b| b.1.total_cmp(&a.1));
+            likely.truncate(128);
+        }
+        Some(json!(likely))
     }
 
     fn prepare_desktop(&mut self) {
@@ -406,7 +433,13 @@ pub(super) fn request(request: &Value) -> Value {
     let Some(words) = request["words"].as_array() else {
         return report.json();
     };
+    let predict = request["stage"] == "predict";
     let desktop = match request["stage"].as_str() {
+        Some("predict")
+            if words.is_empty() && !context.is_empty() && context.chars().all(is_han) =>
+        {
+            false
+        }
         Some("keyboard") => false,
         Some("desktop") => true,
         _ => return report.json(),
@@ -433,6 +466,7 @@ pub(super) fn request(request: &Value) -> Value {
     {
         return report.json();
     }
+    let mut prediction = None;
     RESOURCES.with(|cell| {
         let mut cache = cell.borrow_mut();
         if cache
@@ -442,6 +476,10 @@ pub(super) fn request(request: &Value) -> Value {
             *cache = Some(Resources::new(directory));
         }
         let resources = cache.as_mut().unwrap();
+        if predict {
+            prediction = resources.predict(context);
+            return;
+        }
         if desktop {
             resources.prepare_desktop();
         }
@@ -504,6 +542,9 @@ pub(super) fn request(request: &Value) -> Value {
         report.pick = best_index(&scores, !context.is_empty());
         report.scored = true;
     });
+    if let Some(scores) = prediction {
+        return json!({"prediction": scores});
+    }
     report.json()
 }
 
@@ -603,6 +644,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let resources = directory.path();
         for input in [
+            json!({"resources": resources, "context": "天气", "words": [], "stage": "predict"}),
+            json!({"resources": resources, "context": "a", "words": [], "stage": "predict"}),
             json!({"resources": resources, "context": "", "words": ["数学", "树"], "stage": "keyboard"}),
             json!({"resources": resources, "context": "", "words": ["数学", "术学"], "stage": "unknown"}),
             json!({"resources": resources, "context": "", "words": ["ab", "aa"], "stage": "keyboard"}),
