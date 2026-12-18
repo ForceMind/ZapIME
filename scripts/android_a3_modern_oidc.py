@@ -324,13 +324,27 @@ def run(report, adb, api, identity, work):
         # The runner's HTTPS client uses default public roots. The test device
         # subsequently makes independent requests using its own stock roots.
         assetlinks = "/.well-known/assetlinks.json"
-        raw = wait_for(lambda: read_https(fallback, assetlinks), lambda result: result[0] == 200,
-                       40, "public_assetlinks_not_reachable")
+        def public_links():
+            result = read_https(fallback, assetlinks)
+            report["last_assetlinks_status"] = result[0]
+            return result
+        raw = wait_for(public_links, lambda result: result[0] == 200,
+                       90, "public_assetlinks_not_reachable")
         target = json.loads(raw[1])[0]["target"]
         require(target["package_name"] == MAIN_PACKAGE and target["sha256_cert_fingerprints"] == [fingerprint],
                 "public_assetlinks_wrong_signer")
+        # The login and callback hosts are separate tunnels. A verified
+        # callback origin does not mean the login origin is reachable yet.
+        report["private_route_status"] = []
         for private in ("/fixture-enrollment/automatic-recovery", "/fixture-enrollment/foreground", "/android-proof"):
-            require(read_https(login, private)[0] == 404, "private_fixture_route_exposed")
+            def denied():
+                status_code = read_https(login, private)[0]
+                report["private_route_status"].append(status_code)
+                if status_code in (0, 502, 503, 504, 530):
+                    return False
+                require(status_code == 404, "private_fixture_route_exposed")
+                return True
+            wait_for(denied, bool, 30, "login_tunnel_unavailable")
         report["public_fixture_routes"] = "PASS"
         calls = status()["assetlinks"]
         try:

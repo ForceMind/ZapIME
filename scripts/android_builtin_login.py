@@ -67,7 +67,7 @@ def exercise(report, adb, api, folder):
         try:
             report["stage"] = "app_links"
             asset = wait_for(lambda: read_https(origin, "/.well-known/assetlinks.json"),
-                             lambda result: result[0] == 200, 45, "assetlinks_unavailable")
+                             lambda result: result[0] == 200, 90, "assetlinks_unavailable")
             require(json.loads(asset[1]) == json.loads(links.read_bytes()), "app_links_mismatch")
             guard(adb, api)
             adb.run("install", "-t", str(apks[0]), timeout=60)

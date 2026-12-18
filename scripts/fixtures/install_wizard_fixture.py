@@ -282,6 +282,7 @@ def restore_local_preview(install, work, delivery, command, cleanup, env, cert, 
 
 def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
     """One controlling terminal; transcript stays bounded/private, never printed."""
+    import errno
     import pty
     import termios
     pid, descriptor = pty.fork()
@@ -314,17 +315,27 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
         return ('wizard process failed; transcript withheld; exit=%s; prompts=%s; phases=%s' % (
             exit_code, ','.join(str(index) for index in sorted(item for item in observed if isinstance(item, int))),
             ','.join(name for name, _ in stage_markers if name in markers)))
+    def read_output(wait):
+        nonlocal buffer
+        if not select.select([descriptor], [], [], wait)[0]:
+            return False
+        try:
+            chunk = os.read(descriptor, 8192)
+        except OSError as exc:
+            if exc.errno != errno.EIO:
+                raise
+            return False
+        if not chunk:
+            return False
+        buffer = (buffer + chunk)[-128 * 1024:]
+        assert all(value.encode() not in buffer for value in hidden_values), 'secret appeared in terminal transcript'
+        markers.update(name for name, wire in stage_markers if wire in buffer)
+        return True
+
     exited = False
     try:
         while time.monotonic() < deadline:
-            if select.select([descriptor], [], [], 0.2)[0]:
-                try:
-                    chunk = os.read(descriptor, 8192)
-                except OSError:
-                    chunk = b''
-                buffer = (buffer + chunk)[-128 * 1024:]
-                assert all(value.encode() not in buffer for value in hidden_values), 'secret appeared in terminal transcript'
-                markers.update(name for name, wire in stage_markers if wire in buffer)
+            read_output(0.2)
             for index, (prompt, answer) in enumerate(prompts):
                 if index not in observed and prompt.encode() in buffer:
                     observed.add(index)
@@ -342,6 +353,10 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
             finished, state = os.waitpid(pid, os.WNOHANG)
             if finished:
                 exited = True
+                # ready() may finish both logins while the child writes its
+                # receipt and exits. waitpid does not drain the PTY buffer.
+                while time.monotonic() < deadline and read_output(0):
+                    pass
                 assert os.waitstatus_to_exitcode(state) == 0, diagnosis(os.waitstatus_to_exitcode(state))
                 assert b'Console [READY]' in buffer and b'Console login [PASS]' in buffer, diagnosis(0)
                 return observed
@@ -595,7 +610,16 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
             manifest = json.loads(package.read('manifest.json'))
         assert manifest['source'] == checkout and not external
         source = checkout
-        one_line = 'cd -- ' + shlex.quote(str(delivery)) + ' && ' + (delivery / 'INSTALL.txt').read_text()
+        # The signed launcher intentionally resets PATH. Mount the same
+        # synthetic R2 adapter inside this child only. Never replace a host
+        # binary or modify the signed installer to accept test credentials.
+        require_ci(install)
+        assert Path('/usr/local/sbin').is_dir()
+        assert not Path(shutil.which('docker')).resolve().is_relative_to('/usr/local/sbin')
+        signed_command = 'cd -- ' + shlex.quote(str(delivery)) + ' && ' + (delivery / 'INSTALL.txt').read_text()
+        one_line = shlex.join(['unshare', '--mount', '--propagation', 'private', '--', 'bash', '-ec',
+            'mount --bind "$1" /usr/local/sbin; exec bash -c "$2"',
+            'signed-wizard-test', str(shim), signed_command])
     prompts = [
         ('HTTPS domain (hostname only): ', '127.0.0.1'),
         ('HTTPS mode [caddy/tunnel] (tunnel): ', ''),
