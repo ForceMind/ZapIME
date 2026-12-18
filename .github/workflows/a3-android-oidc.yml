@@ -72,6 +72,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: x86_64-linux-android
+      - name: Verify native login parameters and scoped transport contracts
+        run: |
+          bash scripts/test_android_sync_http.sh
+          bash scripts/test_android_sync_round.sh
       - name: Verify shared automatic sync against real HTTPS and PostgreSQL
         run: |
           set -euo pipefail

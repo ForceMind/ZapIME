@@ -30,6 +30,13 @@ public final class SyncRoundSmoke {
         Fixture reconcile = new Fixture(0);reconcile.pages.add(new SyncRound.Page(4,4,0,1,0,4));
         SyncRound.Result reconciled = SyncRound.run(reconcile);
         check(reconciled.confirmedRevision()==4&&reconciled.lastAcknowledgedRevision==0&&reconciled.uploaded==0&&reconcile.pushes==0);
+        Fixture scoped = new Fixture(0);scoped.pages.add(new SyncRound.Page(1,1,0,1,0,40,true));
+        SyncRound.Result scopedResult=SyncRound.run(scoped);
+        check(scopedResult.cursor==1&&scopedResult.confirmedRevision()==40);
+        SyncRound.Result aggregate=new SyncRound.Result();aggregate.merge(reconciled);aggregate.merge(scopedResult);
+        check(aggregate.pages==2&&aggregate.echoed==2&&aggregate.confirmedRevision()==40);
+        Fixture invalidScoped=new Fixture(1);invalidScoped.pages.add(new SyncRound.Page(1,1,0,0,0,40,true));
+        check(failed(invalidScoped).completed.confirmedRevision()==0&&invalidScoped.stages==0);
         Fixture laterPullFailure = new Fixture(1);laterPullFailure.pullFailure=true;laterPullFailure.failPullAt=2;
         laterPullFailure.pages.add(new SyncRound.Page(4,5,0,1,0,4));
         SyncRound.Failure retained = failed(laterPullFailure);

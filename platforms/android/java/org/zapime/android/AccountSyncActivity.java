@@ -234,6 +234,11 @@ public final class AccountSyncActivity extends Activity {
             return;
         }
         SyncConsentStore.State shown = presented.state;
+        if(shown.device==null||shown.revoked||presented.status==SyncConsentController.Status.REVOKED){
+            draftScopes=chosen;
+            update(status.getText().toString(),false);
+            return;
+        }
         if (shown.expectedKey != null) {
             pauseGeneration(shown.generation);
             draftScopes = chosen;
@@ -643,13 +648,13 @@ public final class AccountSyncActivity extends Activity {
                     || !assessment.state.generation.equals(presented.state.generation));
         presented = assessment;
         SyncConsentStore.State state = assessment.state;
-        if (config.builtin() && state.expectedKey != null) draftScopes = state.selectedScopes;
+        if (config.builtin() && (state.expectedKey != null || state.revoked)) draftScopes = state.selectedScopes;
         else if (config.builtin() && assessment.status == SyncConsentController.Status.OFF) draftScopes = 0;
         loginCard.setVisibility(state.account == null ? View.VISIBLE : View.GONE);
         loginActions.setVisibility(state.account == null ? View.VISIBLE : View.GONE);
         String message;
         switch (assessment.status) {
-            case WAITING_FOR_DEVICE: message = "此设备尚未获授权\n同步已关闭"; break;
+            case WAITING_FOR_DEVICE: message = config.builtin()?"已登录 · 未同步":"此设备尚未获授权\n同步已关闭"; break;
             case WAITING_FOR_KEY: message = "需要恢复同步密钥"; break;
             case CHECKING: message = "正在核对设备和密钥"; break;
             case PAUSED: message = "本机同步已暂停\n关闭状态尚未保存"; break;
@@ -670,14 +675,18 @@ public final class AccountSyncActivity extends Activity {
             default: message = "同步已关闭";
         }
         String target = state.account == null ? "" : "已登录\n服务器 " + config.syncServer +
-                "\n账号 " + state.account + (state.device == null ? "" : "\n设备 " + state.device) + "\n";
+                "\n账号 " + (state.displayName==null?state.account:state.displayName) +
+                (state.device == null ? "" : "\n设备 " + state.device) + "\n";
         update(target + message + (notice == null ? "" : "\n" + notice), false);
         if (newlyReady) ForegroundSync.ready();
     }
 
     void onAutomaticResult(ForegroundSync.Outcome outcome) {
         if (presented != null && exchange == null && presented.status == SyncConsentController.Status.READY
-                && presented.state.generation.equals(outcome.generation)) render(presented, null);
+                && presented.state.generation.equals(outcome.generation)) {
+            if("device_revoked".equals(outcome.error))readStatus();
+            else render(presented,null);
+        }
     }
 
     void onAutomaticProgress() {

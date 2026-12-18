@@ -48,9 +48,47 @@ pub(crate) fn prepare(tx: &Transaction<'_>) -> Result<(), Error> {
         record_id TEXT PRIMARY KEY,kind INTEGER NOT NULL,token TEXT UNIQUE NOT NULL,
         body TEXT NOT NULL,choice TEXT);
         CREATE TABLE IF NOT EXISTS sync_scoped_local_copies(
-        id TEXT PRIMARY KEY,body TEXT NOT NULL);",
+        id TEXT PRIMARY KEY,body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sync_scoped_progress(
+        kind INTEGER PRIMARY KEY CHECK(kind IN(1,3,4)),ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+        last_revision INTEGER NOT NULL CHECK(last_revision>=0));
+        CREATE TABLE IF NOT EXISTS sync_scoped_receipts(
+        operation_id TEXT PRIMARY KEY REFERENCES sync_received(operation_id),kind INTEGER NOT NULL CHECK(kind IN(1,3,4)),
+        ordinal INTEGER NOT NULL CHECK(ordinal>0),revision INTEGER NOT NULL CHECK(revision>0),UNIQUE(kind,ordinal));
+        CREATE TABLE IF NOT EXISTS sync_superseded_uploads(
+        operation_id TEXT PRIMARY KEY REFERENCES sync_uploads(operation_id),
+        successor INTEGER NOT NULL CHECK(successor>0));",
     )?;
     Ok(())
+}
+
+pub(crate) fn has_scope_tables(tx: &Transaction<'_>) -> Result<bool, Error> {
+    let count:i64=tx.query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
+        ('sync_scoped_progress','sync_scoped_receipts','sync_superseded_uploads','sync_scoped_conflicts','sync_scoped_local_copies')",
+        [],|row|row.get(0))?;
+    match count {
+        0 => Ok(false),
+        5 => Ok(true),
+        _ => Err(Error::SyncWorkspace),
+    }
+}
+
+pub(crate) fn progress(tx: &Transaction<'_>, kind: u8) -> Result<(u64, u64), Error> {
+    if !has_scope_tables(tx)? {
+        return Ok((0, 0));
+    }
+    let (ordinal, last): (i64, i64) = tx
+        .query_row(
+            "SELECT ordinal,last_revision FROM sync_scoped_progress WHERE kind=?1",
+            [kind],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or((0, 0));
+    Ok((
+        u64::try_from(ordinal).map_err(|_| Error::SyncWorkspace)?,
+        u64::try_from(last).map_err(|_| Error::SyncWorkspace)?,
+    ))
 }
 fn require_binding(tx: &Transaction<'_>, binding: &WorkspaceBinding) -> Result<(), Error> {
     require_profile(tx, binding.profile_id)?;

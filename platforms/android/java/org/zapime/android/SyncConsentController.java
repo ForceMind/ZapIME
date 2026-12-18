@@ -37,6 +37,7 @@ final class SyncConsentController {
         SyncConsentStore.State state = SyncConsentStore.load(context);
         if (state.account == null) return new Assessment(state, Status.SIGNED_OUT);
         state.verifiedDeployment(config);
+        if(state.revoked)return new Assessment(state,Status.REVOKED);
         if (state.device == null) return new Assessment(state, Status.WAITING_FOR_DEVICE);
         if (state.expectedKey == null) return new Assessment(state, Status.OFF);
         if (isStopped(state.generation)) return new Assessment(state, Status.PAUSED);
@@ -73,7 +74,7 @@ final class SyncConsentController {
 
     static Assessment enable(Context context, AccountLoginProtocol.Config config, SyncConsentStore.State confirmed,
             SyncHttp.Cancellation cancel, Runnable initializing, int selectedScopes) throws IOException {
-        if (confirmed.account == null || confirmed.device == null || confirmed.expectedKey != null) {
+        if (confirmed.account == null || confirmed.device == null || confirmed.expectedKey != null || confirmed.revoked) {
             throw new IOException("sync_consent_identity");
         }
         if (!SyncConsentStore.validScopes(selectedScopes)
@@ -139,6 +140,7 @@ final class SyncConsentController {
             return new Assessment(state, status, saved.capabilities.consoleMaterial);
         } catch (SyncHttp.Failure failure) {
             if (failure.code.equals("unauthorized") || failure.code.equals("forbidden") || failure.code.equals("identity")) {
+                if(config.builtin())return new Assessment(SyncConsentStore.revoke(context,state.generation),Status.REVOKED);
                 return disable(context, state, Status.REVOKED);
             }
             throw failure;

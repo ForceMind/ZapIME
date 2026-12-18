@@ -63,11 +63,14 @@ final class SyncTransfer {
         long value=number(object,name);if(value>SyncRound.PAGE_LIMIT)throw new IOException("sync_native_response");return (int)value;
     }
     static SyncRound.Result run(Context context,SyncKeyRegistration.Selection selected,SyncHttp.Cancellation cancellation)throws IOException {
+        AccountLoginProtocol.Config deployment=AccountLoginDeployment.config();
+        if(deployment!=null&&deployment.builtin())throw new IOException("sync_consent_requires_ready");
         return run(context,selected,cancellation,null,null,null);
     }
     static SyncRound.Result runAutomatic(Context context,AccountLoginProtocol.Config config,UUID generation,
             SyncHttp.Cancellation cancellation,Runnable sending)throws IOException {
         SyncConsentController.Assessment current=SyncConsentController.inspect(context,config,cancellation);
+        if(current.status==SyncConsentController.Status.REVOKED)throw new SyncHttp.Failure("unauthorized");
         if(current.status!=SyncConsentController.Status.READY||!generation.equals(current.state.generation)){
             throw new IOException("sync_consent_requires_ready");
         }
@@ -98,6 +101,7 @@ final class SyncTransfer {
                 int[] scopes = consent != null && consent.selectedScopes != SyncConsentStore.LEGACY_SCOPE
                         ? new int[]{1,3,4} : new int[]{0};
                 SyncRound.Result total = new SyncRound.Result();
+                IOException localConflict = null;
                 for (int kind : scopes) {
                     if (kind != 0 && (consent.selectedScopes & (1 << kind)) == 0) continue;
                     try {
@@ -168,9 +172,14 @@ final class SyncTransfer {
                     }));
                     } catch (SyncRound.Failure failure) {
                         total.merge(failure.completed);
+                        if (kind!=0 && "sync_local_conflict".equals(failure.getCause().getMessage())){
+                            localConflict=(IOException)failure.getCause();
+                            continue;
+                        }
                         throw new SyncRound.Failure(total, (IOException)failure.getCause());
                     }
                 }
+                if(localConflict!=null)throw new SyncRound.Failure(total,localConflict);
                 return total;
             }finally{if(material!=null)Arrays.fill(material,(byte)0);}
         }catch(IOException fixed){throw fixed;}

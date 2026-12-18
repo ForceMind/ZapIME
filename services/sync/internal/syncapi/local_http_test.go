@@ -113,7 +113,12 @@ func TestBuiltinNativeAndConsole(t *testing.T) {
 		form := url.Values{"client_id": {nativeClient}, "grant_type": {"authorization_code"}, "redirect_uri": {callback}, "resource": {origin}, "code_verifier": {verifier}, "code": {u.Query().Get("code")}}
 		last = field(call("/console/auth/token", form.Encode(), 200), "access_token")
 		call("/console/auth/token", form.Encode(), 400)
-		if field(enrollmentCall(api, "/v1/account-login", last, nil), "account_id") != account {
+		lookup := httptest.NewRequest("GET", "/v1/account-login", nil)
+		lookup.Header.Set("Authorization", "Bearer "+last)
+		lookup.Header.Set("X-ZapIME-Account-Display", "1")
+		identity := httptest.NewRecorder()
+		api.ServeHTTP(identity, lookup)
+		if field(identity, "account_id") != account || field(identity, "display_name") != "testuser" {
 			t.Fatal("wrong identity")
 		}
 		inst := newAutomaticInstallation(t)
@@ -126,6 +131,7 @@ func TestBuiltinNativeAndConsole(t *testing.T) {
 	}
 	cookie = getCookie(call(local+"login", `{"login":"testadmin","password":"`+pw+`"}`, 200))
 	current = admin.AccountID
+	adminSession := cookie
 	call(local+"settings", `{"registration_open":false,"oidc_enabled":false,"password":"`+pw+`"}`, 200)
 	call(local+"register", `{"username":"testother","password":"`+pw+`"}`, 403)
 	reset := field(call(local+"reset-user", `{"account_id":"`+account+`","password":"`+pw+`"}`, 200), "reset_url")
@@ -142,4 +148,21 @@ func TestBuiltinNativeAndConsole(t *testing.T) {
 	}
 	cookie = user
 	call(session, "", 401)
+	password := "{\"password\":\"" + pw + "\"}"
+	credentials := "{\"login\":\"testuser\",\"password\":\"different-fixture-pass\"}"
+	user = getCookie(call(local+"login", credentials, 200))
+	cookie = adminSession
+	target := "/console/api/admin/accounts/" + account + "/"
+	call(target+"ban", "{}", 401)
+	call(target+"ban", password, 200)
+	call(local+"login", credentials, 401)
+	call(target+"unban", password, 200)
+	cookie = user
+	call(session, "", 401)
+	cookie = getCookie(call(local+"login", credentials, 200))
+	if field(call(session, "", 200), "account_id") != account {
+		t.Fatal("identity changed")
+	}
+	current = account
+	call("/console/api/admin/accounts", "", 403)
 }

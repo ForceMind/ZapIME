@@ -58,6 +58,14 @@ def load(path):
         or len(config["client_id"]) > 255
     ):
         raise ValueError("Invalid Android account login deployment")
+    if config["client_id"] == "zapime-native":
+        base = config["sync_server"]
+        if (server.path or config["issuer"] != base + "/account"
+            or config["authorization"] != base + "/console/auth/authorize"
+            or config["token"] != base + "/console/auth/token"
+            or config["callback"] != base + "/account-login/callback"
+            or config["resource"] != base):
+            raise ValueError("Invalid built-in account endpoints")
     return config
 
 

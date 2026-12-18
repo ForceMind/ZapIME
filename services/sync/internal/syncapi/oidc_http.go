@@ -42,7 +42,20 @@ func (api *API) accountLogin(ctx context.Context, w http.ResponseWriter, r *http
 	}
 	issuer, subject, _, _ := proof.Claims()
 	fingerprint := accountLoginFingerprint(issuer, subject, proof.Audience(), account)
-	write(w, http.StatusOK, accountLoginIdentity{1, account, fingerprint})
+	identity := accountLoginIdentity{1, account, fingerprint}
+	if _, local := proof.LocalEpoch(); local && r.Header.Get("X-ZapIME-Account-Display") == "1" {
+		a, err := api.Store.LocalAccountByID(ctx, account)
+		if err != nil || a.Subject != subject || a.Issuer != issuer {
+			failure(w, ErrUnauthorized)
+			return
+		}
+		write(w, http.StatusOK, struct {
+			accountLoginIdentity
+			DisplayName string `json:"display_name"`
+		}{identity, a.Username})
+		return
+	}
+	write(w, http.StatusOK, identity)
 }
 
 func accountLoginFingerprint(issuer, subject, audience, account string) string {

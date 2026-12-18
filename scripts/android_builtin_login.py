@@ -105,13 +105,49 @@ def exercise(report, adb, api, folder):
                                      and "AccountSyncActivity" in line for line in raw.splitlines()),
                      40, "builtin_callback_missing")
             report["stage"] = "scoped_sync"
-            wait_for(lambda: window_nodes(adb, marker),
-                     lambda nodes: any(n.get("package") == MAIN_PACKAGE and "本轮同步已检查" in n.get("text", "")
-                                       for n in nodes), 45, "builtin_sync_incomplete")
+            # Never emit a hierarchy, account ID, browser URL, token or user data.
+            labels = {"正在准备同步": "preparing", "正在初始化加密同步": "key_init",
+                      "同步准备未完成": "setup_failed", "正在检查已有资料": "checking",
+                      "授权失效": "revoked", "需要恢复同步密钥": "recovery", "已登录": "signed_in",
+                      "本轮同步未完成": "transfer_failed", "有待发资料": "origin", "等待网络恢复": "offline",
+                      "正在发送": "sending", "登录已过期": "expired", "暂时无法": "unavailable",
+                      "未通过核对": "unverified", "无法完成登录": "exchange_failed",
+                      "正在核对设备": "device_check", "请在浏览器": "waiting",
+                      "连接中断": "network", "登录闪电账号": "initial", "同步已关闭": "off",
+                      "本轮同步已检查": "synced"}
+            def observe():
+                nodes = window_nodes(adb, marker)
+                states = sorted({label for n in nodes if n.get("package") == MAIN_PACKAGE
+                                 for pattern, label in labels.items() if pattern in n.get("text", "")})
+                if states and states != report.get("last_state"):
+                    report["last_state"] = states
+                return "synced" in states
+            try:
+                wait_for(observe, bool, 45, "builtin_sync_incomplete")
+            finally:
+                report["db_counts"] = [int(query("SELECT count(*) FROM " + schema + "." + table))
+                                       for table in ("zapime_automatic_devices", "zapime_account_keys",
+                                                     "zapime_console_keys", "zapime_operations")]
             require(query("SET search_path TO " + schema + "; SELECT count(*) FROM zapime_automatic_devices d "
                           "JOIN zapime_account_keys k USING (account_id) JOIN zapime_local_accounts a USING (account_id) "
                           "WHERE k.registered_by=d.device_id").splitlines()[-1] == b"1", "builtin_device_key_missing")
             report["verified_return_and_sync"] = "PASS"
+            report["stage"] = "save_phrase"
+            adb.run("shell", "am", "start", "-W", "-n", MAIN_PACKAGE + "/.MainActivity")
+            click_text(adb, marker, "个人资料 · 离线管理与备份", scroll=True)
+            click_text(adb, marker, "personal-code", scroll=True)
+            enter("cs")
+            click_text(adb, marker, "personal-text", scroll=True)
+            enter("syntheticphrase")
+            if "mInputShown=true" in adb.shell("dumpsys", "input_method"):
+                adb.run("shell", "input", "keyevent", "KEYCODE_BACK")
+            click_text(adb, marker, "保存到本机", scroll=True)
+            report["stage"] = "check_automatic_upload"
+            wait_for(lambda: query("SELECT count(*) FROM " + schema + ".zapime_operations WHERE kind=3"),
+                     lambda value: value == b"1", 60, "phrase_upload_not_observed")
+            require(query("SELECT count(*) FROM " + schema + ".zapime_operations") == b"1",
+                    "unexpected_additional_upload")
+            report["phrase_upload"] = "PASS"
         finally:
             child.terminate()
             try:

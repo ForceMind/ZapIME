@@ -67,8 +67,13 @@ done
   awk '/LOAD/{if ($NF != "0x4000" && $NF != "0x10000" ) {print "Unexpected LOAD alignment:",$NF; exit 1}}'
 "$tools/aapt2" compile --dir platforms/android/res -o "$build/resources.zip"
 login_config_args=()
-if [[ -n "${ZAPIME_ANDROID_OIDC_CONFIG:-}" ]]; then
-  login_config_args=(--config "$ZAPIME_ANDROID_OIDC_CONFIG")
+if [[ -n "${ZAPIME_ANDROID_OIDC_CONFIG:-}" && -n "${ZAPIME_ANDROID_ACCOUNT_CONFIG:-}" ]]; then
+  echo 'Specify a single public Android account configuration' >&2
+  exit 1
+fi
+account_config="${ZAPIME_ANDROID_ACCOUNT_CONFIG:-${ZAPIME_ANDROID_OIDC_CONFIG:-}}"
+if [[ -n "$account_config" ]]; then
+  login_config_args=(--config "$account_config")
 fi
 python3 scripts/android_account_login_config.py platforms/android/AndroidManifest.xml "$build/AndroidManifest.xml" \
   "$build/generated/org/zapime/android/AccountLoginDeployment.java" "${login_config_args[@]}"

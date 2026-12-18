@@ -449,7 +449,7 @@ def builtin_configure(root, signer=""):
     oidc.atomic_write(root / "config.env", ("\n".join(lines) + "\n").encode())
 
 
-def provision_cli(root, compose_file, command, data=None):
+def account_cli(root, compose_file, command, data=None):
     # Credentials are streamed to the trusted local container, not passed in
     # arguments, environment variables, terminal output or a file.
     argv = ["docker", "compose", "--env-file", str(root / "config.env"), "-f", str(compose_file),
@@ -458,8 +458,12 @@ def provision_cli(root, compose_file, command, data=None):
                             stdin=subprocess.DEVNULL if data is None else None,
                             capture_output=True, timeout=120)
     if result.returncode or len(result.stdout) > 8192:
-        raise ValueError("local administrator service command rejected")
-    identity = json.loads(result.stdout)
+        raise ValueError("account service command rejected")
+    return result.stdout
+
+
+def provision_cli(root, compose_file, command, data=None):
+    identity = json.loads(account_cli(root, compose_file, command, data))
     if not isinstance(identity, dict) or type(identity.get("ready")) is not bool:
         raise ValueError("local administrator response invalid")
     if identity["ready"]:
@@ -503,6 +507,28 @@ def optional_external(root, signer, terminal):
     return enabled
 
 
+def bind_external_before_local(root, compose_file):
+    """Bind the verified external identity before the first local account.
+
+    Legacy bootstrap-oidc-account requires an empty database unless the exact
+    binding already exists. Retrying the persisted binding is idempotent.
+    """
+    state = root / "oidc"
+    binding = private_json(state / "binding.json", 4096)
+    if set(binding) != {"issuer", "subject", "account"}:
+        raise ValueError("OIDC binding invalid")
+    exact_uuid(binding["account"])
+    oidc.identifier(binding["subject"])
+    https_origin(binding["issuer"])
+    mode = oidc.read_limited(state / "binding-mode", 16).decode("ascii").strip()
+    commands = {"bootstrap": "bootstrap-oidc-account", "bind": "bind-oidc-account"}
+    if mode not in commands:
+        raise ValueError("OIDC binding mode invalid")
+    if account_cli(root, compose_file, commands[mode], binding).strip():
+        raise ValueError("external binding response invalid")
+    print("External identity binding [READY]", flush=True)
+
+
 def bootstrap_builtin(root, compose_file, signer="", terminal=None):
     terminal = terminal or Terminal()
     root, _, values = installation(root)
@@ -517,7 +543,8 @@ def bootstrap_builtin(root, compose_file, signer="", terminal=None):
         # A successful bootstrap follows the external choice. Subsequent
         # installations leave the administrator, password and settings intact.
         if any(path.exists() or path.is_symlink() for path in (root / "oidc/binding.json", root / PENDING, root / EXTERNAL_CHOICE)):
-            optional_external(root, signer, terminal)
+            if optional_external(root, signer, terminal):
+                bind_external_before_local(root, compose_file)
         if previous is None:
             create_only(receipt, oidc.json_bytes({"account_id": status["account_id"]}), 0o600)
         print("Local administrator [READY]", flush=True)
@@ -535,6 +562,8 @@ def bootstrap_builtin(root, compose_file, signer="", terminal=None):
         signer = terminal.ask("Android APK certificate SHA-256 (Enter if not signed yet): ").strip()
         if signer:
             builtin_configure(root, signer)
+    if enabled:
+        bind_external_before_local(root, compose_file)
     status = provision_cli(root, compose_file, "bootstrap-local-admin", {
         "username": username, "password": password, "registration_open": answer == "y",
         "oidc_enabled": enabled})

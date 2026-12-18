@@ -74,6 +74,7 @@ pub(crate) fn workspace_binding(tx: &Transaction<'_>) -> Result<Option<Workspace
             return Err(Error::SyncWorkspace);
         }
     }
+    let scoped = crate::scoped_conflicts::has_scope_tables(tx)?;
     if values.is_empty() {
         let history: i64 = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sync_uploads) OR EXISTS(SELECT 1 FROM sync_versions)
@@ -82,7 +83,18 @@ pub(crate) fn workspace_binding(tx: &Transaction<'_>) -> Result<Option<Workspace
             [],
             |row| row.get(0),
         )?;
-        if history != 0 {
+        if history != 0
+            || (scoped
+                && tx.query_row::<bool, _, _>(
+                    "SELECT EXISTS(SELECT 1 FROM sync_scoped_progress)
+            OR EXISTS(SELECT 1 FROM sync_scoped_receipts)
+            OR EXISTS(SELECT 1 FROM sync_superseded_uploads)
+            OR EXISTS(SELECT 1 FROM sync_scoped_conflicts)
+            OR EXISTS(SELECT 1 FROM sync_scoped_local_copies)",
+                    [],
+                    |row| row.get(0),
+                )?)
+        {
             return Err(Error::SyncWorkspace);
         }
         return Ok(None);
@@ -113,21 +125,53 @@ pub(crate) fn workspace_binding(tx: &Transaction<'_>) -> Result<Option<Workspace
     // A prepared single-key workspace cannot adopt foreign/legacy frozen keys
     // or malformed receipt state. Acknowledged revisions may legitimately be
     // ahead of pull cursor; received revisions may not.
+    let permitted_supersession = if scoped {
+        "NOT EXISTS(SELECT 1 FROM sync_superseded_uploads x WHERE x.operation_id=s.operation_id)"
+    } else {
+        "1"
+    };
+    let permitted_scoped_receipt = if scoped {
+        "NOT EXISTS(SELECT 1 FROM sync_scoped_receipts x WHERE x.operation_id=sync_received.operation_id
+          AND x.revision=sync_received.server_revision)"
+    } else {
+        "1"
+    };
     let invalid: i64 = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sync_uploads s LEFT JOIN operations o ON o.id=s.operation_id
+        &format!("SELECT EXISTS(SELECT 1 FROM sync_uploads s LEFT JOIN operations o ON o.id=s.operation_id
            WHERE o.id IS NULL OR CASE WHEN json_valid(s.wire) THEN
                json_type(s.wire,'$.key_id') IS NOT 'text'
                OR json_extract(s.wire,'$.key_id')<>?1
                OR json_extract(s.wire,'$.operation_id') IS NOT s.operation_id
              ELSE 1 END
-           OR (s.ack_revision IS NULL AND o.pending<>1)
+           OR (s.ack_revision IS NULL AND o.pending<>1 AND {permitted_supersession})
            OR (s.ack_revision IS NOT NULL AND (typeof(s.ack_revision)<>'integer' OR s.ack_revision<=0 OR o.pending<>0)))
          OR EXISTS(SELECT 1 FROM sync_versions WHERE typeof(server_revision)<>'integer' OR server_revision<=0)
-         OR EXISTS(SELECT 1 FROM sync_received WHERE typeof(server_revision)<>'integer' OR server_revision<=0 OR server_revision>?2)",
+         OR EXISTS(SELECT 1 FROM sync_received WHERE typeof(server_revision)<>'integer' OR server_revision<=0
+           OR (server_revision>?2 AND {permitted_scoped_receipt}))"),
         params![key_id.to_string(), parsed as i64],
         |row| row.get(0),
     )?;
     if invalid != 0 {
+        return Err(Error::SyncWorkspace);
+    }
+    if scoped && tx.query_row::<bool,_,_>(
+        "SELECT EXISTS(SELECT 1 FROM sync_scoped_receipts x
+            LEFT JOIN sync_received r ON r.operation_id=x.operation_id
+            LEFT JOIN sync_scoped_progress p ON p.kind=x.kind
+            WHERE r.operation_id IS NULL OR r.server_revision<>x.revision OR p.kind IS NULL
+               OR x.ordinal>p.ordinal OR x.revision>p.last_revision)
+         OR EXISTS(SELECT 1 FROM sync_scoped_progress p WHERE
+            p.ordinal<>(SELECT count(*) FROM sync_scoped_receipts x WHERE x.kind=p.kind)
+            OR p.last_revision<>coalesce((SELECT max(x.revision) FROM sync_scoped_receipts x WHERE x.kind=p.kind),0))
+         OR EXISTS(SELECT 1 FROM sync_superseded_uploads x
+            LEFT JOIN sync_uploads s ON s.operation_id=x.operation_id
+            LEFT JOIN operations o ON o.id=x.operation_id
+            LEFT JOIN sync_versions v ON v.record_id=json_extract(o.result,'$.id')
+            WHERE s.operation_id IS NULL OR s.ack_revision IS NOT NULL OR o.pending<>0
+                OR v.server_revision IS NULL OR v.server_revision<x.successor
+                OR NOT EXISTS(SELECT 1 FROM sync_received r WHERE r.server_revision=x.successor)
+                OR json_extract(s.wire,'$.base_revision')>=x.successor)",
+        [],|row|row.get(0))? {
         return Err(Error::SyncWorkspace);
     }
     Ok(Some(WorkspaceBinding {

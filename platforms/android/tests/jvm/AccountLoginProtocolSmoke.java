@@ -57,6 +57,15 @@ public final class AccountLoginProtocolSmoke {
         reject("login_config", () -> config(CALLBACK, "https://redirect.example.test/token", RESOURCE));
         reject("login_config", () -> config(CALLBACK, ISSUER + "/token", RESOURCE.replace("sync", "other")));
         if (!config.syncServer.equals(URI.create(SERVER))) throw new AssertionError("sync target");
+        AccountLoginProtocol.Config builtin = new AccountLoginProtocol.Config(SERVER+"/account",
+                SERVER+"/console/auth/authorize",SERVER+"/console/auth/token",SERVER+"/account-login/callback",
+                SERVER,SERVER,"zapime-native");
+        if(!builtin.builtin())throw new AssertionError("internal login configuration");
+        Map<String,String> fresh=parse(new AccountLoginProtocol.Attempt(builtin,100,true).authorization().getRawQuery());
+        same("login",fresh.get("prompt"));same("0",fresh.get("max_age"));same(SERVER,fresh.get("resource"));
+        reject("login_config",()->new AccountLoginProtocol.Config(SERVER+"/account",
+                SERVER+"/console/auth/authorize",SERVER+"/console/auth/token","https://other.example.test/account-login/callback",
+                SERVER,SERVER,"zapime-native"));
         System.out.println("AccountLoginProtocolSmoke passed");
     }
 

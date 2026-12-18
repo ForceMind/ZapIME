@@ -150,11 +150,11 @@ fn scoped_conflict_choice_preserves_local_until_authenticated_resolution_and_hol
         1
     );
     assert_eq!(b.records(false).unwrap()[0], local);
-    assert_eq!(
+    assert!(
         client::stage_next_scoped(&mut b, key.profile, &key, 3)
             .unwrap()
-            .unwrap(),
-        frozen
+            .unwrap()
+            == frozen
     );
     let item = client::scoped_conflicts(&mut b, key.profile, &key, 3)
         .unwrap()

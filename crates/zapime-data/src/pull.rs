@@ -34,17 +34,6 @@ struct PullPosition {
     kind: Option<u8>,
 }
 
-fn metadata_revision(tx: &rusqlite::Transaction<'_>, key: &str) -> Result<u64, Error> {
-    let value: Option<String> = tx
-        .query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    value.map_or(Ok(0), |value| {
-        value.parse::<u64>().map_err(|_| Error::Invalid)
-    })
-}
-
 impl Store {
     /// All records MUST already have passed AEAD and outer/body binding checks.
     /// A conflict rejects the entire page and retains local edits and cursor.
@@ -101,7 +90,7 @@ impl Store {
             if workspace_binding(&tx)?.as_ref() != Some(binding) {
                 return Err(Error::SyncWorkspace);
             }
-            metadata_revision(&tx, &format!("sync_scoped_cursor_{kind}"))
+            Ok(crate::scoped_conflicts::progress(&tx, kind)?.0)
         })
     }
 
@@ -189,23 +178,28 @@ impl Store {
                     crate::sync_origin::prepare(&tx)?;
                 }
             }
-            let cursor_key = kind.map_or_else(
-                || "sync_cursor".to_string(),
-                |kind| format!("sync_scoped_cursor_{kind}"),
-            );
-            let revision_key = kind.map(|kind| format!("sync_scoped_revision_{kind}"));
-            let mut last = match &revision_key {
-                Some(key) => metadata_revision(&tx, key)?,
-                None => after,
+            let (saved, mut last) = match kind {
+                Some(kind) => {
+                    crate::scoped_conflicts::prepare(&tx)?;
+                    crate::scoped_conflicts::progress(&tx, kind)?
+                }
+                None => {
+                    let value: String = tx.query_row(
+                        "SELECT value FROM metadata WHERE key='sync_cursor'",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    (value.parse::<u64>().map_err(|_| Error::Invalid)?, after)
+                }
             };
-            if metadata_revision(&tx, &cursor_key)? != after {
+            if saved != after {
                 return Err(Error::SyncCursor);
             }
             let mut report = ApplyReport {
                 cursor: next,
                 ..ApplyReport::default()
             };
-            for change in changes {
+            for (index, change) in changes.iter().enumerate() {
                 let op = &change.operation;
                 if change.revision <= last {
                     return Err(Error::SyncHistory);
@@ -231,9 +225,35 @@ impl Store {
                     if revision != change.revision as i64 || prior_fingerprint != fingerprint {
                         return Err(Error::SyncHistory);
                     }
+                    let from_other_transport = if kind.is_some() {
+                        let global: String = tx.query_row(
+                            "SELECT value FROM metadata WHERE key='sync_cursor'",
+                            [],
+                            |r| r.get(0),
+                        )?;
+                        global.parse::<u64>().map_err(|_| Error::SyncHistory)? >= change.revision
+                    } else {
+                        crate::scoped_conflicts::has_scope_tables(&tx)? && tx.query_row::<bool,_,_>(
+                            "SELECT EXISTS(SELECT 1 FROM sync_scoped_receipts WHERE operation_id=?1 AND revision=?2 AND kind=?3)",
+                            params![op.operation_id.to_string(),revision,op.kind], |r|r.get(0))?
+                    };
+                    if !from_other_transport {
+                        return Err(Error::SyncHistory);
+                    }
                     // When switching between global and scoped transport, a
                     // receipt may precede this transport's separate cursor.
                     report.unchanged += 1;
+                    if let Some(kind) = kind {
+                        tx.execute(
+                            "INSERT INTO sync_scoped_receipts VALUES(?1,?2,?3,?4)",
+                            params![
+                                op.operation_id.to_string(),
+                                kind,
+                                (after + index as u64 + 1) as i64,
+                                change.revision as i64
+                            ],
+                        )?;
+                    }
                     continue;
                 }
                 let canonical: Option<String> = tx
@@ -324,6 +344,10 @@ impl Store {
                         // This different remote successor of the known server
                         // revision excludes every competing local request at it.
                         // Leave their request, ciphertext and origin rows intact.
+                        tx.execute("INSERT INTO sync_superseded_uploads(operation_id,successor)
+                            SELECT s.operation_id,?2 FROM sync_uploads s JOIN operations o ON o.id=s.operation_id
+                            WHERE s.ack_revision IS NULL AND o.pending=1 AND json_extract(o.result,'$.id')=?1",
+                            params![op.record_id.to_string(),change.revision as i64])?;
                         tx.execute("UPDATE operations SET pending=0 WHERE pending=1 AND json_extract(result,'$.id')=?1",
                             [op.record_id.to_string()])?;
                         resolution = Some((candidate, choice));
@@ -399,14 +423,27 @@ impl Store {
                         fingerprint
                     ],
                 )?;
+                if let Some(kind) = kind {
+                    tx.execute(
+                        "INSERT INTO sync_scoped_receipts VALUES(?1,?2,?3,?4)",
+                        params![
+                            op.operation_id.to_string(),
+                            kind,
+                            (after + index as u64 + 1) as i64,
+                            change.revision as i64
+                        ],
+                    )?;
+                }
             }
-            tx.execute(
-                "INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                params![cursor_key, next.to_string()],
-            )?;
-            if let Some(key) = revision_key {
-                tx.execute("INSERT INTO metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    params![key,last.to_string()])?;
+            if let Some(kind) = kind {
+                tx.execute("INSERT INTO sync_scoped_progress VALUES(?1,?2,?3)
+                    ON CONFLICT(kind) DO UPDATE SET ordinal=excluded.ordinal,last_revision=excluded.last_revision",
+                    params![kind,next as i64,last as i64])?;
+            } else {
+                tx.execute(
+                    "UPDATE metadata SET value=?1 WHERE key='sync_cursor'",
+                    [next.to_string()],
+                )?;
             }
             tx.commit()?;
             Ok(report)

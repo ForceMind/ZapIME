@@ -287,6 +287,33 @@ class ConsoleWizardPrivateFilesTests(unittest.TestCase):
         self.assertEqual(cli.call_count, 1)
         self.assertFalse((self.root/setup.EXTERNAL_CHOICE).exists())
 
+    def test_external_bootstrap_precedes_local_account_and_retries_exact_binding(self):
+        setup.builtin_configure(self.root)
+        account = "12345678-1234-4234-8234-123456789abc"
+        password = "Synthetic-password$123"
+        external_answers = list(self.first_answers().values)
+        answers = Answers(['synthetic-admin', password, password, 'y', 'y', *external_answers, ''])
+        status = {'ready': True, 'account_id': account}
+        commands = []
+        def cli(root, compose_file, operation, data):
+            commands.append(operation)
+            if operation == 'local-admin-status':
+                return setup.oidc.json_bytes(status if 'bootstrap-local-admin' in commands else {'ready': False})
+            if operation == 'bootstrap-oidc-account':
+                binding = json.loads((self.root/'oidc/binding.json').read_text())
+                self.assertEqual(data, binding)
+                self.assertNotEqual(binding['account'], account)
+                self.assertEqual(binding['subject'], 'synthetic-admin')
+                return b''
+            self.assertEqual(commands[-2], 'bootstrap-oidc-account')
+            self.assertTrue(data['oidc_enabled'])
+            return setup.oidc.json_bytes(status)
+        with patch.object(setup, 'account_cli', side_effect=cli):
+            self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=answers), status)
+            self.assertEqual(commands, ['local-admin-status', 'bootstrap-oidc-account', 'bootstrap-local-admin', 'local-admin-status'])
+            self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=Answers()), status)
+            self.assertEqual(commands[-2:], ['local-admin-status', 'bootstrap-oidc-account'])
+
 
 if __name__ == "__main__":
     unittest.main()

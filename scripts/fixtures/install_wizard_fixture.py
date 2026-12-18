@@ -293,6 +293,27 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
     deadline = time.monotonic() + timeout
     buffer = b''
     observed = set()
+    # Only fixed stage identifiers and numeric prompt indices leave the PTY.
+    # Neither matched values, arbitrary installer output, nor file contents
+    # are included in an error diagnostic.
+    stage_markers = (
+        ('environment', b'[1/5]'), ('storage-config', b'[2/5]'),
+        ('account-config', b'[3/5]'), ('service-build', b'[4/5]'),
+        ('storage-ready', b'Storage [PASS]'),
+        ('oidc-configured', b'Console configuration [READY]'),
+        ('oidc-bound', b'External identity binding [READY]'),
+        ('local-admin', b'Local administrator [READY]'),
+        ('public-route', b'[5/5]'), ('https', b'HTTPS [PASS]'),
+        ('admin-page', b'Console [READY]'), ('admin-session', b'Console login [PASS]'),
+        ('config-rejected', b'Console configuration rejected'), ('install-stopped', b'Installation stopped.'),
+        ('console-pending', b'Console [PENDING]'), ('https-pending', b'HTTPS [PENDING]'),
+        ('login-pending', b'Console login [PENDING]'),
+    )
+    markers = set()
+    def diagnosis(exit_code):
+        return ('wizard process failed; transcript withheld; exit=%s; prompts=%s; phases=%s' % (
+            exit_code, ','.join(str(index) for index in sorted(item for item in observed if isinstance(item, int))),
+            ','.join(name for name, _ in stage_markers if name in markers)))
     exited = False
     try:
         while time.monotonic() < deadline:
@@ -303,6 +324,7 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
                     chunk = b''
                 buffer = (buffer + chunk)[-128 * 1024:]
                 assert all(value.encode() not in buffer for value in hidden_values), 'secret appeared in terminal transcript'
+                markers.update(name for name, wire in stage_markers if wire in buffer)
             for index, (prompt, answer) in enumerate(prompts):
                 if index not in observed and prompt.encode() in buffer:
                     observed.add(index)
@@ -320,10 +342,10 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
             finished, state = os.waitpid(pid, os.WNOHANG)
             if finished:
                 exited = True
-                assert os.waitstatus_to_exitcode(state) == 0, 'wizard process failed; transcript withheld'
-                assert b'Console [READY]' in buffer and b'Console login [PASS]' in buffer
+                assert os.waitstatus_to_exitcode(state) == 0, diagnosis(os.waitstatus_to_exitcode(state))
+                assert b'Console [READY]' in buffer and b'Console login [PASS]' in buffer, diagnosis(0)
                 return observed
-        raise AssertionError('bounded wizard PTY timed out; transcript withheld')
+        raise AssertionError(diagnosis('timeout'))
     finally:
         if not exited:
             # forkpty creates this child's own session/process group. Never
@@ -708,6 +730,7 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
 
 def exercise_one(root, install, parent_work, env, command, cleanup, external, delivery=None):
     require_ci(install)
+    print('Wizard scenario: ' + ('signed-local' if delivery is not None else 'external' if external else 'builtin'), flush=True)
     inspect = ['docker', 'network', 'inspect', 'zapime_default']
     before = subprocess.run(inspect, env=env, capture_output=True)
     if before.returncode == 0:

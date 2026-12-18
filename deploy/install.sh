@@ -383,8 +383,7 @@ if [[ -n $restore ]]; then bash "$release/services/sync/restore.sh" "$restore"; 
 if (( wizard )); then
   printf '\n创建首位本地管理员。外部 OIDC 可选。\n' >&3
   python3 -I "$release/deploy/console_setup.py" "$root" --bootstrap-admin "$release/services/sync/compose.yml" "${console_args[@]}" <&3 >&3
-fi
-if [[ -f $root/oidc/binding.json ]]; then
+elif [[ -f $root/oidc/binding.json ]]; then
   case $(cat "$root/oidc/binding-mode") in
     bootstrap) bind=bootstrap-oidc-account ;;
     bind) bind=bind-oidc-account ;;
