@@ -10,15 +10,17 @@
 | --- | --- | --- |
 | 接通同一向导 | 选 Caddy 或 Tunnel，输入 R2 和身份提供方信息，完成后台配置并保留已有密钥与配置 | 16 项向导配置和中断恢复检查通过 |
 | 空白 Linux 隔离验收 | 单行执行，在同一终端完成配置，走 HTTPS、OIDC 回调与首位管理员实际登录。重复执行时保留安装、账号和同一密钥 | Ubuntu amd64 CI 通过，现有签名升级与恢复门禁也通过 |
-| 交付 | 在新分支固化源码，回读安装入口与摘要，交付已验收提交的一条命令 | 固定并复核 `bd29e73` 的公开安装脚本 |
+| 交付 | 在新分支固化源码，回读安装入口与摘要，交付已验收提交的一条命令 | W8 向导入口 `82fbc4e` 固定到已验收源码 `a21e9f3` |
 
 #### 上海服务器安装命令
 
 登录全新的 Linux amd64 或 arm64 实例，在交互式 SSH 的 Bash 终端复制下面整行。入口需要 curl 和 sha256sum，普通用户会看到 sudo 提权提示。入口自动下载并核对固定版本，再启动向导。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/939bd38d7c997222ebd28619c83ec63ab9937236/deploy/install-online.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/82fbc4e1e1c2f33b13702225a917fb4051cc4b86/deploy/install-online.sh)
 ```
+
+[W8 两种架构原生验收](https://github.com/ForceMind/ZapIME/actions/runs/50283133419) 均从空环境走通固定源码下载、摘要验证、首次后台登录和重复执行。该入口通过 Git 获取源码并在服务器构建，不依赖临时试装包。仅用于全新安装或同版本重入，已有其他版本须使用升级流程。
 
 操作者在自己的 Cloudflare 和身份服务中准备域名、私有 R2 桶、读写凭据和兼容的 OIDC 客户端。向导计算回调地址，读取公开身份配置，引导绑定首位管理员。终端只需要运行安装命令，敏感值按提示输入。
 
@@ -107,6 +109,15 @@ python3 deploy/prepare_runtime_release.py --version 0.1.0-server.1 --architectur
 `24efde1` 在 Ubuntu amd64 CI 增加两项实测。用隔离回环 HTTPS 下载公钥、签名和运行 ZIP，并从签名绑定的本地镜像归档完成首装与重复安装。直接执行发包生成的原样 `INSTALL.txt` 命令，启动器篡改时在运行前被拒绝，原包完成历史 schema 4→5 升级且保留密文。此次 HTTPS 使用作业私有信任范围，线上发布地址和镜像仓库仍待验收。现有 CI 只保留测试日志。[一行命令及 HTTPS 下载 CI](https://github.com/ForceMind/ZapIME/actions/runs/45598541310/job/139150969400)
 
 ##### 可下载的双架构试装包
+
+W8 `0.1.0-server-preview.50283133419.1` 使用各架构独立的临时签名，仅用于全新隔离环境，附件到期日为 2026-12-25 UTC。上海首装使用上方固定源码向导。
+
+| 临时附件 | 内层 tar.gz 的 SHA-256 |
+| --- | --- |
+| [amd64](https://github.com/ForceMind/ZapIME/actions/runs/50283133419/artifacts/17221477699) | `369a2e40fc3aabdd10face6a6da1bce2b704c87e102f488aef3b37305f9148f1` |
+| [arm64](https://github.com/ForceMind/ZapIME/actions/runs/50283133419/artifacts/17220229615) | `96d8c384be67c67756d3920a692cb8801a52d033928493bbfd3c32924f70d1ad` |
+
+##### 历史试装包（已过期）
 
 已交付 `0.1.0-server-preview.45611015601.1`。草稿 PR 源分支是 `f2ab55e`，两个原生 runner 实际构建的 GitHub 合并检验提交均为 `ea0560cd4bde625861b0643f8019cb5649d1d3c5`。两包均通过真实 PostgreSQL、S3 兼容存储、签名首装、重复安装、HTTPS 下载和 Android App Link 回读。原样一行安装命令在启动器篡改时拒绝执行，原包完成 schema 4→5 升级并保留原密文。同作业另用下一个测试版本通过冻结写入后的升级恢复。已从 Actions 下载两包，复核外层 ZIP 摘要、内层归档摘要、OpenSSL 签名、启动器摘要和三张容器镜像的架构。[构建与验收](https://github.com/ForceMind/ZapIME/actions/runs/45611015601)
 

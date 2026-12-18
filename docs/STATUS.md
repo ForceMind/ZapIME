@@ -1,5 +1,7 @@
 # ZapIME 项目执行状态
 
+**2026-12-18 · W8 客户端联调通过** Windows `654368b` 与服务 `a21e9f3` 在本地临时 TestWindowsWorkerInterop 中使用两个独立资料目录、Go 1.27.5、真实 PostgreSQL 17.12、内存对象替身。测试提供合成身份和密钥，通过回环 HTTP 适配器连接服务。实际执行 AccountWorker、DPAPI 重启读取、Transfer、Rust 数据进程和 SQLite。第二端只启用短语时没有词库和收藏，后续开启全部三类后内容一致。再启动同步后仅三条操作，未上传学习词和临时剪贴板。测试进程已退出。未验证正式 OIDC、产品 HTTPS 传输或实体双机。
+
 <a id="w8-service-ci"></a>
 
 验收边界：Go 测试阶段跳过三项需要提供方令牌的 TestProviderIssued* 和需要单独指定 Rust 可执行文件的 TestConsoleRustClientInterop。后续独立脚本通过隔离 OIDC 自动登记、数据库恢复和 Rust 密文互通，不能替代这四项专项或正式身份提供方实测。
