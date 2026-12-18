@@ -74,6 +74,7 @@ struct PersonalRows {
     std::string code;
     uint64_t revision=0;
     bool available=false;
+    size_t sentenceCount=0;
     std::vector<unsigned> flags()const{
         std::vector<unsigned> out;
         if(available)for(auto &entry:entries){
@@ -89,7 +90,10 @@ struct PersonalRows {
     size_t rankablePrefix()const{
         size_t count=0;
         for(auto &entry:entries){
-            if(entry.source==SIZE_MAX||!entry.complete||!entry.exact||entry.preferred)break;
+            if(entry.source==SIZE_MAX||!entry.complete||entry.preferred)break;
+            if(sentenceCount){
+                if(count>=sentenceCount||entry.source!=count)break;
+            }else if(!entry.exact)break;
             ++count;
         }
         return count;
@@ -98,6 +102,9 @@ struct PersonalRows {
         entries.clear();available=false;
         code=normalized(state.value("code",""));
         auto &words=state.at("candidates");
+        sentenceCount=state.value("sentence_count",size_t{0});
+        state.erase("sentence_count");
+        if(sentenceCount<2||sentenceCount>3||sentenceCount>words.size())sentenceCount=0;
         for(size_t i=0;i<words.size();++i){
             const bool full=state.contains("complete")&&i<state.at("complete").size()&&
                             state.at("complete").at(i).get<bool>();

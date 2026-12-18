@@ -277,6 +277,12 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     contextual(L"。平台为什么",L"限流",VK_SPACE);
     contextual(L"。病理检查提示甲状腺",L"腺瘤",'1');
     wait([&]{return words("xianliu").size()==2;},"confirmed_ranked_rows");
+    type("PINGTAIWEISHENMEXIANLIU");
+    wait([&]{return first(L"平台为什么限流");},"whole_sentence_leader");
+    expect(body()==prefix+L"pingtaiweishenmexianliu","whole_sentence_unbroken_preedit");
+    key(VK_SPACE);prefix+=L"平台为什么限流";
+    expect(body()==prefix&&!candidate(),"whole_sentence_commit");
+    std::cout<<"PASS single unbroken spelling and ranked whole-sentence space commit\n";
     SendMessageW(edit,EM_SETSEL,originalLength,-1);
     SendMessageW(edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L""));
     prefix.resize(originalLength);

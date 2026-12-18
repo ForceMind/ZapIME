@@ -13,6 +13,12 @@
 #include "CandidateFrame.h"
 
 namespace zapui {
+// Both indices refer to immutable engine order. Undo the previous rotation
+// before applying a new leader, including a return to the original first row.
+template<class T> void changeLeader(std::vector<T>& items,size_t previous,size_t index){
+    if(previous)std::rotate(items.begin(),items.begin()+1,items.begin()+previous+1);
+    if(index)std::rotate(items.begin(),items.begin()+index,items.begin()+index+1);
+}
 inline int px(int dip,UINT dpi){return MulDiv(dip,static_cast<int>(dpi),96);}
 inline RECT place(RECT anchor,RECT work,int width,int height,int gap){
     if(width>work.right-work.left||height>work.bottom-work.top)return {};
@@ -829,14 +835,13 @@ public:
         return local<p.items.size()?p.first+local:SIZE_MAX;
     }
     size_t highlighted()const{return pages.empty()?0:pages[page].first+highlight;}
-    bool promote(size_t index){
-        if(!index||index>=words.size()||interacted||updating||!hint.empty()||
+    bool promote(size_t index,size_t previous){
+        if(index==previous||index>=words.size()||previous>=words.size()||interacted||updating||!hint.empty()||
            !editor||!focused()||!IsWindowVisible(hwnd)||pages.empty()||page||highlight||
            expanded||menuView!=MenuView::closed||GetCapture()==hwnd)return false;
         DpiScope scope;
-        std::rotate(words.begin(),words.begin()+index,words.begin()+index+1);
-        if(menuFlags.size()==words.size())
-            std::rotate(menuFlags.begin(),menuFlags.begin()+index,menuFlags.begin()+index+1);
+        changeLeader(words,previous,index);
+        if(menuFlags.size()==words.size())changeLeader(menuFlags,previous,index);
         layout();
         return true;
     }

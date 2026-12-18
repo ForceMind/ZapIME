@@ -11,6 +11,7 @@
 #include <utility>
 #include <nlohmann/json.hpp>
 #include "../ChineseMarks.h"
+#include "../CandidateBar.h"
 #include "../Identity.h"
 #include "PersonalRanking.h"
 #include "../Ranking.h"
@@ -98,6 +99,23 @@ int main(){
             zaplib::PersonalRows rows;
             rows.initialize(projected);
             require(rows.rankablePrefix()==3,"completions stay outside comparison");
+            std::vector<std::wstring> visible;
+            for(auto &row:rows.entries)visible.push_back(zapipc::widen(row.text));
+            auto quick=zaprank::firstFrame(visible,rows.rankablePrefix(),L"号为什么");
+            require(quick==1&&visible[quick]==L"限流"&&zaprank::Order{quick}.original(0)==1&&
+                    zaprank::Order{quick}.original(1)==0,"fast space and digit mapping before model completion");
+            require(zaprank::firstFrame(visible,1,L"号为什么")==0&&
+                    zaprank::firstFrame(visible,3,L"仙剑系列我最喜欢")==0&&
+                    zaprank::firstFrame(visible,3,L"检查甲状")==2,"first-frame eligibility and context");
+            require(zaprank::firstFrame({L"甲乙",L"丙丁"},2,L"")==0,"unknown pair stays stable");
+            std::vector<unsigned> indices{0,1,2,3,4};
+            size_t prior=0;
+            for(size_t leader:{1u,2u,1u,0u}){
+                zapui::changeLeader(indices,prior,leader);
+                for(size_t i=0;i<indices.size();++i)
+                    require(indices[i]==zaprank::Order{leader}.original(i),"two-stage selection mapping");
+                prior=leader;
+            }
             Json words=Json::array();
             for(size_t i=0;i<rows.rankablePrefix();++i)words.push_back(rows.entries[i].text);
             for(auto [prefix,expected]:std::initializer_list<std::pair<const char*,const char*>>{
@@ -126,6 +144,26 @@ int main(){
                                           {"generation",view.at("generation")}});
             require(committed.at("commit")=="腺瘤"&&committed.at("preedit")=="","ranked original index commit");
             std::cout<<"PASS offline homophone ranking, replacement and selection mapping\n";
+        }
+        {
+            require(rank("pingtaiweishenmexianliu","平台为什么限流")==2,"full input offers alternate tail");
+            auto projected=view;
+            zaplib::PersonalRows rows;
+            rows.initialize(projected);
+            require(rows.sentenceCount==3&&rows.rankablePrefix()==3&&!rows.entries[0].exact,
+                    "whole sentences stay distinct from exact learned words");
+            std::vector<std::wstring> visible,tails;
+            for(auto &row:rows.entries)visible.push_back(zapipc::widen(row.text));
+            std::wstring prefix;
+            require(zaprank::sentenceTails(visible,3,tails,prefix)&&prefix==L"平台为什么"&&
+                    zaprank::firstFrame(tails,3,prefix)==1,"first frame includes decoded sentence context");
+            require(!rows.entries[3].complete,"partial choices retained");
+            auto selectedRow=request(handle,{{"op","select"},{"index",rows.entries[1].source},
+                                               {"generation",view.at("generation")}});
+            require(selectedRow.at("commit")=="平台为什么限流"&&selectedRow.at("preedit")=="",
+                    "whole sentence source commits without leftover composition");
+            require(rank("nihao","你好吗")==2,"no sentence noise ahead of dictionary completions");
+            std::cout<<"PASS whole-spelling homophone alternatives and sentence commit\n";
         }
         for(const auto &spell:{"nijinthenkaix","nijinthenkaixin","nijintianhenkaix","nijintianhenkaixin"}){
             require(rank(spell,"你今天很开心")==1,"full phrase ranked first");

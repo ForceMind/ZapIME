@@ -67,6 +67,7 @@ pub(super) struct WindowsCandidates {
 impl WindowsCandidates {
     pub(super) fn new(base: SessionOptions) -> Result<Self, String> {
         let mut options = base.clone();
+        options.sentence_alternatives = false;
         options.autocorrect_types = request_autocorrect_mask(true, true);
         let mut probe = Session::new(options).map_err(|_| "session_open_failed")?;
         probe.set_cloud_candidates_enabled(false);
@@ -289,6 +290,55 @@ impl WindowsCandidates {
             .find(|row| row.corrected_from == raw && (mixed || !uses_initials(row)))?;
         Some((corrected.word.clone(), 0))
     }
+}
+
+// Keep the decoder's actual source indices. Extra lattice readings must
+// neither displace exact dictionary hits nor flood the partial-selection rows.
+pub(super) fn retain_sentence_tails(
+    view: &SessionSnapshot,
+    rows: &mut Vec<(String, Option<usize>)>,
+) {
+    let Some(first) = view.candidates.first() else {
+        return;
+    };
+    let tail_prefix = |index: usize| -> Option<&str> {
+        let row = &view.candidates[index];
+        let tail = row.sentence_words.last()?;
+        if !row.sentence_association
+            || row.sentence_words.len() < 2
+            || tail.chars().count() != 2
+            || row.fuzzy
+            || row.fixed_position != 0
+            || !row.corrected_from.is_empty()
+            || view.candidate_answers_key.get(index) != Some(&true)
+            || row.canonical_pinyin != first.canonical_pinyin
+            || !pinyin_word(row)
+        {
+            return None;
+        }
+        row.word.strip_suffix(tail).filter(|s| !s.is_empty())
+    };
+    let prefix = if view.conversion.is_empty()
+        && view.caret_position == view.editing_text.len()
+        && first.sentence_association
+        && spelling_eq(&first.canonical_pinyin, &view.editing_text)
+    {
+        tail_prefix(0)
+    } else {
+        None
+    };
+    let mut extra = 0;
+    rows.retain(|(_, source)| {
+        let Some(i) = *source else { return true };
+        if i == 0 || !view.candidates[i].sentence_association {
+            return true;
+        }
+        if extra < 2 && prefix.is_some() && tail_prefix(i) == prefix {
+            extra += 1;
+            return true;
+        }
+        false
+    });
 }
 
 fn spelling_eq(spelling: &str, raw: &str) -> bool {

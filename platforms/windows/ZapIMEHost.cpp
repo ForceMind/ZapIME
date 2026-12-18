@@ -172,7 +172,9 @@ class Host {
         view.erase("complete");
         if(personal&&active.learning&&settings.snapshot().learning&&rows.available&&rows.rankablePrefix()>=2&&
            view.value("caret",SIZE_MAX)==view.value("code","").size())
-            view["rank"]=true;
+            // The composition already supplies sentence context. Do not ask
+            // the editor for surrounding text on this path.
+            view[rows.sentenceCount?"sentence_rank":"rank"]=true;
 #ifdef ZAP_BASELINE
         return view;
 #else
@@ -310,14 +312,35 @@ public:
             if(view.at("generation")!=in.at("generation"))throw std::runtime_error("stale view");
             for(auto &word:view.at("candidates"))words.push_back(widen(word.get<std::string>()));
         }
+        const bool sentence=mode.empty()&&rows.sentenceCount&&
+                            view.value("caret",SIZE_MAX)==view.value("code","").size();
+        const bool eligible=mode.empty()&&view.value(sentence?"sentence_rank":"rank",false)&&settings.snapshot().learning&&
+                            (sentence||(in.contains("context")&&in.at("context").is_string()));
+        size_t count=eligible||sentence?std::min<size_t>(8,rows.rankablePrefix()):0;
+        size_t initial=0;
+        std::vector<std::wstring> tails;
+        std::wstring prefix;
+        if(count>=2){
+            try{
+                if(sentence){
+                    if(!zaprank::sentenceTails(words,count,tails,prefix))count=0;
+                    else initial=zaprank::firstFrame(tails,count,prefix);
+                }else initial=zaprank::firstFrame(words,count,widen(in.at("context").get_ref<const std::string&>()));
+            }catch(...){initial=0;count=0;}
+        }
         if(mode.empty())queuedFrame=std::make_shared<std::atomic<bool>>(true);
-        ui.post([current=queuedFrame,window,rect,entries=std::move(words),hint=widen(mode),flags=rows.flags(),
+        ui.post([current=queuedFrame,window,rect,entries=std::move(words),hint=widen(mode),flags=rows.flags(),initial,
                  prefs=mode.empty()?active:settings.snapshot(),
                  epoch=editorEpoch,version=in.at("generation").get<uint64_t>()](Popup &p)mutable{
             // Keep the old frame visible and unclickable until its replacement
             // is ready. The ordered edit, finish/hide and failure paths remain.
             if(current&&!current->load())return;
             p.retire();p.editor=window;p.epoch=epoch;p.generation=version;
+            if(initial){
+                zapui::changeLeader(entries,0,initial);
+                if(flags.size()==entries.size())zapui::changeLeader(flags,0,initial);
+                p.order.promoted=initial;
+            }
             p.bar.configure(prefs.theme,prefs.font,prefs.count,prefs.vertical);
             p.bar.show(GetModuleHandleW(nullptr),window,rect,std::move(entries),version,std::move(hint));
             p.bar.setMenu([&p](std::string cmd,size_t index){
@@ -327,21 +350,20 @@ public:
             },std::move(flags));
             p.finish();
         });
-        if(mode.empty()&&view.value("rank",false)&&in.contains("context")&&
-           in.at("context").is_string()&&settings.snapshot().learning){
+        if(eligible&&count>=2){
             try{
                 Json choices=Json::array();
-                const auto count=std::min<size_t>(8,rows.rankablePrefix());
-                for(size_t i=0;i<count;++i)choices.push_back(rows.entries[i].text);
-                ranking.submit(std::move(choices),in.at("context").get<std::string>(),
+                for(size_t i=0;i<count;++i)
+                    choices.push_back(sentence?zaplib::utf8(tails[i]):rows.entries[i].text);
+                ranking.submit(std::move(choices),sentence?zaplib::utf8(prefix):in.at("context").get<std::string>(),
                     [queue=&ui,monitor=&settings,window,stamp=editorEpoch,
                      version=view.at("generation").get<uint64_t>()](zaprank::Worker::Ticket live,size_t pick){
                         queue->post([live,monitor,window,stamp,version,pick](Popup &p){
                             if(!live->load()||p.update||p.editor!=window||p.epoch!=stamp||
                                p.generation!=version||!p.pending.empty()||!monitor->snapshot().learning)return;
-                            if(p.bar.promote(pick))p.order.promoted=pick;
+                            if(p.bar.promote(pick,p.order.promoted))p.order.promoted=pick;
                         });
-                    });
+                    },initial);
             }catch(...){} // The original generation is already visible or queued.
         }
         return true;
