@@ -20,13 +20,12 @@ import java.util.concurrent.RejectedExecutionException;
 final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
     private static volatile ForegroundSync instance;
     private final Application app;
-    private final AccountLoginProtocol.Config config;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<Activity> visible = Collections.newSetFromMap(new IdentityHashMap<>());
     private final ConnectivityManager connectivity;
     private ConnectivityManager.NetworkCallback callback;
     private Network network;
-    private boolean connected, rerun;
+    private boolean connected, rerun, switching;
     private boolean sending;
     private SyncHttp.Cancellation running;
     private SyncConsentStore.State activeConsent;
@@ -35,7 +34,8 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
     private final Runnable periodic = new Runnable() {
         @Override public void run() {
             if (visible.isEmpty()) return;
-            request(false);
+            AccountLoginProtocol.Config config=NativeAccount.active(app);
+            if(config!=null&&config.builtin())request(false);
             main.postDelayed(this,60_000);
         }
     };
@@ -59,8 +59,8 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
     }
 
     static void install(Application app, AccountLoginProtocol.Config config) {
-        if (config != null && instance == null) {
-            instance = new ForegroundSync(app, config);
+        if (instance == null) {
+            instance = new ForegroundSync(app);
             app.registerActivityLifecycleCallbacks(instance);
         }
     }
@@ -71,9 +71,11 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
 
     static void dataChanged() {
         ForegroundSync active=instance;
-        if(active==null||!active.config.builtin())return;
+        if(active==null)return;
         active.main.post(()->{
             if(active.visible.isEmpty())return;
+            AccountLoginProtocol.Config config=NativeAccount.active(active.app);
+            if(config==null||!config.builtin())return;
             active.main.removeCallbacks(active.edited);
             active.main.postDelayed(active.edited,1000);
         });
@@ -83,6 +85,22 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         if (instance == null) return;
         instance.rerun = false;
         if (instance.running != null) instance.running.cancel();
+    }
+
+    /** Called on the main thread before submitting a switch to the control
+     * worker. In-flight I/O ends on that worker before activation begins. */
+    static void pauseSwitch() {
+        if (instance == null) return;
+        instance.switching = true;
+        pause();
+    }
+
+    static void resumeSwitch() {
+        if (instance == null) return;
+        instance.switching = false;
+        instance.last = null;
+        instance.lastConfirmedWrite = null;
+        ready();
     }
 
     static Outcome last(UUID generation) {
@@ -113,9 +131,8 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         }
     }
 
-    private ForegroundSync(Application app, AccountLoginProtocol.Config config) {
+    private ForegroundSync(Application app) {
         this.app = app;
-        this.config = config;
         connectivity = app.getSystemService(ConnectivityManager.class);
     }
 
@@ -123,7 +140,7 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         if (activity instanceof AccountLoginCallbackActivity) return;
         if (visible.add(activity) && visible.size() == 1) {
             watchNetwork();
-            if(config.builtin())main.postDelayed(periodic,60_000);
+            main.postDelayed(periodic,60_000);
         }
     }
 
@@ -179,7 +196,7 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
     }
 
     private void request(boolean foregroundOrNetworkChanged) {
-        if (visible.isEmpty() || !connected) return;
+        if (switching || visible.isEmpty() || !connected) return;
         if (running != null) {
             rerun |= foregroundOrNetworkChanged;
             return;
@@ -198,6 +215,8 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         SyncConsentStore.State consent = null;
         try {
             cancel.check();
+            AccountLoginProtocol.Config config = NativeAccount.active(app);
+            if (config == null) return;
             consent = SyncConsentStore.load(app);
             if (consent.expectedKey != null && !SyncConsentController.isStopped(consent.generation)) {
                 SyncConsentStore.State checked = consent;
@@ -232,7 +251,7 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         sending = false;
         boolean again = rerun;
         rerun = false;
-        if (!visible.isEmpty() && outcome != null && !SyncConsentController.isStopped(outcome.generation)) {
+        if (!switching && !visible.isEmpty() && outcome != null && !SyncConsentController.isStopped(outcome.generation)) {
             last = outcome;
             if (outcome.result != null && outcome.result.confirmedRevision() > lastConfirmedRevision(outcome.generation)) {
                 lastConfirmedWrite = outcome;

@@ -23,6 +23,7 @@ import org.json.JSONObject;
  * personal-data upload or claims successful device pairing.
  */
 public final class SyncKeyRegistrationActivity extends Activity {
+    private android.content.Context workspace;
     private final Handler main=new Handler(Looper.getMainLooper());
     private TextView localStatus,remoteStatus;
     private Button inspect,register;
@@ -50,7 +51,7 @@ public final class SyncKeyRegistrationActivity extends Activity {
         }
     }
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        super.onCreate(state);workspace=AccountWorkspace.scoped(this);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout page=Ui.page(this);page.addView(Ui.text(this,"核对服务器密钥",28,Ui.INK));
         page.addView(Ui.text(this,"确认本机与服务器记录的是同一套加密密钥。打开此页只读取本机状态，按下方按钮才会联网。",14,Ui.MUTED));
         LinearLayout local=Ui.card(page);local.addView(Ui.text(this,"本机密钥身份",20,Ui.INK));
@@ -62,8 +63,8 @@ public final class SyncKeyRegistrationActivity extends Activity {
         page.addView(Ui.text(this,"首次登记只发送公开的密钥编号和材料摘要，不发送根密钥、恢复码或恢复文件，也不授权资料上传。\n\n已有其他设备时，请先导入同一套恢复材料，再核对。发现不同密钥或旧同步历史时，本页会停止；不会换根、覆盖资料或修改待同步操作。\n\n密钥身份相符不代表设备已配对或资料已同步。资料同步须另行明确确认；设备配对及历史迁移仍在开发。",12,Ui.MUTED));
         Ui.showPage(this,page);availability();
     }
-    @Override public void onStart(){super.onStart();active=true;refreshOnResume=false;loadLocal();}
-    @Override public void onResume(){super.onResume();if(refreshOnResume){active=true;refreshOnResume=false;loadLocal();}}
+    @Override public void onStart(){super.onStart();if(!AccountWorkspace.current(workspace)){finish();return;}active=true;refreshOnResume=false;loadLocal();}
+    @Override public void onResume(){super.onResume();if(!AccountWorkspace.current(workspace)){finish();return;}if(refreshOnResume){active=true;refreshOnResume=false;loadLocal();}}
     @Override public void onPause(){invalidate();refreshOnResume=true;super.onPause();}
     @Override public void onStop(){invalidate();super.onStop();}
     private void invalidate(){
@@ -82,7 +83,7 @@ public final class SyncKeyRegistrationActivity extends Activity {
         final int ticket=++generation;busy=true;availability();remoteStatus.setText(message);
         try{SyncWorker.EXECUTOR.execute(()->{
             Outcome outcome=null;String failure=null;
-            try{request.check();outcome=work.run(request);request.check();}
+            try{AccountWorkspace.requireCurrent(workspace);request.check();outcome=work.run(request);request.check();}
             catch(Exception error){failure=message(error);}
             catch(LinkageError unavailable){failure="当前安装版本无法读取密钥身份，请保留材料并升级完整安装包。";}
             final Outcome result=outcome;final String error=failure;
@@ -108,19 +109,19 @@ public final class SyncKeyRegistrationActivity extends Activity {
     private Local readLocal(SyncHttp.Cancellation cancellation)throws Exception {
         if(Looper.myLooper()==Looper.getMainLooper())throw new IOException("sync_key_requires_worker");
         cancellation.check();
-        try(SyncConnection connection=SyncConnectionStore.load(getApplicationContext())){
+        try(SyncConnection connection=SyncConnectionStore.load(workspace)){
             if(connection==null)throw new IOException("sync_connection_missing");
-            SyncPreparation.State state=SyncPreparation.inspect(getApplicationContext());
+            SyncPreparation.State state=SyncPreparation.inspect(workspace);
             if(!connection.account.equals(state.connectedAccount))throw new IOException("sync_connection_changed");
             SyncKeyRegistration.Descriptor descriptor=null;
             if(state.prepared){
-                byte[] material=SyncSecrets.load(getApplicationContext(),connection.account),publicWire=null;
+                byte[] material=SyncSecrets.load(workspace,connection.account),publicWire=null;
                 try{
                     if(material==null)throw new IOException("sync_material_missing");
                     String raw=NativeCore.syncKeyDescriptor(connection.account.toString(),material);
                     if(raw==null||raw.length()>1024)throw new IOException("sync_key_local_unavailable");
                     publicWire=raw.getBytes(StandardCharsets.UTF_8);descriptor=SyncKeyRegistration.parseDescriptor(publicWire);
-                    String root=new File(getFilesDir(),"zapime").getAbsolutePath();
+                    String root=AccountWorkspace.activeRoot(workspace).getAbsolutePath();
                     raw=NativeCore.syncWorkspaceStatus(root,connection.account.toString(),material);
                     if(raw==null||raw.length()>512)throw new IOException("sync_key_local_changed");
                     JSONObject checked=new JSONObject(raw);
@@ -129,7 +130,7 @@ public final class SyncKeyRegistrationActivity extends Activity {
                 }finally{if(material!=null)Arrays.fill(material,(byte)0);if(publicWire!=null)Arrays.fill(publicWire,(byte)0);}
             }
             cancellation.check();
-            try(SyncConnection current=SyncConnectionStore.load(getApplicationContext())){
+            try(SyncConnection current=SyncConnectionStore.load(workspace)){
                 if(current==null||!current.matchesSnapshot(connection))throw new IOException("sync_connection_changed");
             }
             return new Local(connection.account,connection.device,connection.server,connection.role,state.prepared,descriptor);
@@ -145,7 +146,7 @@ public final class SyncKeyRegistrationActivity extends Activity {
     }
     private void inspect(){
         if(!active||busy||!prepared||selection==null)return;final SyncKeyRegistration.Selection selected=selection;
-        run("正在通过 HTTPS 核对公开密钥身份…",cancel->new Outcome(null,SyncKeyRegistration.inspect(getApplicationContext(),selected,cancel)));
+        run("正在通过 HTTPS 核对公开密钥身份…",cancel->new Outcome(null,SyncKeyRegistration.inspect(workspace,selected,cancel)));
     }
     private void confirmRegistration(){
         if(!active||busy||!prepared||!owner||selection==null)return;final SyncKeyRegistration.Selection selected=selection;
@@ -155,7 +156,7 @@ public final class SyncKeyRegistrationActivity extends Activity {
                 .setNegativeButton("取消",null).setPositiveButton("明确登记",(dialog,which)->{
                     confirmation=null;
                     if(!active||busy||ticket!=generation||selection!=selected)return;
-                    run("正在核对服务器并尝试首次登记…",cancel->new Outcome(null,SyncKeyRegistration.register(getApplicationContext(),selected,cancel)));
+                    run("正在核对服务器并尝试首次登记…",cancel->new Outcome(null,SyncKeyRegistration.register(workspace,selected,cancel)));
                 }).create();
         confirmation.setOnDismissListener(dialog->confirmation=null);confirmation.show();
         confirmation.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);

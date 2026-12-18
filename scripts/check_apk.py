@@ -17,7 +17,7 @@ from prepare_candidate_model import load_lock as candidate_lock
 VOICEKEY_JNI = {"Java_org_zapime_android_NativeVoiceKey_" + name for name in
                 ("allocate", "start", "accept", "finish", "cancel", "close", "checkModel", "releaseCache")}
 CORE_JNI = {"Java_org_zapime_android_NativeCore_" + name for name in
-            ("open", "request", "queryPersonal", "syncProfile", "close",
+            ("open", "request", "queryPersonal", "syncProfile", "workspacePending", "ensureWorkspace", "close",
              "createLocalBackup", "restoreLocalBackup", "newSyncMaterial",
              "syncMaterialInfo", "syncKeyDescriptor", "syncWorkspaceStatus", "prepareSync",
              "createSyncRecovery", "restoreSyncRecovery", "stageSyncUpload", "stageAutomaticSyncUpload",

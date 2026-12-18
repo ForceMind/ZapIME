@@ -126,7 +126,7 @@ final class SyncInventory {
                 String descriptor=NativeCore.syncKeyDescriptor(snapshot.account.toString(),material);
                 if(descriptor==null||descriptor.length()>1024||!local.same(SyncKeyRegistration.parseDescriptor(descriptor.getBytes(StandardCharsets.UTF_8))))throw new IOException("sync_key_local_changed");
                 cancellation.check();
-                String root=new File(context.getFilesDir(),"zapime").getAbsolutePath();
+                String root=AccountWorkspace.activeRoot(context).getAbsolutePath();
                 Page page=parse(NativeCore.syncInventoryPage(root,snapshot.account.toString(),material,after==null?null:after.toString(),PAGE_SIZE),after,PAGE_SIZE);
                 cancellation.check();
                 if(!local.same(SyncKeyRegistration.preparedLocal(context,snapshot,cancellation)))throw new IOException("sync_key_local_changed");

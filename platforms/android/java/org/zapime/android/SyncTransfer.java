@@ -63,7 +63,7 @@ final class SyncTransfer {
         long value=number(object,name);if(value>SyncRound.PAGE_LIMIT)throw new IOException("sync_native_response");return (int)value;
     }
     static SyncRound.Result run(Context context,SyncKeyRegistration.Selection selected,SyncHttp.Cancellation cancellation)throws IOException {
-        AccountLoginProtocol.Config deployment=AccountLoginDeployment.config();
+        AccountLoginProtocol.Config deployment=NativeAccount.active(context);
         if(deployment!=null&&deployment.builtin())throw new IOException("sync_consent_requires_ready");
         return run(context,selected,cancellation,null,null,null);
     }
@@ -96,10 +96,10 @@ final class SyncTransfer {
                 if(material==null)throw new IOException("sync_material_missing");
                 String descriptor=NativeCore.syncKeyDescriptor(expected.toString(),material);
                 if(descriptor==null||descriptor.length()>1024||!local.same(SyncKeyRegistration.parseDescriptor(descriptor.getBytes(StandardCharsets.UTF_8))))throw new IOException("sync_key_local_changed");
-                final String root=new File(context.getFilesDir(),"zapime").getAbsolutePath(),account=expected.toString();
+                final String root=AccountWorkspace.activeRoot(context).getAbsolutePath(),account=expected.toString();
                 final long began=SystemClock.elapsedRealtime();
                 int[] scopes = consent != null && consent.selectedScopes != SyncConsentStore.LEGACY_SCOPE
-                        ? new int[]{1,3,4} : new int[]{0};
+                        ? new int[]{1,3,4,5} : new int[]{0};
                 SyncRound.Result total = new SyncRound.Result();
                 IOException localConflict = null;
                 for (int kind : scopes) {

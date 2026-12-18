@@ -70,21 +70,24 @@ def load(path):
 
 
 def generate(manifest_path, output_manifest, generated_java, config):
+    ET.register_namespace("android", ANDROID[1:-1])
+    document = ET.parse(manifest_path)
+    document.getroot().insert(1, ET.Element(
+        "uses-permission", {ANDROID + "name": "android.permission.ACCESS_NETWORK_STATE"}
+    ))
+    app = document.find("application")
+    ET.SubElement(app, "activity", {
+        ANDROID + "name": ".AccountSyncActivity",
+        ANDROID + "exported": "false",
+        ANDROID + "launchMode": "singleTop",
+    })
+    ET.SubElement(app, "activity", {
+        ANDROID + "name": ".NativeAccountActivity",
+        ANDROID + "exported": "false",
+    })
     if config is None:
-        output_manifest.write_bytes(manifest_path.read_bytes())
         expression = "return null;"
     else:
-        ET.register_namespace("android", ANDROID[1:-1])
-        document = ET.parse(manifest_path)
-        document.getroot().insert(1, ET.Element(
-            "uses-permission", {ANDROID + "name": "android.permission.ACCESS_NETWORK_STATE"}
-        ))
-        app = document.find("application")
-        ET.SubElement(app, "activity", {
-            ANDROID + "name": ".AccountSyncActivity",
-            ANDROID + "exported": "false",
-            ANDROID + "launchMode": "singleTop",
-        })
         activity = ET.SubElement(app, "activity", {
             ANDROID + "name": ".AccountLoginCallbackActivity",
             ANDROID + "exported": "true",
@@ -98,12 +101,12 @@ def generate(manifest_path, output_manifest, generated_java, config):
         ET.SubElement(view, "data", {
             ANDROID + "scheme": "https", ANDROID + "host": callback.hostname, ANDROID + "path": callback.path,
         })
-        document.write(output_manifest, encoding="utf-8", xml_declaration=True)
         arguments = ", ".join(json.dumps(config[key], ensure_ascii=True) for key in FIELDS)
         expression = (
             f"try {{ return new AccountLoginProtocol.Config({arguments}); }} "
             "catch (SyncHttp.Failure impossible) { throw new IllegalStateException(\"invalid_account_login_config\"); }"
         )
+    document.write(output_manifest, encoding="utf-8", xml_declaration=True)
     generated_java.parent.mkdir(parents=True, exist_ok=True)
     generated_java.write_text(
         "// SPDX-License-Identifier: GPL-3.0-only\n"

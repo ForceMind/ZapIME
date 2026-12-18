@@ -93,7 +93,7 @@ final class SyncHttp {
         return request(server,credential,cancellation,"/v1/changes?after="+after+"&limit="+limit,"GET",null,MAX_PULL_BYTES,"revision_conflict",true);
     }
     static byte[] scopedPull(URI server,char[] credential,int kind,long after,int limit,Cancellation cancellation)throws Failure {
-        if((kind!=1&&kind!=3&&kind!=4)||after<0||limit<1||limit>100)throw new Failure("transfer_request");
+        if((kind!=1&&kind!=3&&kind!=4&&kind!=5)||after<0||limit<1||limit>100)throw new Failure("transfer_request");
         return request(server,credential,cancellation,"/v1/changes/scoped?kind="+kind+"&after="+after+"&limit="+limit,
                 "GET",null,MAX_PULL_BYTES,"revision_conflict",true);
     }
@@ -126,6 +126,18 @@ final class SyncHttp {
         validateAccessToken(accessToken);
         return exchange(config.syncServer.resolve("/v1/account-login"),"Bearer "+accessToken,
                 cancellation,"GET",null,"application/json","application/json",1024,null,false,null,null,config.builtin());
+    }
+    static byte[] nativeAccount(URI server,String operation,byte[] body,Cancellation cancellation)throws Failure {
+        if(server==null||!server.equals(origin(server.toString()))||cancellation==null)
+            throw new Failure("server");
+        boolean detect="native-config".equals(operation);
+        if(!detect&&!"native-login".equals(operation)&&!"native-register".equals(operation)&&!"forgot".equals(operation))
+            throw new Failure("login_config");
+        if(detect ? body!=null : body==null||body.length==0||body.length>8192)
+            throw new Failure("login_config");
+        return exchange(server.resolve("/console/api/local/"+operation),null,cancellation,
+                detect?"GET":"POST",body,"application/json","application/json",detect?4096:32768,
+                "account_taken",false,null,null,false,detect?null:server.toString());
     }
     static void validateAccessToken(String accessToken)throws Failure {
         if(accessToken==null||accessToken.length()>16384
@@ -173,6 +185,12 @@ final class SyncHttp {
     private static byte[] exchange(URI endpoint,String authorization,Cancellation cancellation,String method,
             byte[] body,String contentType,String responseType,int maximum,String conflict,boolean transfer,
             Capabilities capabilities,String devices,boolean accountDisplay)throws Failure {
+        return exchange(endpoint,authorization,cancellation,method,body,contentType,responseType,
+                maximum,conflict,transfer,capabilities,devices,accountDisplay,null);
+    }
+    private static byte[] exchange(URI endpoint,String authorization,Cancellation cancellation,String method,
+            byte[] body,String contentType,String responseType,int maximum,String conflict,boolean transfer,
+            Capabilities capabilities,String devices,boolean accountDisplay,String nativeOrigin)throws Failure {
         cancellation.check();HttpsURLConnection connection=null;
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);
         try{
@@ -183,6 +201,7 @@ final class SyncHttp {
             if(authorization!=null)connection.setRequestProperty("Authorization",authorization);
             if(devices!=null)connection.setRequestProperty("X-ZapIME-Device",devices);
             if(accountDisplay)connection.setRequestProperty("X-ZapIME-Account-Display","1");
+            if(nativeOrigin!=null)connection.setRequestProperty("Origin",nativeOrigin);
             if(body!=null){
                 connection.setDoOutput(true);connection.setFixedLengthStreamingMode(body.length);connection.setRequestProperty("Content-Type",contentType);
                 cancellation.check();try(OutputStream out=connection.getOutputStream()){cancellation.check();out.write(body);out.flush();}

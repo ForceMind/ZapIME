@@ -407,6 +407,37 @@ impl Store {
         }
         Ok(records)
     }
+    /// Count affected records once, even when an edit is also in conflict.
+    /// A disabled category must never prevent switching to another server.
+    pub fn workspace_pending_count(&self, scopes: u32) -> Result<u64, Error> {
+        if scopes == 1 {
+            return self.pending_count();
+        }
+        if scopes & !0b111010 != 0 {
+            return Err(Error::Invalid);
+        }
+        if scopes == 0 {
+            return Ok(0);
+        }
+        let tx = self.db.unchecked_transaction()?;
+        let conflict = if scoped_conflicts::has_scope_tables(&tx)? {
+            "UNION SELECT record_id FROM sync_scoped_conflicts WHERE (?1 & (1 << kind)) != 0"
+        } else {
+            ""
+        };
+        let count: i64 = tx.query_row(
+            &format!(
+                "SELECT count(*) FROM (SELECT DISTINCT json_extract(result,'$.id') FROM operations
+             WHERE pending=1 AND (?1 & CASE json_extract(result,'$.content.type')
+             WHEN 'dictionary' THEN 2 WHEN 'snippet' THEN 8 WHEN 'favorite' THEN 16
+             WHEN 'clipboard' THEN 32 ELSE 0 END) != 0 {conflict})"
+            ),
+            [scopes],
+            |r| r.get(0),
+        )?;
+        u64::try_from(count).map_err(|_| Error::Invalid)
+    }
+
     pub fn pending_count(&self) -> Result<u64, Error> {
         let count: i64 =
             self.db

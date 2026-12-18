@@ -43,6 +43,21 @@ impl ScopedConflict {
 }
 
 pub(crate) fn prepare(tx: &Transaction<'_>) -> Result<(), Error> {
+    // Upgrade both constrained tables together without losing any receipts.
+    let old: i64 = tx.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
+        ('sync_scoped_progress','sync_scoped_receipts') AND sql LIKE '%IN(1,3,4)%'",
+        [],
+        |r| r.get(0),
+    )?;
+    if old == 2 {
+        tx.execute_batch(
+            "ALTER TABLE sync_scoped_progress RENAME TO s7_old_progress;
+                          ALTER TABLE sync_scoped_receipts RENAME TO s7_old_receipts;",
+        )?;
+    } else if old != 0 {
+        return Err(Error::SyncWorkspace);
+    }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_scoped_conflicts(
         record_id TEXT PRIMARY KEY,kind INTEGER NOT NULL,token TEXT UNIQUE NOT NULL,
@@ -50,15 +65,22 @@ pub(crate) fn prepare(tx: &Transaction<'_>) -> Result<(), Error> {
         CREATE TABLE IF NOT EXISTS sync_scoped_local_copies(
         id TEXT PRIMARY KEY,body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sync_scoped_progress(
-        kind INTEGER PRIMARY KEY CHECK(kind IN(1,3,4)),ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+        kind INTEGER PRIMARY KEY CHECK(kind IN(1,3,4,5)),ordinal INTEGER NOT NULL CHECK(ordinal>=0),
         last_revision INTEGER NOT NULL CHECK(last_revision>=0));
         CREATE TABLE IF NOT EXISTS sync_scoped_receipts(
-        operation_id TEXT PRIMARY KEY REFERENCES sync_received(operation_id),kind INTEGER NOT NULL CHECK(kind IN(1,3,4)),
+        operation_id TEXT PRIMARY KEY REFERENCES sync_received(operation_id),kind INTEGER NOT NULL CHECK(kind IN(1,3,4,5)),
         ordinal INTEGER NOT NULL CHECK(ordinal>0),revision INTEGER NOT NULL CHECK(revision>0),UNIQUE(kind,ordinal));
         CREATE TABLE IF NOT EXISTS sync_superseded_uploads(
         operation_id TEXT PRIMARY KEY REFERENCES sync_uploads(operation_id),
         successor INTEGER NOT NULL CHECK(successor>0));",
     )?;
+    if old == 2 {
+        tx.execute_batch(
+            "INSERT INTO sync_scoped_progress SELECT * FROM s7_old_progress;
+                         INSERT INTO sync_scoped_receipts SELECT * FROM s7_old_receipts;
+                         DROP TABLE s7_old_receipts; DROP TABLE s7_old_progress;",
+        )?;
+    }
     Ok(())
 }
 

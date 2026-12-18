@@ -14,6 +14,7 @@ import java.util.UUID;
 
 /** Local metadata page only; opening this Activity never starts transfer. */
 public final class SyncInventoryActivity extends Activity {
+    private android.content.Context workspace;
     private final Handler main=new Handler(Looper.getMainLooper());
     private LinearLayout rows;
     private TextView status;
@@ -25,7 +26,7 @@ public final class SyncInventoryActivity extends Activity {
     private int generation,pageNumber;
 
     @Override public void onCreate(Bundle saved){
-        super.onCreate(saved);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        super.onCreate(saved);workspace=AccountWorkspace.scoped(this);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout page=Ui.page(this);page.addView(Ui.text(this,"本地同步状态",28,Ui.INK));
         page.addView(Ui.text(this,"这里只读取本机记录的同步线索，不联网、不上传，也不展示资料正文。没有待发操作，不能证明资料已经备份到服务器。",14,Ui.MUTED));
         LinearLayout controls=Ui.card(page);status=Ui.text(this,"正在读取…",14,Ui.INK);status.setSaveEnabled(false);controls.addView(status);
@@ -35,8 +36,8 @@ public final class SyncInventoryActivity extends Activity {
         page.addView(Ui.text(this,"每页最多40条，包含删除标记，只保留当前页。各页来自独立读取；浏览期间若有编辑或新增，可从头刷新。\n\n“有服务端修订”只表示本机曾获知某个远端版本，不能保证当前内容已被确认或服务器仍保存它。“未找到同步记录”不代表远端不存在，更不是首次上传授权。备份恢复的存量资料首次发布仍在开发，请继续独立保存个人资料备份和密钥恢复文件。",12,Ui.MUTED));
         Ui.showPage(this,page);availability();
     }
-    @Override public void onStart(){super.onStart();active=true;refreshOnResume=false;load(null,1);}
-    @Override public void onResume(){super.onResume();if(refreshOnResume){active=true;refreshOnResume=false;load(null,1);}}
+    @Override public void onStart(){super.onStart();if(!AccountWorkspace.current(workspace)){finish();return;}active=true;refreshOnResume=false;load(null,1);}
+    @Override public void onResume(){super.onResume();if(!AccountWorkspace.current(workspace)){finish();return;}if(refreshOnResume){active=true;refreshOnResume=false;load(null,1);}}
     @Override public void onPause(){invalidate();refreshOnResume=true;super.onPause();}
     @Override public void onStop(){invalidate();super.onStop();}
     private void invalidate(){active=false;++generation;if(cancellation!=null)cancellation.cancel();cancellation=null;selection=null;nextAfter=null;pageNumber=0;busy=false;if(rows!=null)rows.removeAllViews();if(status!=null)status.setText("已离开本地预览；返回后重新读取。");availability();}
@@ -49,7 +50,7 @@ public final class SyncInventoryActivity extends Activity {
         rows.removeAllViews();nextAfter=null;selection=null;status.setText("只读取本机状态；此次不联网…");availability();
         try{SyncWorker.EXECUTOR.execute(()->{
             SyncInventory.Result loaded=null;Exception failure=null;
-            try{request.check();loaded=SyncInventory.load(getApplicationContext(),expected,after,request);request.check();}
+            try{AccountWorkspace.requireCurrent(workspace);request.check();loaded=SyncInventory.load(workspace,expected,after,request);request.check();}
             catch(Exception error){failure=error;}catch(LinkageError unavailable){failure=new IOException("sync_inventory_unavailable");}
             final SyncInventory.Result done=loaded;final Exception error=failure;
             main.post(()->{if(!active||ticket!=generation)return;cancellation=null;busy=false;

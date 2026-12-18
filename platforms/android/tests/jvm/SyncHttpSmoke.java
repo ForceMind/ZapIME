@@ -32,6 +32,36 @@ public final class SyncHttpSmoke {
         CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);
         final char[] token=("zap1_"+new String(new char[43]).replace('\0','A')).toCharArray();
         AtomicInteger accountLookups=new AtomicInteger();
+        AtomicInteger nativeRequests=new AtomicInteger();
+        server.createContext("/console/api/local/",exchange->{
+            try{
+                nativeRequests.incrementAndGet();
+                String path=exchange.getRequestURI().getPath();
+                require(exchange.getRequestURI().getRawQuery()==null,"credential in URL");
+                require(exchange.getRequestHeaders().getFirst("Authorization")==null,"credential on discovery or native login");
+                if(path.endsWith("/native-config")){
+                    require("GET".equals(exchange.getRequestMethod()),"native detection method");
+                    require(exchange.getRequestBody().read()==-1,"discovery body");
+                }else{
+                    require("POST".equals(exchange.getRequestMethod()),"native login method");
+                    require(("https://localhost:"+server.getAddress().getPort()).equals(exchange.getRequestHeaders().getFirst("Origin")),"native login origin");
+                    require("application/json".equals(exchange.getRequestHeaders().getFirst("Content-Type")),"native login media type");
+                    byte[] content=new byte[64];int count=exchange.getRequestBody().read(content);
+                    require(count>0,"native login body");
+                    Arrays.fill(content,(byte)0);
+                }
+                if("redirect".equals(mode.get())){
+                    exchange.getResponseHeaders().set("Location","https://localhost:"+server.getAddress().getPort()+"/leak");
+                    exchange.sendResponseHeaders(302,-1);
+                    return;
+                }
+                byte[] response="{\"protocol\":1}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type","application/json");
+                exchange.sendResponseHeaders(200,response.length);
+                exchange.getResponseBody().write(response);
+            }catch(Throwable error){handlerFailure.set(error);}
+            finally{exchange.close();}
+        });
         server.createContext("/v1/account-login",exchange->{
             try{
                 require(exchange.getRequestMethod().equals("GET"),"account login method");
@@ -84,6 +114,14 @@ public final class SyncHttpSmoke {
             require(new String(SyncHttp.accountLogin(builtin,"test.fixture.signature",new SyncHttp.Cancellation()),StandardCharsets.UTF_8).contains("display_name"),"builtin account display response");
             require(new String(SyncHttp.accountLogin(legacy,"test.fixture.signature",new SyncHttp.Cancellation()),StandardCharsets.UTF_8).equals("{\"protocol\":1}"),"legacy account response");
             require(accountLookups.get()==2,"account lookup count");++passed;
+            byte[] credentials="{\"login\":\"demo\",\"password\":\"synthetic\"}".getBytes(StandardCharsets.UTF_8);
+            require(SyncHttp.nativeAccount(origin,"native-config",null,new SyncHttp.Cancellation()).length>0,"native detection response");
+            require(SyncHttp.nativeAccount(origin,"native-login",credentials,new SyncHttp.Cancellation()).length>0,"native login response");
+            mode.set("redirect");
+            fails("redirect",()->SyncHttp.nativeAccount(origin,"native-config",null,new SyncHttp.Cancellation()));
+            fails("redirect",()->SyncHttp.nativeAccount(origin,"native-login",credentials,new SyncHttp.Cancellation()));
+            require(nativeRequests.get()==4&&leaks.get()==0,"native redirect followed or retried");
+            Arrays.fill(credentials,(byte)0);
             fails("tls",()->SyncHttp.session(SyncHttp.origin("https://127.0.0.1:"+server.getAddress().getPort()),token,new SyncHttp.Cancellation()));
             for(String value:new String[]{"redirect","mime","large","chunked","empty","status-401","status-403","status-404","status-429","status-503"}){
                 mode.set(value);String code=value.equals("redirect")?"redirect":value.equals("status-401")?"unauthorized":value.equals("status-403")?"forbidden":value.equals("status-404")?"unsupported":value.equals("status-429")?"limited":value.equals("status-503")?"http":"response";

@@ -50,7 +50,7 @@ final class SyncPreparation {
         }catch(IOException fixed){throw fixed;}
         catch(Exception invalid){throw new IOException("sync_preparation_failed");}
     }
-    private static String root(Context context){return new File(context.getFilesDir(),"zapime").getAbsolutePath();}
+    private static String root(Context context){return AccountWorkspace.activeRoot(context).getAbsolutePath();}
     private static void material(byte[] bytes)throws IOException {
         if(bytes==null||bytes.length==0||bytes.length>MAX_MATERIAL)throw new IOException("sync_preparation_failed");
     }

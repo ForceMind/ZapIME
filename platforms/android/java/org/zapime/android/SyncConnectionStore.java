@@ -9,22 +9,22 @@ import java.util.*;
 final class SyncConnectionStore {
     private static void worker()throws IOException{if(Looper.myLooper()==Looper.getMainLooper())throw new IOException("sync_connection_requires_worker");}
     private static UUID active(Context context)throws IOException {
-        String raw=context.getSharedPreferences("sync_connection",Context.MODE_PRIVATE).getString("active_account",null);
+        String raw=AccountWorkspace.connectionPreferences(context).getString("active_account",null);
         if(raw==null)return null;
         try{UUID id=UUID.fromString(raw);if(!id.toString().equals(raw)||id.equals(new UUID(0,0)))throw new IllegalArgumentException();return id;}
         catch(RuntimeException invalid){throw new IOException("sync_connection_index");}
     }
     static SyncConnection load(Context context)throws IOException {
-        worker();synchronized(SyncConnectionStore.class){
+        worker();context=AccountWorkspace.scoped(context);synchronized(SyncConnectionStore.class){
             UUID account=active(context);if(account==null)return null;
             byte[] bytes=SyncSecrets.loadConnection(context,account);if(bytes==null)throw new IOException("sync_connection_missing");
-            try{SyncConnection result=SyncConnection.stored(bytes);if(!result.account.equals(account)){result.close();throw new IOException("sync_connection_identity");}return result;}
+            try{SyncConnection result=SyncConnection.stored(bytes);try{if(!result.account.equals(account))throw new IOException("sync_connection_identity");AccountWorkspace.requireConnection(context,result.server,result.account);return result;}catch(IOException invalid){result.close();throw invalid;}}
             finally{Arrays.fill(bytes,(byte)0);}
         }
     }
     static void save(Context context,SyncConnection connection)throws IOException {
-        worker();synchronized(SyncConnectionStore.class){
-            SyncDatabase.check(context,connection.account);
+        worker();context=AccountWorkspace.scoped(context);synchronized(SyncConnectionStore.class){
+            AccountWorkspace.requireConnection(context,connection.server,connection.account);SyncDatabase.check(context,connection.account);
             try(SyncConnection previous=load(context)){
                 if(previous!=null&&(!previous.account.equals(connection.account)||!previous.server.equals(connection.server)))throw new IOException("sync_connection_switch");
             }
@@ -35,10 +35,10 @@ final class SyncConnectionStore {
         }
     }
     static void promoteEnrollment(Context context,SyncConnection connection,SyncHttp.Cancellation cancel)throws IOException {
-        worker();
+        worker();context=AccountWorkspace.scoped(context);
         cancel.check();
         synchronized(SyncConnectionStore.class){
-            SyncDatabase.check(context,connection.account);
+            AccountWorkspace.requireConnection(context,connection.server,connection.account);SyncDatabase.check(context,connection.account);
             if(!connection.validEnrollmentSession())throw new IOException("sync_enrollment_session");
             try(SyncConnection previous=load(context)){
                 if(previous!=null){
@@ -62,10 +62,10 @@ final class SyncConnectionStore {
         }
     }
     static void promoteAutomatic(Context context,SyncConnection connection,SyncHttp.Cancellation cancel)throws IOException {
-        worker();
+        worker();context=AccountWorkspace.scoped(context);
         synchronized(SyncConnectionStore.class){
             cancel.check();
-            SyncDatabase.check(context,connection.account);
+            AccountWorkspace.requireConnection(context,connection.server,connection.account);SyncDatabase.check(context,connection.account);
             if(!connection.validEnrollmentSession())throw new IOException("sync_enrollment_session");
             boolean known=false;
             try(SyncConnection active=load(context)){
@@ -99,10 +99,10 @@ final class SyncConnectionStore {
     }
     static void promoteReplacement(Context context,SyncConnection revoked,SyncConnection replacement,
             SyncHttp.Cancellation cancel)throws IOException {
-        worker();
+        worker();context=AccountWorkspace.scoped(context);
         synchronized(SyncConnectionStore.class){
             cancel.check();
-            SyncDatabase.check(context,replacement.account);
+            AccountWorkspace.requireConnection(context,replacement.server,replacement.account);SyncDatabase.check(context,replacement.account);
             if(!replacement.validEnrollmentSession() || !revoked.account.equals(replacement.account)
                     || !revoked.server.equals(replacement.server) || revoked.device.equals(replacement.device))
                 throw new IOException("sync_enrollment_session");
@@ -119,14 +119,14 @@ final class SyncConnectionStore {
         }
     }
     private static void activate(Context context,UUID account)throws IOException {
-        if(!context.getSharedPreferences("sync_connection",Context.MODE_PRIVATE).edit().putString("active_account",account.toString()).commit()){
+        if(!AccountWorkspace.connectionPreferences(context).edit().putString("active_account",account.toString()).commit()){
             throw new IOException("sync_connection_index");
         }
     }
     static void forget(Context context)throws IOException {
-        worker();synchronized(SyncConnectionStore.class){
+        worker();context=AccountWorkspace.scoped(context);synchronized(SyncConnectionStore.class){
             UUID account=active(context);if(account!=null)SyncSecrets.forgetConnection(context,account);
-            if(!context.getSharedPreferences("sync_connection",Context.MODE_PRIVATE).edit().remove("active_account").commit())throw new IOException("sync_connection_index");
+            if(!AccountWorkspace.connectionPreferences(context).edit().remove("active_account").commit())throw new IOException("sync_connection_index");
         }
     }
     private SyncConnectionStore(){}
