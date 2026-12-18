@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -118,6 +119,9 @@ func (api *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/account-login":
 		api.accountLogin(ctx, w, r)
 		return
+	case "/v1/account/devices/revoke":
+		api.accountDeviceRevoke(ctx, w, r)
+		return
 	case "/v1/device-enrollment/automatic":
 		api.automaticDeviceEnrollment(ctx, w, r)
 		return
@@ -203,6 +207,29 @@ func (api *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		page, err := api.Store.Pull(ctx, actor, after, limit)
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		write(w, 200, page)
+	case r.URL.Path == "/v1/changes/scoped" && r.Method == http.MethodGet:
+		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			failure(w, ErrInvalid)
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query) != 3 || len(query["kind"]) != 1 || len(query["after"]) != 1 || len(query["limit"]) != 1 {
+			failure(w, ErrInvalid)
+			return
+		}
+		kind, kindErr := strconv.Atoi(query.Get("kind"))
+		after, afterErr := strconv.ParseInt(query.Get("after"), 10, 64)
+		limit, limitErr := strconv.Atoi(query.Get("limit"))
+		if kindErr != nil || afterErr != nil || limitErr != nil {
+			failure(w, ErrInvalid)
+			return
+		}
+		page, err := api.Store.PullScoped(ctx, actor, kind, after, limit)
 		if err != nil {
 			failure(w, err)
 			return

@@ -26,14 +26,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(7442001);
         CREATE TABLE IF NOT EXISTS zapime_schema(id integer PRIMARY KEY CHECK(id=1), version integer NOT NULL);
-        INSERT INTO zapime_schema VALUES(1,1) ON CONFLICT DO NOTHING;`); err != nil {
+        INSERT INTO zapime_schema(id,version) VALUES(1,1) ON CONFLICT DO NOTHING;`); err != nil {
 		return err
 	}
 	var version int
 	if err = tx.QueryRowContext(ctx, `SELECT version FROM zapime_schema WHERE id=1`).Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > 6 {
+	if version < 1 || version > 7 {
 		return errors.New("unsupported_database_version")
 	}
 	_, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS zapime_accounts(
@@ -92,7 +92,20 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err = migrateConsole(ctx, tx); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE zapime_schema SET version=6 WHERE id=1`); err != nil {
+	if version < 7 {
+		if err = s.migrateScopedOperations(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS zapime_oidc_token_uses(
+        issuer text NOT NULL, token_id text NOT NULL, subject text NOT NULL,
+        account_id uuid NOT NULL REFERENCES zapime_accounts(id),
+        purpose text NOT NULL CHECK(purpose IN ('login','revoke')),
+        expires_at timestamptz NOT NULL, PRIMARY KEY(issuer,token_id));
+        CREATE INDEX IF NOT EXISTS zapime_oidc_token_uses_account ON zapime_oidc_token_uses(account_id,expires_at);
+        ALTER TABLE zapime_schema ADD COLUMN IF NOT EXISTS device_revoke_issued_after timestamptz;
+        UPDATE zapime_schema SET version=7,device_revoke_issued_after=CASE WHEN version=6 AND device_revoke_issued_after IS NULL
+            THEN date_trunc('second',clock_timestamp()) ELSE device_revoke_issued_after END WHERE id=1`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -270,7 +283,7 @@ func (s *Store) pushLocked(ctx context.Context, tx *sql.Tx, actor Identity, head
 	if err != nil {
 		return Change{}, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO zapime_operations(account_id,operation_id,device_id,revision,digest,change) VALUES($1,$2,$3,$4,$5,$6)`, actor.AccountID, op.OperationID, actor.DeviceID, head+1, digest[:], persisted)
+	_, err = tx.ExecContext(ctx, `INSERT INTO zapime_operations(account_id,operation_id,device_id,revision,digest,change,kind) VALUES($1,$2,$3,$4,$5,$6,$7)`, actor.AccountID, op.OperationID, actor.DeviceID, head+1, digest[:], persisted, op.Kind)
 	if err != nil {
 		return Change{}, err
 	}

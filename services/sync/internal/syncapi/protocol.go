@@ -57,6 +57,13 @@ type Page struct {
 	NextCursor int64    `json:"next_cursor"`
 	Head       int64    `json:"head"`
 }
+type ScopedPage struct {
+	Kind       int      `json:"kind"`
+	After      int64    `json:"after"`
+	NextCursor int64    `json:"next_cursor"`
+	Head       int64    `json:"head"`
+	Changes    []Change `json:"changes"`
+}
 type Identity struct {
 	AccountID, DeviceID, Role string
 	ExpiresAt                 time.Time

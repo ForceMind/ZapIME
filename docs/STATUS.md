@@ -1,5 +1,17 @@
 # ZapIME 项目执行状态
 
+**2026-12-18 · W8 客户端联调通过** Windows `654368b` 与服务 `a21e9f3` 在本地临时 TestWindowsWorkerInterop 中使用两个独立资料目录、Go 1.27.5、真实 PostgreSQL 17.12、内存对象替身。测试提供合成身份和密钥，通过回环 HTTP 适配器连接服务。实际执行 AccountWorker、DPAPI 重启读取、Transfer、Rust 数据进程和 SQLite。第二端只启用短语时没有词库和收藏，后续开启全部三类后内容一致。再启动同步后仅三条操作，未上传学习词和临时剪贴板。测试进程已退出。未验证正式 OIDC、产品 HTTPS 传输或实体双机。
+
+<a id="w8-service-ci"></a>
+
+验收边界：Go 测试阶段跳过三项需要提供方令牌的 TestProviderIssued* 和需要单独指定 Rust 可执行文件的 TestConsoleRustClientInterop。后续独立脚本通过隔离 OIDC 自动登记、数据库恢复和 Rust 密文互通，不能替代这四项专项或正式身份提供方实测。
+
+**2026-12-18 · W8 服务 CI 已通过** [`fe548f5` 的服务作业](https://github.com/ForceMind/ZapIME/actions/runs/50275929750/job/155069716610) 用时 10 分 11 秒。仅同步服务作业限定检出固定的 vendor/msime，未修改 VoiceKey 或其他工作流。Go 和镜像使用 1.27.5，govulncheck 未发现漏洞。PostgreSQL 竞态、分类拉取、schema 6 迁移、S3 兼容存储、镜像、Rust 双设备密文交换、撤销及恢复通过。一键安装、重复安装、换库换桶恢复、schema 4 升至 7 保留原密文和拒绝降级通过。仅在隔离环境验收，未签发正式包，未部署上海服务器。
+
+**2026-12-18 · W8 服务端** 从 `8e14764` 独立开发。[草稿 #140](https://github.com/ForceMind/ZapIME/pull/140) 的 `efac788` 已在隔离 PostgreSQL 17.12 运行 Go 测试，分类拉取、跨账户拒绝、重新认证、防重放、schema 6 历史迁移和升级前令牌拒绝均通过。对象测试使用合成实现。本机未开竞态检测，外部身份、Rust 互通及 S3 用例跳过。
+
+[首次服务 CI](https://github.com/ForceMind/ZapIME/actions/runs/50229431519/job/154915687644) 在检出 VoiceKey 依赖时中断，已由上述修复解决。操作与恢复见 [服务说明](../services/sync/README.md)，Windows 接入见 [草稿 #141](https://github.com/ForceMind/ZapIME/pull/141)。
+
 **服务器一键部署** 2026-11-25，Ubuntu amd64、arm64 已交付同一版本 `0.1.0-server-preview.45611015601.1` 的原生验收试装包，并回下载核对签名、镜像架构与摘要。正式签名发布及上海双机待验。[下载与证据](SERVER_DEPLOY.md#可下载的双架构试装包)
 
 **2026-11-24 A3** `58ccfc7` 的 API28 新版自动流程已通过。 `b223e5f` 已在 API35/36 通过真实 Chrome 回跳、系统文件选择器取消及选文件、错码拒绝、原密钥恢复后自动加密同步和独立客户端解密。Go PostgreSQL 和普通 API28/35/36 系统输入通过。正式 SSO、可信存量首次发布和实体双机仍待验收。[证据与真机步骤](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md)

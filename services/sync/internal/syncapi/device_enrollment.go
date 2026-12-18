@@ -131,7 +131,7 @@ func (s *Store) beginEnrollment(ctx context.Context, proof oidcauth.Subject, acc
 		return receipt, err
 	}
 	defer tx.Rollback()
-	if err = lockEnrollmentToken(ctx, tx, issuer, tokenID); err != nil {
+	if err = markLoginToken(ctx, tx, req.AccountID, proof); err != nil {
 		return receipt, err
 	}
 	if !time.Now().Before(expiresAt) {
@@ -244,6 +244,9 @@ func (s *Store) claimEnrollment(ctx context.Context, proof oidcauth.Subject, acc
 	}
 	if !approver.Valid {
 		return session, ErrEnrollmentPending
+	}
+	if err = markLoginToken(ctx, tx, req.AccountID, proof); err != nil {
+		return session, err
 	}
 	session = Session{Protocol: 1, AccountID: req.AccountID, DeviceID: req.ID, Role: "member"}
 	if claimed.Valid {

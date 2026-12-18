@@ -41,8 +41,10 @@ jobs:
       ZAPIME_REQUIRE_S3: '1'
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
+      # Cargo resolves the workspace's msime path dependency. VoiceKey is
+      # excluded from this workspace and is not used by the sync probes.
+      - name: Check out the pinned Rust workspace dependency
+        run: git submodule update --init -- vendor/msime
       - uses: dtolnay/rust-toolchain@1.97.1
       - uses: actions/setup-go@v6
         with:

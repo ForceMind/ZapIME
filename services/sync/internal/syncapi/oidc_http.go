@@ -35,7 +35,7 @@ func (api *API) accountLogin(ctx context.Context, w http.ResponseWriter, r *http
 		failure(w, ErrUnauthorized)
 		return
 	}
-	account, err := api.Store.ResolveOIDCAccount(ctx, proof)
+	account, err := api.Store.loginAccount(ctx, proof)
 	if err != nil {
 		failure(w, err)
 		return
