@@ -22,11 +22,13 @@ namespace ZapIMEAccount
         private readonly Func<string,byte[],HttpReply> http;
         private readonly CancellationToken cancel;
         private readonly Action<long,long> progress;
+        private readonly List<string> replaced;
         private long done, total;
         internal Transfer(string deviceId, Func<Map,byte[],Map> db, Func<string,byte[],HttpReply> send,
-                          CancellationToken cancellation, Action<long,long> report)
+                          CancellationToken cancellation, Action<long,long> report, List<string> replacedDevices = null)
         {
             device = deviceId; data = db; http = send; cancel = cancellation; progress = report;
+            replaced = replacedDevices;
         }
 
         internal static Map Op(string name) { return new Map { {"op",name} }; }
@@ -80,6 +82,8 @@ namespace ZapIMEAccount
                     cancel.ThrowIfCancellationRequested();
                     var stage = Op("stage", kind);
                     stage["device_id"] = device;
+                    if (replaced != null && replaced.Count != 0)
+                        stage["replaces"] = replaced;
                     var frozen = data(stage, null);
                     string wire = Frames.Text(frozen, "wire");
                     if (wire == "") break;

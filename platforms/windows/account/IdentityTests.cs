@@ -34,6 +34,18 @@ namespace ZapIMEAccount
         {
             var config = AccountConfig.Parse(Encoding.UTF8.GetBytes(Configuration));
             ConfigurationAndCallback(config);
+            var builtin = Configuration.Replace("https://id.example/issuer", "https://sync.example/account")
+                .Replace("desktop-client", "zapime-native")
+                .Replace("https://id.example/authorize", "https://sync.example/console/auth/authorize")
+                .Replace("https://id.example/token", "https://sync.example/console/auth/token");
+            var builtinConfig = AccountConfig.Parse(Encoding.UTF8.GetBytes(builtin));
+            Check(builtinConfig.ClientId == "zapime-native", "builtin configuration");
+            Check(AccountIdentity.AuthorizationUri(builtinConfig, "http://127.0.0.1:12345/callback",
+                "synthetic-state", "synthetic-verifier", false).AbsolutePath == "/console/auth/authorize",
+                "builtin browser endpoint");
+            Reject(() => AccountConfig.Parse(Encoding.UTF8.GetBytes(builtin.Replace(
+                "https://sync.example/console/auth/token", "https://else.example/console/auth/token"))),
+                "configuration_invalid");
             Enrollment(config);
             MaterialAndTransport(config);
         }

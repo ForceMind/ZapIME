@@ -111,7 +111,8 @@ inline void accountViews(){
     View view;
     view.read({{"status","unconfigured"}});
     expect(view.page==Page::login&&!view.signedIn(),"account_unconfigured_view");
-    view.read({{"status","signedOut"}});view.selection[1]=false;
+    view.read({{"status","signedOut"}});expect(!view.any(),"account_initial_selection_empty");
+    view.selection[0]=true;view.selection[2]=true;
     view.read({{"status","signedOut"}});expect(!view.selection[1],"account_poll_keeps_scope_draft");
     expect(view.login(false)==Json{{"op","login"},{"only",false},{"words",true},{"phrases",false},{"favorites",true}},"account_selected_scopes");
     expect(view.login(true)==Json{{"op","login"},{"only",true},{"words",false},{"phrases",false},{"favorites",false}},"account_only_login");

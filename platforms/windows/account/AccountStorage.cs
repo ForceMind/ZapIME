@@ -66,6 +66,9 @@ namespace ZapIMEAccount
         public int Scope { get; set; }
         public string Checked { get; set; }
         public int Pending { get; set; }
+        // Device IDs definitively rejected on an explicit login for this same
+        // subject. The old ciphertext snapshot and original publisher remain.
+        public List<string> ReplacedDevices { get; set; }
     }
 
     internal sealed class AccountStorage

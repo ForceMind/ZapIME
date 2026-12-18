@@ -218,7 +218,7 @@ fn init(db: &Connection, account: Uuid, material: &Material) -> Result<()> {
         if existing != expected_binding(account, material) {
             return Err(Error::Binding);
         }
-        return Ok(());
+        return prepare_replacement_publishers(db);
     }
     db.execute_batch(include_str!("windows_schema.sql"))?;
     let (account, key, fingerprint) = expected_binding(account, material);
@@ -258,6 +258,15 @@ fn init(db: &Connection, account: Uuid, material: &Material) -> Result<()> {
             SELECT r.id,{kind},max(1,r.rev),0,{content} FROM {table} r WHERE {predicate};"
         ))?;
     }
+    prepare_replacement_publishers(db)
+}
+
+fn prepare_replacement_publishers(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS w8_replacement_publishers(
+        operation_id TEXT NOT NULL REFERENCES w8_staged(operation_id),
+        device_id TEXT NOT NULL, PRIMARY KEY(operation_id,device_id))",
+    )?;
     Ok(())
 }
 
@@ -475,18 +484,46 @@ fn verify_frozen(account: Uuid, material: &Material, frozen: &Frozen) -> Result<
     }
     Ok(())
 }
+fn is_publisher(db: &Connection, frozen: &Frozen, device: Uuid) -> Result<bool> {
+    if frozen.device == device {
+        return Ok(true);
+    }
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM w8_replacement_publishers
+        WHERE operation_id=?1 AND device_id=?2)",
+        params![id_string(frozen.operation.operation_id), id_string(device)],
+        |r| r.get(0),
+    )?)
+}
 fn stage(
     db: &Connection,
     account: Uuid,
     material: &Material,
     kind: u8,
     device: Uuid,
+    replaces: Option<&Value>,
 ) -> Result<Value> {
     if let Some(frozen) = active(db, kind)? {
-        if frozen.device != device {
-            return Err(Error::FrozenDevice);
-        }
         verify_frozen(account, material, &frozen)?;
+        if !is_publisher(db, &frozen, device)? {
+            let prior = replaces
+                .and_then(Value::as_array)
+                .ok_or(Error::FrozenDevice)?;
+            // The desktop worker supplies these IDs only after a fresh login
+            // for the same account and rejection of the previous credential.
+            if !prior
+                .iter()
+                .any(|id| id.as_str() == Some(frozen.device.to_string().as_str()))
+            {
+                return Err(Error::FrozenDevice);
+            }
+            // Preserve the original ciphertext, record author and operation ID.
+            // Record the additional publisher durably before a network attempt.
+            db.execute(
+                "INSERT INTO w8_replacement_publishers(operation_id,device_id) VALUES (?1,?2)",
+                params![id_string(frozen.operation.operation_id), id_string(device)],
+            )?;
+        }
         return Ok(
             json!({"operation_id":frozen.operation.operation_id,"wire":std::str::from_utf8(&frozen.wire).map_err(|_|Error::History)?}),
         );
@@ -629,7 +666,7 @@ fn ack(
     let frozen = frozen_by(db, op)?.ok_or(Error::Ack)?;
     if change.account_id != account
         || change.device_id != device
-        || frozen.device != device
+        || !is_publisher(db, &frozen, device)?
         || change.operation != frozen.operation
         || change.operation.operation_id != op
         || change.operation.kind != kind
@@ -932,7 +969,7 @@ fn pull(
         if let Some(frozen) = frozen_by(db, op.operation_id)? {
             if frozen.operation != *op
                 || frozen.snapshot != change.record
-                || frozen.device != change.publisher_id
+                || !is_publisher(db, &frozen, change.publisher_id)?
             {
                 return Err(Error::History);
             }
@@ -1284,6 +1321,7 @@ pub fn handle(
                 material,
                 kind_value(request)?,
                 uuid_value(request, "device_id")?,
+                request.get("replaces"),
             )?,
             "ack" => ack(&tx, account, material, request, body)?,
             "pull" => pull(

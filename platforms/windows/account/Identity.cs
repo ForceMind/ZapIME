@@ -77,6 +77,13 @@ namespace ZapIMEAccount
                     !IdentityWire.Visible(config.ClientId, 255))
                     throw new IdentityException("configuration_invalid");
                 config.Server = server.GetLeftPart(UriPartial.Authority);
+                if (config.ClientId == "zapime-native" &&
+                    (config.Issuer != config.Server + "/account" ||
+                     config.Audience != config.Server ||
+                     config.AuthorizationEndpoint != config.Server + "/console/auth/authorize" ||
+                     config.TokenEndpoint != config.Server + "/console/auth/token" ||
+                     config.UserCenter != config.Server + "/console/"))
+                    throw new IdentityException("configuration_invalid");
                 return config;
             }
             catch (IdentityException) { throw new IdentityException("configuration_invalid"); }

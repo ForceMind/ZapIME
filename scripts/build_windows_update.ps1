@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-param([string]$Stage, [string]$ManifestUrl = '', [string]$PublicKeyXml = '', [string]$AccountConfig = '')
+param([string]$Stage, [string]$ManifestUrl = '', [string]$PublicKeyXml = '', [string]$AccountConfig = '', [string]$BuiltinAccountServer = '')
 $ErrorActionPreference = 'Stop'
 $dir = (Resolve-Path -LiteralPath $Stage).Path
 $build = Split-Path $dir -Parent
@@ -14,6 +14,13 @@ if ($ManifestUrl -or $PublicKeyXml) {
     }
 }
 $files = @('ZapIMETsf.dll','current.txt','LICENSE','nlohmann-json-LICENSE.MIT','ZapIMEAccountData.exe')
+if ($BuiltinAccountServer) {
+    if ($AccountConfig -or $BuiltinAccountServer -cnotmatch '\Ahttps://[a-z0-9.-]+(?::[1-9][0-9]{0,4})?/?\z') { throw 'Expected one built-in HTTPS server origin' }
+    $origin = $BuiltinAccountServer.TrimEnd('/')
+    $AccountConfig = Join-Path $build 'builtin-account-config.json'
+    $builtin = [ordered]@{server=$origin; issuer="$origin/account"; audience=$origin; client_id='zapime-native'; authorization_endpoint="$origin/console/auth/authorize"; token_endpoint="$origin/console/auth/token"; user_center="$origin/console/"}
+    [IO.File]::WriteAllText($AccountConfig, ($builtin | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+}
 if ($AccountConfig) {
     $files += 'account-config.json'
     $public = Get-Content -Raw -Encoding UTF8 -LiteralPath $AccountConfig | ConvertFrom-Json

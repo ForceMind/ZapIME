@@ -19,7 +19,8 @@ namespace ZapIMEAccount
         sealed class Synthetic : IAccountIdentity
         {
             internal bool denied, offline, enrolled, revoked, requireRecovery, wait;
-            internal int posts, logins;
+            internal int posts, logins, enrollments;
+            internal string enrolledDevice;
             internal List<int> kinds = new List<int>();
             public bool Reopen() { return false; }
             public string AcquireAccessToken(CancellationToken cancel, bool fresh)
@@ -36,11 +37,14 @@ namespace ZapIMEAccount
             public SessionIdentity Enroll(LoginIdentity login, InstallationIdentity d, string token, CancellationToken cancel)
             {
                 enrolled = true;
+                enrollments++;
+                enrolledDevice = d.DeviceId;
+                denied = false;
                 return Session(d, cancel);
             }
             public SessionIdentity Session(InstallationIdentity d, CancellationToken cancel)
             {
-                if (!enrolled || denied) throw new IdentityException("unauthorized",401);
+                if (!enrolled || denied || enrolledDevice != d.DeviceId) throw new IdentityException("unauthorized",401);
                 if (offline) throw new IdentityException("network_unavailable");
                 return new SessionIdentity { AccountId = Account, DeviceId = d.DeviceId, Role = "member",
                     ExpiresAt = DateTimeOffset.UtcNow.AddDays(2) };
@@ -139,6 +143,11 @@ namespace ZapIMEAccount
                 Run(worker, Transfer.Op("sync"), "revoked");
                 worker.Tick();
                 Check(fake.logins == 2 && fake.posts == 0 && fake.kinds.Count == 4, "no automatic re-enrollment");
+                var old = vault.ReadState().Device.DeviceId;
+                Run(worker, new Map{{"op","login"},{"phrases",true}}, "synced");
+                Check(fake.enrollments == 2 && vault.ReadState().Device.DeviceId != old
+                    && vault.ReadState().ReplacedDevices.Contains(old), "fresh login after revocation replaces credential");
+                Check(vault.Material().Length == 72, "relogin retains old material");
                 Run(worker, Transfer.Op("logout"), "signedOut");
                 Check(!vault.ReadState().SignedIn && vault.Material().Length == 72, "logout retains binding");
             }
