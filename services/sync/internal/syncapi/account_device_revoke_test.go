@@ -20,6 +20,10 @@ import (
 func TestPostgresAccountDeviceRevocation(t *testing.T) {
 	s := migrationDatabase(t)
 	ctx := context.Background()
+	var newDatabase bool
+	if err := s.DB.QueryRow(`SELECT device_revoke_issued_after IS NULL FROM zapime_schema`).Scan(&newDatabase); err != nil || !newDatabase {
+		t.Fatal("fresh database has an upgrade-only token cutoff", err)
+	}
 	const subject = "synthetic-revocation-subject"
 	const otherSubject = "synthetic-other-account-subject"
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -188,4 +192,35 @@ func TestPostgresAccountDeviceRevocation(t *testing.T) {
 	if err != nil || page.Head != 0 {
 		t.Fatal("device management altered data revision", err)
 	}
+	// Recreate the schema6 login ledger shape in this isolated database. A
+	// still-valid access token used for login before the upgrade is rejected
+	// even though the previous schema never recorded its JTI.
+	beforeUpgrade := fresh()
+	if out := enrollmentCall(api, "/v1/account-login", beforeUpgrade, nil); out.Code != 200 {
+		t.Fatal("ordinary pre-upgrade login rejected", out.Code)
+	}
+	if _, err = s.DB.Exec(`DROP TABLE zapime_oidc_token_uses; ALTER TABLE zapime_schema DROP COLUMN device_revoke_issued_after;
+        UPDATE zapime_schema SET version=6`); err != nil {
+		t.Fatal("prepare previous login schema", err)
+	}
+	if err = s.Migrate(ctx); err != nil {
+		t.Fatal("upgrade existing schema6", err)
+	}
+	var cutoff time.Time
+	if err = s.DB.QueryRow(`SELECT device_revoke_issued_after FROM zapime_schema`).Scan(&cutoff); err != nil {
+		t.Fatal("upgrade cutoff missing", err)
+	}
+	upgradeTarget := add(owner)
+	check(beforeUpgrade, member.Token, upgradeTarget.DeviceID, 401)
+	if err = s.Migrate(ctx); err != nil {
+		t.Fatal("repeat upgrade", err)
+	}
+	var stableCutoff time.Time
+	if err = s.DB.QueryRow(`SELECT device_revoke_issued_after FROM zapime_schema`).Scan(&stableCutoff); err != nil || !cutoff.Equal(stableCutoff) {
+		t.Fatal("repeated migration changed authentication cutoff", err)
+	}
+	// JWT NumericDate has whole-second precision. Wait for the next issuance
+	// second if the upgrade and this synthetic request share a timestamp.
+	time.Sleep(time.Until(cutoff.Add(time.Second)))
+	check(fresh(), member.Token, upgradeTarget.DeviceID, 200)
 }

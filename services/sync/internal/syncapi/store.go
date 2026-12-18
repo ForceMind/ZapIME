@@ -26,7 +26,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(7442001);
         CREATE TABLE IF NOT EXISTS zapime_schema(id integer PRIMARY KEY CHECK(id=1), version integer NOT NULL);
-        INSERT INTO zapime_schema VALUES(1,1) ON CONFLICT DO NOTHING;`); err != nil {
+        INSERT INTO zapime_schema(id,version) VALUES(1,1) ON CONFLICT DO NOTHING;`); err != nil {
 		return err
 	}
 	var version int
@@ -103,7 +103,9 @@ func (s *Store) Migrate(ctx context.Context) error {
         purpose text NOT NULL CHECK(purpose IN ('login','revoke')),
         expires_at timestamptz NOT NULL, PRIMARY KEY(issuer,token_id));
         CREATE INDEX IF NOT EXISTS zapime_oidc_token_uses_account ON zapime_oidc_token_uses(account_id,expires_at);
-        UPDATE zapime_schema SET version=7 WHERE id=1`); err != nil {
+        ALTER TABLE zapime_schema ADD COLUMN IF NOT EXISTS device_revoke_issued_after timestamptz;
+        UPDATE zapime_schema SET version=7,device_revoke_issued_after=CASE WHEN version=6 AND device_revoke_issued_after IS NULL
+            THEN date_trunc('second',clock_timestamp()) ELSE device_revoke_issued_after END WHERE id=1`); err != nil {
 		return err
 	}
 	return tx.Commit()

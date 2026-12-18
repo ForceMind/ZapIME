@@ -45,6 +45,8 @@ func (s Subject) Claims() (issuer, id, tokenID string, expiresAt time.Time) {
 
 func (s Subject) Audience() string { return s.audience }
 
+func (s Subject) IssuedAfter(cutoff time.Time) bool { return s.issuedAt.After(cutoff) }
+
 // RecentAuthentication is checked again inside the account transaction. An
 // access token refreshed from an old OIDC session cannot authorize revocation.
 func (s Subject) RecentAuthentication(now time.Time) bool {

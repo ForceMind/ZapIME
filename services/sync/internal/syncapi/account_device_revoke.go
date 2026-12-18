@@ -125,6 +125,15 @@ func (s *Store) revokeAccountDevice(ctx context.Context, actor Identity, proof o
 	if now := time.Now(); !proof.RecentAuthentication(now) || !now.Before(actor.ExpiresAt) {
 		return ErrUnauthorized
 	}
+	// Schema6 account login did not persist token IDs. Require a newly issued
+	// proof after that upgrade so a still-live old login token cannot revoke.
+	var issuedAfter sql.NullTime
+	if err = tx.QueryRowContext(ctx, `SELECT device_revoke_issued_after FROM zapime_schema WHERE id=1`).Scan(&issuedAfter); err != nil {
+		return err
+	}
+	if issuedAfter.Valid && !proof.IssuedAfter(issuedAfter.Time) {
+		return ErrUnauthorized
+	}
 	var priorEnrollment bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zapime_device_enrollments WHERE issuer=$1 AND token_id=$2)
         OR EXISTS(SELECT 1 FROM zapime_automatic_enrollment_tokens WHERE issuer=$1 AND token_id=$2)`, issuer, tokenID).Scan(&priorEnrollment); err != nil {
