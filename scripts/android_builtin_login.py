@@ -66,7 +66,12 @@ def exercise(report, adb, api, folder):
                                  stdin=subprocess.DEVNULL)
         try:
             report["stage"] = "app_links"
-            asset = wait_for(lambda: read_https(origin, "/.well-known/assetlinks.json"),
+            def association():
+                require(child.poll() is None, "builtin_server_exited")
+                result = read_https(origin, "/.well-known/assetlinks.json")
+                report["association_http"] = result[0]
+                return result
+            asset = wait_for(association,
                              lambda result: result[0] == 200, 90, "assetlinks_unavailable")
             require(json.loads(asset[1]) == json.loads(links.read_bytes()), "app_links_mismatch")
             guard(adb, api)
@@ -148,19 +153,50 @@ def exercise(report, adb, api, folder):
                                      and "MainActivity" in line for line in raw.splitlines()),
                      15, "home_not_resumed")
             click_text(adb, marker, "个人资料 · 离线管理与备份", scroll=True)
+            def visible(label):
+                nodes = window_nodes(adb, marker)
+                for n in nodes:
+                    if n.get("package") != MAIN_PACKAGE:
+                        continue
+                    value = n.get("text", "")
+                    require(not value.startswith("资料打开失败"), "store_open_failed")
+                    require(not value.startswith("保存失败"), "edit_rejected")
+                    if label in value:
+                        return True
+                return False
+
+            def fill(label, value):
+                click_text(adb, marker, label, scroll=True)
+                def field():
+                    return next((n for n in window_nodes(adb, marker) if n.get("package") == MAIN_PACKAGE
+                                 and n.get("content-desc") == label and n.get("focused") == "true"), None)
+                wait_for(field, lambda n: n is not None, 12, "phrase_focus_missing")
+                enter(value)
+                wait_for(field, lambda n: n is not None and n.get("text") == value, 12, "phrase_input_missing")
+                if "mInputShown=true" in adb.shell("dumpsys", "input_method"):
+                    adb.run("shell", "input", "keyevent", "KEYCODE_BACK")
+                    wait_for(lambda: adb.shell("dumpsys", "input_method"),
+                             lambda s: "mInputShown=true" not in s, 8, "keyboard_still_visible")
+
+            report["stage"] = "local_store"
+            wait_for(lambda: visible("已保存 0 条"), bool, 30, "store_not_ready")
             report["stage"] = "phrase_code"
-            click_text(adb, marker, "personal-code", scroll=True)
-            enter("cs")
+            fill("personal-code", "cs")
             report["stage"] = "phrase_text"
-            click_text(adb, marker, "personal-text", scroll=True)
-            enter("syntheticphrase")
-            if "mInputShown=true" in adb.shell("dumpsys", "input_method"):
-                adb.run("shell", "input", "keyevent", "KEYCODE_BACK")
+            fill("personal-text", "syntheticphrase")
             report["stage"] = "save_phrase"
             click_text(adb, marker, "保存到本机", scroll=True)
+            wait_for(lambda: visible("已保存 1 条"), bool, 15, "local_save_not_observed")
+            report["local_save"] = "PASS"
             report["stage"] = "check_automatic_upload"
-            wait_for(lambda: query("SELECT count(*) FROM " + schema + ".zapime_operations WHERE kind=3"),
-                     lambda value: value == b"1", 60, "phrase_upload_not_observed")
+            try:
+                wait_for(lambda: query("SELECT count(*) FROM " + schema + ".zapime_operations WHERE kind=3"),
+                         lambda value: value == b"1", 60, "phrase_upload_not_observed")
+            except Rejected:
+                adb.run("shell", "input", "keyevent", "KEYCODE_BACK")
+                click_text(adb, marker, "账号与同步", scroll=True)
+                observe()
+                raise
             require(query("SELECT count(*) FROM " + schema + ".zapime_operations") == b"1",
                     "unexpected_additional_upload")
             report["phrase_upload"] = "PASS"
