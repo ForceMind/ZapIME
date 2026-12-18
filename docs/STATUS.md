@@ -4,6 +4,10 @@
 
 ## 2026-12-18 · Windows W8
 
+[`7ab61f2` Windows 集成复测](https://github.com/ForceMind/ZapIME/actions/runs/50271963812/job/155056331393) 通过。Chrome、Edge 各连续观察到第 6 至 10 代候选、零隐藏、一次提交和退出。RichEdit、四模型升级、篡改拒绝、回退、账户与短语、隔离资料、语言和注册恢复均通过。[三平台共享核心](https://github.com/ForceMind/ZapIME/actions/runs/50271963763) 通过。[Windows 开发包](https://github.com/ForceMind/ZapIME/actions/runs/50271963812/artifacts/17215562501) 未配置正式登录，未安装。本机仍为 `93e5702`。
+
+此 Windows 分支[自带的旧服务](https://github.com/ForceMind/ZapIME/actions/runs/50271963758/job/155056331325) 仍未通过 Go 漏洞检查。独立服务 #140 检出 VoiceKey 失败，两条证据分开。下一步须获准调整服务工作流的子模块检出和 Go 补丁版本，保留安全、竞态、对象存储和安装检查。未部署。
+
 [`b55d85c` 复测](https://github.com/ForceMind/ZapIME/actions/runs/50270583113/job/155051637594) 已确认注册和语言恢复。Chrome 文本框获得焦点但四次切换均未观察到激活，首键前失败。测试在切换之间核实浏览器 UI 线程响应，等待实际激活和前台焦点，输出语言 ID，保留最多四次切换及所有输入和清理断言。未确定该次未激活的根因。
 
 [`4f53b26` Windows 首次集成验收](https://github.com/ForceMind/ZapIME/actions/runs/50269026630/job/155046324706) 失败。归档 profile-probe.log 显示 W8 账户页面、短语、Chrome 和 Edge 各五代候选（隐藏均为 0）、TSF 注销及 W7 升级、回退、卸载通过。120 秒总时限前没有语言恢复回读，不能判为通过。合并套件的外层等待改为 150 秒，保留 3 分钟作业步骤限制、所有单项时限、实际语言列表比对和失败退出。
