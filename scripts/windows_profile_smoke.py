@@ -32,9 +32,12 @@ def main():
     if language_refused.returncode != 1 or "dedicated_github_hosted_runner_required_language_fixture" not in language_refused.stderr:
         raise SystemExit("Language fixture did not reject self-hosted before current-user settings access")
     print("PASS actual language-fixture refusal in self-hosted environment before language settings access", flush=True)
+    # The combined account, desktop and two-browser suite can reach the old
+    # 120s cutoff after uninstall but before PowerShell restores languages.
+    # Leave room within the 3-minute CI step for that mandatory final check.
     try:
         result = subprocess.run(fixture_command, cwd=directory, capture_output=True,
-                                text=True, encoding="utf-8", errors="replace", timeout=120)
+                                text=True, encoding="utf-8", errors="replace", timeout=150)
     except subprocess.TimeoutExpired as error:
         # Windows can return decoded output and an absent stream on timeout.
         def captured(stream):

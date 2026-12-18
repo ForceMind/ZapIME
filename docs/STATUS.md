@@ -4,6 +4,10 @@
 
 ## 2026-12-18 · Windows W8
 
+[`4f53b26` Windows 首次集成验收](https://github.com/ForceMind/ZapIME/actions/runs/50269026630/job/155046324706) 失败。归档 profile-probe.log 显示 W8 账户页面、短语、Chrome 和 Edge 各五代候选（隐藏均为 0）、TSF 注销及 W7 升级、回退、卸载通过。120 秒总时限前没有语言恢复回读，不能判为通过。合并套件的外层等待改为 150 秒，保留 3 分钟作业步骤限制、所有单项时限、实际语言列表比对和失败退出。
+
+`4f53b26` 的 Windows 数据程序与服务 `9fb0b04` 本地互通通过。临时 Go overlay 的 TestWindowsWorkerInterop 使用两个独立 SQLite 资料库、同一合成账户的两份设备凭据、服务实际 HTTP 处理器（httptest）、隔离 PostgreSQL 17.12 和内存对象替身。首端分别暂存个人词、短语、收藏并重放同一密文，核对相同回执、确认后回拉和无剩余上传。另一端先只取短语，验证词库与收藏未写入，再取收藏和个人词，解密内容一致，不含自动学习和临时剪贴板。首次探针将无上传的 wire 误判为空字符串，按协议改为核对字段存在且为 null 后通过。测试库进程已停止。未覆盖真实 HTTPS、OIDC、S3、C# 网络调度或实体双机。
+
 在 `e30189f` 上集成浏览器修复 `3137032`。使用未定义 W7_TEST 的 C# 安装器执行只读预检，实际注册指向 `93e5702`，VerifyPreviousW7 对该版清单、安装器、DLL、current.txt、服务及维护入口校验通过。未运行本机安装、登录或同步。Actions 中升级和回退使用新构建的隔离替身，不能替代真实旧包的预检。
 
 `f2f6f86` 的 [Windows 完整复测](https://github.com/ForceMind/ZapIME/actions/runs/50236966824/job/154940164233) 通过。RichEdit 上下文排序、候选与上屏、清空临时记录保留收藏、账户与短语、四模型升级和清理均通过。[三个平台共享核心](https://github.com/ForceMind/ZapIME/actions/runs/50236966849) 通过。[x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/50236966824/artifacts/17199783089) 未配置正式服务，登录按钮禁用。联网身份与服务器响应仍使用合成夹具，未部署、未改装本机。
