@@ -87,6 +87,7 @@ namespace ZapIME
                 catch (OperationCanceledException) { cancelled = true; }
                 Require(cancelled, "cancelled install");
                 CheckMaintenance(false);
+                Console.WriteLine("PASS W7 cancellation before publication");
                 string source = Path.GetDirectoryName(typeof(Tests).Assembly.Location);
                 var setup = new ProcessStartInfo(Path.Combine(source, "ZapIMESetup.exe"), "--install")
                     { UseShellExecute = false, WorkingDirectory = source, RedirectStandardError = true,
@@ -101,6 +102,7 @@ namespace ZapIME
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "installed version");
                 Console.WriteLine("PASS W7 per-user registration and repeated setup");
                 Exercise(dir);
+                Console.WriteLine("PASS W7 published service, replay rejection and recovery");
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "reopen after rollback");
                 Directory.CreateDirectory(Path.Combine(data, "settings"));
                 string db = Path.Combine(data, "library.sqlite3"), settings = Path.Combine(data, "settings", "input.json");
@@ -116,6 +118,7 @@ namespace ZapIME
                 CheckMaintenance(true);
                 Installation.Uninstall(dir, false, delegate { });
                 CheckMaintenance(false);
+                Console.WriteLine("PASS W7 uninstall without erasure");
                 Require(File.ReadAllText(db) == "synthetic" && File.ReadAllText(settings) == "{}", "retain by default");
                 dir = Installation.Install(false, delegate { }, () => false);
                 CheckMaintenance(true);

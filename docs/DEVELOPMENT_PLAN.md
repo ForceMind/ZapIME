@@ -56,6 +56,8 @@ W1–W3、W4 个人词库和 W5 本地剪贴板已通过 Windows Actions 及本�
 
 - `2b9b0cf` 的 [Actions 50217222351](https://github.com/ForceMind/ZapIME/actions/runs/50217222351) 在 W4 数据库读取和双版本前置断言失败，归档内 current.txt 为 64 字节且 recovery.txt 为 129 字节。限定只有助手已发布的同摘要更新才能持久回退，增加基础包不可改写的断言，资料探针仅附操作及错误码，继续保留原断言。
 
+- `283b2e8` 的 [Actions 50218002291](https://github.com/ForceMind/ZapIME/actions/runs/50218002291) 已通过完整输入、资料库及持久回退断言。注销后独立进程核实 GetProfile 不可用、分类与 COM 均已移除，安装仍误判当前用户语言偏好。将没有描述和图标路径的同一用户偏好与注册区分，不删除偏好或忽略外来配置。
+
 <a id="windows-w6"></a>
 
 ### W6 设置与外观 · 已确认设计与交互

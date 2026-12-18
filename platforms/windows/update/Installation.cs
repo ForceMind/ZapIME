@@ -279,6 +279,16 @@ namespace ZapIME
                     {
                         if (!String.Equals(tag + "\\" + profile, LanguageProfile, StringComparison.OrdinalIgnoreCase))
                             throw new IOException("发现其他语言配置，已停止操作。");
+                        // InstallLayoutOrTip keeps the user's preference even when GetProfile,
+                        // the language registration, keyboard category and COM server are gone.
+                        // Leave that preference alone. It does not describe a registered TIP.
+                        if (root == Registry.CurrentUser)
+                        using (var settings = language.OpenSubKey(profile))
+                        {
+                            if (settings == null) throw new IOException("语言配置正在变化。");
+                            if (settings.GetValue("Description") == null && settings.GetValue("IconFile") == null)
+                                continue;
+                        }
                         found = true;
                     }
                 }
