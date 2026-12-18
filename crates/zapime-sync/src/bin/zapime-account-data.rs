@@ -13,6 +13,10 @@ type Secret = Zeroizing<Vec<u8>>;
 fn frame(input: &mut impl Read, max: usize) -> io::Result<Secret> {
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
+    bounded(input, size, max)
+}
+
+fn bounded(input: &mut impl Read, size: [u8; 4], max: usize) -> io::Result<Secret> {
     let len = u32::from_le_bytes(size) as usize;
     if len > max {
         return Err(io::ErrorKind::InvalidData.into());
@@ -23,7 +27,17 @@ fn frame(input: &mut impl Read, max: usize) -> io::Result<Secret> {
 }
 
 fn exchange(input: &mut impl Read) -> Result<(Value, Secret), String> {
-    let raw = frame(input, 64 * 1024).map_err(|_| "frame")?;
+    // .NET Framework creates a StreamWriter before exposing StandardInput's
+    // BaseStream. On code page 65001 that writer emits a UTF-8 preamble.
+    // This prefix cannot be a valid request length. Accept it only once,
+    // before the initial header, never in the binary key or body frames.
+    let mut header = [0; 4];
+    input.read_exact(&mut header).map_err(|_| "frame")?;
+    if header.starts_with(&[0xef, 0xbb, 0xbf]) {
+        header[0] = header[3];
+        input.read_exact(&mut header[1..]).map_err(|_| "frame")?;
+    }
+    let raw = bounded(input, header, 64 * 1024).map_err(|_| "frame")?;
     let request: Value = serde_json::from_slice(&raw).map_err(|_| "request")?;
     let id = request["account"].as_str().ok_or("account")?;
     let profile = Uuid::parse_str(id).map_err(|_| "account")?;
@@ -72,6 +86,8 @@ fn binary_recovery_returns_only_the_verified_original_material() {
     let (reply, recovered) = exchange(&mut &input[..]).unwrap();
     assert_eq!(reply, json!({"verified":true}));
     assert!(recovered == key.encode());
+    let mut prefixed = (&[0xef, 0xbb, 0xbf][..]).chain(&input[..]);
+    assert!(exchange(&mut prefixed).unwrap().1 == key.encode());
     *input.last_mut().unwrap() ^= 1;
     assert!(exchange(&mut &input[..]).is_err());
 }

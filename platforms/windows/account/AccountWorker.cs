@@ -120,6 +120,9 @@ namespace ZapIMEAccount
                 catch (IdentityException e) { Failure(op, e); }
                 catch (DataFailure e)
                 {
+#if W8_TEST
+                    Console.Error.WriteLine("W8 synthetic operation {0}: {1}", op, e.Message);
+#endif
                     Publish(state.Recovery ? "recovery" : "error",
                         e.Message == "sync_workspace_binding_mismatch" ? "此资料库已经绑定其他账户或密钥，请使用原账户。" :
                         e.Message == "sync_conflict_stale" ? "版本已变化，请重新同步后比较。" :
