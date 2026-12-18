@@ -703,7 +703,9 @@ static int editorTest(bool personal){
         std::getline(in,mainBuild);std::getline(in,baseBuild);in.close();
         require(mainBuild.size()==64&&baseBuild.size()==64&&mainBuild!=baseBuild,"distinct_builds");
         zapipc::recordRecovery(root,{mainBuild,baseBuild},"-");
-        require(zapipc::recovery(root).empty(),"transient_host_failure_is_not_a_failed_update");
+        zapipc::recordRecovery(root,{mainBuild,baseBuild},baseBuild);
+        require(zapipc::recovery(root).empty()&&zapipc::releases(root)==std::vector<std::string>{mainBuild,baseBuild},
+                "transient_host_failure_is_not_a_failed_update");
         auto publish=[&](const std::string &primary,const std::string &fallback){
             auto temp=root/L"probe-next.txt";
             std::ofstream out(temp,std::ios::binary);
@@ -757,10 +759,18 @@ static int editorTest(bool personal){
             DWORD current=exercise(mainBuild);
             auto exited=WaitForSingleObject(old,1500);CloseHandle(old);
             require(original!=current&&exited==WAIT_OBJECT_0,"old_service_retired");
+            // Represent the update helper's published record for this intentionally
+            // missing service. The C# gate verifies the signed download separately.
+            auto metadata=root/L"update.json";
+            require(!fs::exists(metadata),"empty_update_fixture");
+            std::ofstream state(metadata,std::ios::binary);
+            state<<zapipc::Json{{"status","ready"},{"signedHash",std::string(64,'0')}}.dump();
+            state.close();require(state.good(),"write_update_fixture");
             publish(std::string(64,'0'),mainBuild);switchBack();exercise(mainBuild);
             require(zapipc::releases(root)==std::vector<std::string>{mainBuild}&&
                     zapipc::recovery(root)==std::string(64,'0')+"\n"+mainBuild,"rollback_persisted");
             require(fs::remove(root/L"recovery.txt"),"clear_fixture_recovery");
+            require(fs::remove(metadata),"clear_fixture_metadata");
             fs::remove(root/L"update.lock");
             std::cout<<"PASS W7 deferred switch and verified persistent rollback\n";
             publish(mainBuild,baseBuild);

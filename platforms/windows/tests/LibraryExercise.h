@@ -47,7 +47,9 @@ inline void mouse(HWND h,int x,int y,bool right=false){
     send(h,right?WM_RBUTTONUP:WM_LBUTTONUP,0,pos);
 }
 inline Json db(Json op){
-    auto r=zaplib::request(op);expect(!r.contains("error"),"isolated_database");return r;
+    auto r=zaplib::request(op);
+    if(r.contains("error"))std::cerr<<"library_probe failed op="<<op.at("op")<<" code="<<r.at("error")<<"\n";
+    expect(!r.contains("error"),"isolated_database");return r;
 }
 inline zapset::Settings preferences(){
     auto result=zapset::load();expect(!result.contains("error"),"settings_read");

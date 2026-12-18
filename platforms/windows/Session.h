@@ -49,17 +49,19 @@ inline bool replaceRecord(const fs::path &temp,const fs::path &path,const std::s
     return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
 }
 inline void recordRecovery(const fs::path &root,const std::vector<std::string> &choices,const std::string &prior){
-    // If neither image could start, a restricted host is not proof of a broken
-    // release. Only quarantine an unconfirmed update, never the base installation.
+    // A host may fall back locally during cold start. An initial package (or an
+    // unpacked archive) must never be republished by an editor process. Persist
+    // recovery only for the exact service staged by the update helper.
     if(choices.empty())return;
-    if(prior=="-"){
+    {
         Handle state(CreateFileW((root/L"update.json").c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
                                  nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
         if(!state)return;
         std::vector<char> bytes(65537);DWORD read=0;
         if(!ReadFile(state.h,bytes.data(),static_cast<DWORD>(bytes.size()),&read,nullptr)||read==bytes.size())return;
         auto metadata=Json::parse(bytes.data(),bytes.data()+read,nullptr,false);
-        if(!metadata.is_object()||metadata.value("signedHash","")!=choices.front()||metadata.value("status","")!="ready")return;
+        if(!metadata.is_object()||metadata.value("signedHash","")!=choices.front()||
+           (prior=="-"&&metadata.value("status","")!="ready"))return;
     }
     Handle lock(CreateFileW((root/L"update.lock").c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,
                             FILE_FLAG_OPEN_REPARSE_POINT,nullptr));

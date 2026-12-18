@@ -54,6 +54,8 @@ W1–W3、W4 个人词库和 W5 本地剪贴板已通过 Windows Actions 及本�
 
 - `9d4cd27` 的 [Actions 50216314859](https://github.com/ForceMind/ZapIME/actions/runs/50216314859) 通过 W1–W6、管理页、同进程更新回退和签名负例。原始 profile-probe.log 显示安装前范围检查失败，另有 cp1252 输出异常。改查实际语言配置子项，保留 COM 与其他安装拦截，并统一 UTF-8 诊断。
 
+- `2b9b0cf` 的 [Actions 50217222351](https://github.com/ForceMind/ZapIME/actions/runs/50217222351) 在 W4 数据库读取和双版本前置断言失败，归档内 current.txt 为 64 字节且 recovery.txt 为 129 字节。限定只有助手已发布的同摘要更新才能持久回退，增加基础包不可改写的断言，资料探针仅附操作及错误码，继续保留原断言。
+
 <a id="windows-w6"></a>
 
 ### W6 设置与外观 · 已确认设计与交互
