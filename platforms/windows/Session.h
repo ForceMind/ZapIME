@@ -49,9 +49,21 @@ inline bool replaceRecord(const fs::path &temp,const fs::path &path,const std::s
     return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
 }
 inline void recordRecovery(const fs::path &root,const std::vector<std::string> &choices,const std::string &prior){
+    // If neither image could start, a restricted host is not proof of a broken
+    // release. Only quarantine an unconfirmed update, never the base installation.
+    if(choices.empty())return;
+    if(prior=="-"){
+        Handle state(CreateFileW((root/L"update.json").c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                                 nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+        if(!state)return;
+        std::vector<char> bytes(65537);DWORD read=0;
+        if(!ReadFile(state.h,bytes.data(),static_cast<DWORD>(bytes.size()),&read,nullptr)||read==bytes.size())return;
+        auto metadata=Json::parse(bytes.data(),bytes.data()+read,nullptr,false);
+        if(!metadata.is_object()||metadata.value("signedHash","")!=choices.front()||metadata.value("status","")!="ready")return;
+    }
     Handle lock(CreateFileW((root/L"update.lock").c_str(),GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,
                             FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
-    if(!lock||choices.empty()||releases(root)!=choices)return;
+    if(!lock||releases(root)!=choices)return;
     if(replaceRecord(root/L"recovery.tmp",root/L"recovery.txt",choices.front()+"\n"+prior)&&prior!="-")
         replaceRecord(root/L"current.tmp",root/L"current.txt",prior);
 }

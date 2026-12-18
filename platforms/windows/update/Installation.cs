@@ -411,8 +411,9 @@ namespace ZapIME
                 throw new IOException("输入服务版本文件无效。");
             string content = File.ReadAllText(file, Utf8);
             string[] versions = content.TrimEnd('\n').Split('\n');
-            if (versions.Length != 2 || !Digest.IsMatch(versions[0]) || !Digest.IsMatch(versions[1]) ||
-                versions[0] == versions[1])
+            // A verified rollback publishes just the known-good hash.
+            if (versions.Length > 2 || !Digest.IsMatch(versions[0]) ||
+                (versions.Length == 2 && (!Digest.IsMatch(versions[1]) || versions[0] == versions[1])))
                 throw new IOException("输入服务版本文件无效。");
             return versions;
         }
@@ -489,6 +490,7 @@ namespace ZapIME
                     CopyFile(Path.Combine(source, Manifest), Path.Combine(stage, Manifest), Build.PayloadHash);
                     string own = SetupPath();
                     CopyFile(own, Path.Combine(stage, Setup), Sha(own));
+                    if (CurrentHashes(stage).Length != 2) throw new IOException("安装包缺少备用服务。");
                     ValidateCurrent(stage);
                     CheckCancel(cancelled);
                     Program.Init(stage, automatic);
@@ -525,6 +527,7 @@ namespace ZapIME
                 CheckCancel(cancelled);
                 maintenanceAttempted = true;
                 RegisterMaintenance(target);
+                progress(98, "正在完成安装");
                 CheckCancel(cancelled);
                 progress(100, "安装完成");
                 return target;

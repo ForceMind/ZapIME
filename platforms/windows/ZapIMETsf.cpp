@@ -244,7 +244,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         const auto root=fs::path(modulePath()).parent_path();
         auto choices=zapipc::releases(root);
         auto failure=zapipc::recovery(root);
-        if(!choices.empty()&&failure==choices.front()+"\n-")return false;
+        // A different application may still be able to start the trusted backup.
+        // Never retry the quarantined primary automatically.
         for(const auto &hash:choices){
             if(hash==failure.substr(0,64))continue;
             try{

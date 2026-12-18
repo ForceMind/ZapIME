@@ -2,6 +2,7 @@
 #if W7_TEST
 using System;
 using System.IO;
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
@@ -85,11 +86,20 @@ namespace ZapIME
                 catch (OperationCanceledException) { cancelled = true; }
                 Require(cancelled, "cancelled install");
                 CheckMaintenance(false);
-                string dir = Installation.Install(true, delegate { }, () => false);
+                string source = Path.GetDirectoryName(typeof(Tests).Assembly.Location);
+                var setup = new ProcessStartInfo(Path.Combine(source, "ZapIMESetup.exe"), "--install")
+                    { UseShellExecute = false, WorkingDirectory = source, RedirectStandardError = true };
+                using (var process = Process.Start(setup))
+                {
+                    Require(process.WaitForExit(30000), "setup timed out");
+                    Require(process.ExitCode == 0, "setup failed " + process.StandardError.ReadToEnd());
+                }
+                string dir = Program.Home;
                 CheckMaintenance(true);
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "installed version");
                 Console.WriteLine("PASS W7 per-user registration and repeated setup");
                 Exercise(dir);
+                Require(Installation.Install(false, delegate { }, () => false) == dir, "reopen after rollback");
                 Directory.CreateDirectory(Path.Combine(data, "settings"));
                 string db = Path.Combine(data, "library.sqlite3"), settings = Path.Combine(data, "settings", "input.json");
                 File.WriteAllText(db, "synthetic");

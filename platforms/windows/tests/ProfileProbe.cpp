@@ -702,6 +702,8 @@ static int editorTest(bool personal){
         std::string mainBuild,baseBuild;
         std::getline(in,mainBuild);std::getline(in,baseBuild);in.close();
         require(mainBuild.size()==64&&baseBuild.size()==64&&mainBuild!=baseBuild,"distinct_builds");
+        zapipc::recordRecovery(root,{mainBuild,baseBuild},"-");
+        require(zapipc::recovery(root).empty(),"transient_host_failure_is_not_a_failed_update");
         auto publish=[&](const std::string &primary,const std::string &fallback){
             auto temp=root/L"probe-next.txt";
             std::ofstream out(temp,std::ios::binary);
