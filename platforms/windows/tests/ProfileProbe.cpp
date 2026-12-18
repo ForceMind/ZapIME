@@ -1002,7 +1002,10 @@ int main(int argc,char **argv){
             TF_INPUTPROCESSORPROFILE active{};checked("query_active",probe.profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&active));
             require(active.dwProfileType==TF_PROFILETYPE_INPUTPROCESSOR&&active.clsid==ZapClsid&&active.guidProfile==ZapProfile&&active.langid==ZapLanguage&&(active.dwFlags&TF_IPP_FLAG_ACTIVE)!=0,"active_profile_is_zapime");
             std::cout<<"PASS process-local TSF profile registration and activation; NOT application typing\n";
-            if(browser)browserExercise();
+            if(browser){
+                browserExercise(false);
+                browserExercise(true);
+            }
         }
         code=0;
     }catch(const std::exception &e){std::cerr<<"FAIL profile_probe "<<e.what()<<"\n";}

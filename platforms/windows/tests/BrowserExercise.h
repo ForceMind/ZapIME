@@ -2,10 +2,10 @@
 #pragma once
 // Called only after the disposable profile probe's hosted-runner, empty
 // language fixture and process-local activation checks. No remote debugging.
-static void browserExercise(){
+static void browserExercise(bool edge){
     auto scope=env(L"ZAPIME_TEST_LIBRARY_ID");
     require(scope.size()==32&&zaplib::root().parent_path().filename()==L"isolated","browser_scope");
-    auto dir=fs::temp_directory_path()/(L"ZapIME-browser-"+scope);
+    auto dir=fs::temp_directory_path()/((edge?L"ZapIME-edge-":L"ZapIME-chrome-")+scope);
     require(fs::create_directory(dir),"browser_directory");
     auto file=dir/L"input.html";
     std::ofstream page(file);
@@ -27,13 +27,16 @@ static void browserExercise(){
     window.onload=()=>{box.focus();report()};
     </script>)HTML";
     page.close();require(page.good(),"browser_fixture");
-    const fs::path chrome=fs::path(env(L"ProgramFiles"))/L"Google/Chrome/Application/chrome.exe";
-    require(fs::is_regular_file(chrome),"chrome_installation");
-    auto command=L"\""+chrome.wstring()+L"\" --no-first-run --no-default-browser-check "
+    const fs::path executable=edge?
+        fs::path(env(L"ProgramFiles(x86)"))/L"Microsoft/Edge/Application/msedge.exe":
+        fs::path(env(L"ProgramFiles"))/L"Google/Chrome/Application/chrome.exe";
+    std::cout<<"browser_probe browser="<<(edge?"Edge":"Chrome")<<std::endl;
+    require(fs::is_regular_file(executable),"browser_installation");
+    auto command=L"\""+executable.wstring()+L"\" --no-first-run --no-default-browser-check "
         L"--disable-background-networking --disable-sync --disable-background-mode --user-data-dir=\""+
         (dir/L"profile").wstring()+L"\" --app=\"file:///"+file.generic_wstring()+L"\"";
     STARTUPINFOW si{sizeof(si)};PROCESS_INFORMATION pi{};
-    require(CreateProcessW(chrome.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&si,&pi),
+    require(CreateProcessW(executable.c_str(),command.data(),nullptr,nullptr,FALSE,0,nullptr,dir.c_str(),&si,&pi),
             "browser_start");
     CloseHandle(pi.hThread);
     zapipc::Handle process(pi.hProcess);
@@ -150,6 +153,6 @@ static void browserExercise(){
         throw;
     }
     require(close(),"browser_exit");
-    // Chrome's disposable profile remains in runner temp, outside artifacts.
-    std::cout<<"PASS Chrome TSF candidate continuity, commit and exit\n";
+    // Browser profiles remain in runner temp, outside artifacts.
+    std::cout<<"PASS "<<(edge?"Edge":"Chrome")<<" TSF candidate continuity, commit and exit\n";
 }

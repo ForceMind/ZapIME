@@ -50,6 +50,7 @@ def main():
             or "profile_probe editor_cleanup=PASS" not in lines
             or "PASS independent RichEdit TSF composition, candidate 1 and committed text after blur" not in lines
             or "PASS Chrome TSF candidate continuity, commit and exit" not in lines
+            or "PASS Edge TSF candidate continuity, commit and exit" not in lines
             or "PASS held Shift UI and unchanged Chinese mode" not in lines
             or "PASS left and right bare Shift switch English and Chinese" not in lines
             or "PASS mixed preedit, Shift+Space and shifted punctuation" not in lines
