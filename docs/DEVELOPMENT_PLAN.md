@@ -2,7 +2,7 @@
 
 ## Windows 日常输入体验 · 2026-12-17
 
-2026-12-18 · [浏览器逐键候选窗](STATUS.md#windows-浏览器候选窗--2026-12-18) 已通过 Windows Actions 的 Chrome、Edge 和 RichEdit 原生验收。修复包基于 `2db710c`。本机部署和独立浏览器实测待授权。
+2026-12-18 · [浏览器逐键候选窗](STATUS.md#windows-浏览器候选窗--2026-12-18) 已通过 Windows Actions 的 Chrome、Edge 和 RichEdit 原生验收。本机从 `2db710c` 升至 `93e5702`，Chrome 和 Edge 独立窗口均验证实际加载、全拼连续更新和选词上屏。原有旧进程需正常退出重开。
 
 2026-12-18 · [整句快打、单字调频与下一字预测](WINDOWS_NATIVE.md#local-ranking) 已在本机由 `a32b63c` 升级至 `2db710c`。隔离 RichEdit 验证正常选词与原生粘贴后预判下一字，首字母与空格同批命中。外部插入须有可用的 TSF 正文变更通知。
 
