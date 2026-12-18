@@ -50,6 +50,8 @@ def local_gateway(leaf, key):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            except ConnectionRefusedError:
+                self.send_error(502)
             finally:
                 conn.close()
 

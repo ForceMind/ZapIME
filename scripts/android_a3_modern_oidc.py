@@ -106,11 +106,23 @@ def tunnel(work, port, role, report):
 
             try:
                 origin = wait_for(assigned, bool, 30, "temporary_https_origin_not_assigned")
+
+                def resolvable():
+                    require(child.poll() is None, "temporary_https_client_exited")
+                    try:
+                        return bool(socket.getaddrinfo(origin[8:], 443, type=socket.SOCK_STREAM))
+                    except socket.gaierror as error:
+                        setup["dns_errno"] = error.errno
+                        return False
+
+                wait_for(resolvable, bool, 30, "temporary_https_dns_unavailable")
+                setup["dns_ready"] = True
             except Rejected:
                 stop(child)
                 diagnostics = logfile.read_bytes()[:65_536].lower()
                 setup["last_start_error"] = (
-                    "rate_limited" if re.search(rb"\b429\b|rate limit", diagnostics)
+                    "dns_unavailable" if origin and not setup.get("dns_ready")
+                    else "rate_limited" if re.search(rb"\b429\b|rate limit", diagnostics)
                     else "edge_unavailable" if re.search(rb"\b50[0234]\b|service unavailable", diagnostics)
                     else "client_exited" if child.returncode else "assignment_timeout"
                 )

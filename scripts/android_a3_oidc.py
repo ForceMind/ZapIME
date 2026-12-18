@@ -1131,11 +1131,12 @@ def run(report, adb, identity, apk, go_proof, fingerprint, work, main_apk=None, 
             cleanup("hosts", restore_hosts)
             cleanup("reverse", restore_reverse)
             cleanup("probe_apk_and_staging", remove_probe)
-            try:
-                private_fields = {"port", "heldAckDigest", "heldAckClosedAt"}
-                report["provider"] = {key: count for key, count in status().items() if key not in private_fields}
-            except (Rejected, OSError, ValueError):
-                report["provider_status_unavailable"] = True
+            if mode != "native-sites":
+                try:
+                    private_fields = {"port", "heldAckDigest", "heldAckClosedAt"}
+                    report["provider"] = {key: count for key, count in status().items() if key not in private_fields}
+                except (Rejected, OSError, ValueError):
+                    report["provider_status_unavailable"] = True
 
 
 def main():
