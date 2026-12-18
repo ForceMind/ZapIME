@@ -124,8 +124,8 @@ final class SyncHttp {
     static byte[] accountLogin(AccountLoginProtocol.Config config,String accessToken,Cancellation cancellation)throws Failure {
         if(config==null||cancellation==null)throw new Failure("login_config");
         validateAccessToken(accessToken);
-        return jsonRequest(config.syncServer.resolve("/v1/account-login"),"Bearer "+accessToken,
-                cancellation,"GET",null,"application/json",1024,null,false);
+        return exchange(config.syncServer.resolve("/v1/account-login"),"Bearer "+accessToken,
+                cancellation,"GET",null,"application/json","application/json",1024,null,false,null,null,config.builtin());
     }
     static void validateAccessToken(String accessToken)throws Failure {
         if(accessToken==null||accessToken.length()>16384
@@ -168,6 +168,11 @@ final class SyncHttp {
     private static byte[] exchange(URI endpoint,String authorization,Cancellation cancellation,String method,
             byte[] body,String contentType,String responseType,int maximum,String conflict,boolean transfer,
             Capabilities capabilities,String devices)throws Failure {
+        return exchange(endpoint,authorization,cancellation,method,body,contentType,responseType,maximum,conflict,transfer,capabilities,devices,false);
+    }
+    private static byte[] exchange(URI endpoint,String authorization,Cancellation cancellation,String method,
+            byte[] body,String contentType,String responseType,int maximum,String conflict,boolean transfer,
+            Capabilities capabilities,String devices,boolean accountDisplay)throws Failure {
         cancellation.check();HttpsURLConnection connection=null;
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);
         try{
@@ -177,6 +182,7 @@ final class SyncHttp {
             connection.setRequestMethod(method);connection.setRequestProperty("Accept",responseType);
             if(authorization!=null)connection.setRequestProperty("Authorization",authorization);
             if(devices!=null)connection.setRequestProperty("X-ZapIME-Device",devices);
+            if(accountDisplay)connection.setRequestProperty("X-ZapIME-Account-Display","1");
             if(body!=null){
                 connection.setDoOutput(true);connection.setFixedLengthStreamingMode(body.length);connection.setRequestProperty("Content-Type",contentType);
                 cancellation.check();try(OutputStream out=connection.getOutputStream()){cancellation.check();out.write(body);out.flush();}

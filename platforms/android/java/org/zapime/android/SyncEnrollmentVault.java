@@ -38,15 +38,21 @@ final class SyncEnrollmentVault {
         final AccountLoginProtocol.Config config;
         private final byte[] binding;
         final String subjectFingerprint;
+        final String displayName;
 
         Scope(AccountLoginProtocol.Config config, UUID account, String subjectFingerprint) throws SyncHttp.Failure {
+            this(config,account,subjectFingerprint,null);
+        }
+        Scope(AccountLoginProtocol.Config config,UUID account,String subjectFingerprint,String displayName) throws SyncHttp.Failure {
             if (config == null || account == null || account.equals(new UUID(0, 0))
-                    || subjectFingerprint == null || !subjectFingerprint.matches("[0-9a-f]{64}")) {
+                    || subjectFingerprint == null || !subjectFingerprint.matches("[0-9a-f]{64}")
+                    || displayName!=null&&!displayName.matches("[a-z0-9][a-z0-9._-]{2,63}")) {
                 throw new SyncHttp.Failure("login_response");
             }
             this.account = account;
             this.config = config;
             this.subjectFingerprint = subjectFingerprint;
+            this.displayName=displayName;
             binding = hash(String.join("\n", "ZapIME/enrollment-scope/v1", config.syncServer.toString(),
                     config.issuer.toString(), config.resource.toString(), config.clientId, account.toString(),
                     subjectFingerprint).getBytes(StandardCharsets.UTF_8));

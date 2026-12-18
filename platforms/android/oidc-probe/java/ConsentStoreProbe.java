@@ -61,6 +61,7 @@ final class ConsentStoreProbe {
             SyncConsentStore.State confirmed = SyncConsentStore.enable(context, signedIn.generation, target, device, registered, cancel);
             SyncConsentStore.State loaded = SyncConsentStore.load(context);
             require(loaded.generation.equals(confirmed.generation) && loaded.expectedKey.same(registered.descriptor));
+            require(loaded.displayName == null);
             require(!loaded.permits(target, device, null));
             require(loaded.permits(loaded.verifiedDeployment(config), device, registered.descriptor));
             require(!loaded.permits(otherSubject, device, registered.descriptor));
@@ -85,10 +86,23 @@ final class ConsentStoreProbe {
                     && SyncConsentStore.load(context).generation.equals(signedOut.generation));
             reject(() -> SyncConsentStore.completeLogin(context, newAttempt.generation, target, device, cancel));
             reject(() -> SyncConsentStore.enable(context, enabledAgain.generation, target, device, registered, cancel));
+            String server="https://builtin.example.test";
+            AccountLoginProtocol.Config builtin=new AccountLoginProtocol.Config(server+"/account",server+"/console/auth/authorize",
+                    server+"/console/auth/token",server+"/account-login/callback",server,server,"zapime-native");
+            byte[] identity=("{\"protocol\":1,\"account_id\":\""+account+"\",\"subject_fingerprint\":\""+SUBJECT+
+                    "\",\"display_name\":\"linzhou\"}").getBytes(StandardCharsets.UTF_8);
+            SyncEnrollmentVault.Scope named=AccountLoginExchange.parseIdentity(builtin,identity);
+            require(named.account.equals(account)&&"linzhou".equals(named.displayName));
+            reject(()->AccountLoginExchange.parseIdentity(config,identity));
+            reject(()->AccountLoginExchange.parseIdentity(builtin,new String(identity,StandardCharsets.UTF_8)
+                    .replace("linzhou","bad name").getBytes(StandardCharsets.UTF_8)));
+            require(Arrays.equals(named.binding(),new SyncEnrollmentVault.Scope(builtin,account,SUBJECT).binding()));
             SyncConsentStore.State nextAttempt = SyncConsentStore.beginLogin(context, cancel);
-            SyncConsentStore.State returned = SyncConsentStore.completeLogin(context, nextAttempt.generation, target, device, cancel);
-            require(returned.expectedKey == null);
-            SyncConsentStore.State beforeInterruption = SyncConsentStore.enable(context, returned.generation, target, device, registered, cancel);
+            SyncConsentStore.State returned = SyncConsentStore.completeLogin(context, nextAttempt.generation, named, device, cancel);
+            require(returned.expectedKey == null&&"linzhou".equals(returned.displayName));
+            SyncConsentStore.State beforeInterruption = SyncConsentStore.enable(context, returned.generation, named, device, registered, cancel,1<<3);
+            require(SyncConsentStore.load(context).permits(named,device,registered.descriptor));
+            require("linzhou".equals(SyncConsentStore.load(context).displayName));
 
             // An open AtomicFile write models interruption before commit on this API28 fixture.
             try (FileOutputStream interrupted = new AtomicFile(file).startWrite()) {

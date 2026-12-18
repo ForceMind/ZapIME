@@ -31,6 +31,9 @@ final class SyncConnection implements AutoCloseable {
         catch(RuntimeException invalid){throw new SyncHttp.Failure("credential");}
     }
     static Map<String,String> object(byte[] wire,Set<String> fields,Set<String> numbers)throws SyncHttp.Failure {
+        return object(wire,fields,numbers,Collections.emptySet());
+    }
+    static Map<String,String> object(byte[] wire,Set<String> fields,Set<String> numbers,Set<String> optional)throws SyncHttp.Failure {
         if(wire==null||wire.length==0||wire.length>4096)throw new SyncHttp.Failure("response");
         Map<String,String> values=new HashMap<>();
         CharsetDecoder utf8=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT);
@@ -38,10 +41,10 @@ final class SyncConnection implements AutoCloseable {
             reader.setLenient(false);reader.beginObject();
             while(reader.hasNext()){
                 String key=reader.nextName();
-                if(!fields.contains(key)||values.containsKey(key)||reader.peek()!=(numbers.contains(key)?JsonToken.NUMBER:JsonToken.STRING))throw new IOException();
+                if((!fields.contains(key)&&!optional.contains(key))||values.containsKey(key)||reader.peek()!=(numbers.contains(key)?JsonToken.NUMBER:JsonToken.STRING))throw new IOException();
                 values.put(key,reader.nextString());
             }
-            reader.endObject();if(reader.peek()!=JsonToken.END_DOCUMENT||!values.keySet().equals(fields))throw new IOException();return values;
+            reader.endObject();if(reader.peek()!=JsonToken.END_DOCUMENT||!values.keySet().containsAll(fields))throw new IOException();return values;
         }catch(IOException|RuntimeException invalid){throw new SyncHttp.Failure("response");}
     }
     static Set<String> fields(String... values){return new HashSet<>(Arrays.asList(values));}
