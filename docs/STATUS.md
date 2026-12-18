@@ -9,6 +9,8 @@
 3. 已接入同框有限前文、后台排序和已确认选词调频。只改变候选显示顺序，选择映射保留原始索引。
 4. 离线验证完成。Rust 1.97.1 工作区 88 项通过，另行运行真实权重专项通过，fmt 和 Clippy 通过。Windows Release DLL、两份服务、原生 COM 与合成引擎回归通过，包含过期结果、映射、学习及撤销检查。[完整对照及接手入口](WINDOWS_NATIVE.md#local-ranking)。后续集成需带齐接入 DLL、服务及四份资源，尚未安装、切换输入源或做系统编辑器验收。
 
+[独立 PR #139 首轮](https://github.com/ForceMind/ZapIME/actions/runs/50218562898) 的 `ab86051` 已通过三平台共享核心、Windows 模型与合成输入部分。W7 安装夹具因旧配置判定失败。独立分支随后引入已提交的上游 `b6f685c`，并给隔离 RichEdit 补充同音词两种语境、首选、正文和确认学习检查。保留原失败，后续结果以 PR 当前检查为准。
+
 ## 原 Windows 开发记录
 
 2026-12-17 · Windows #40 当前用户已安装未签名开发版 `b4d8aea`，保留 `c040c3f`。[W6 五页设置与外观](DEVELOPMENT_PLAN.md#windows-w6) 和 W1–W5 通过 [Windows Actions 50110697034](https://github.com/ForceMind/ZapIME/actions/runs/50110697034/job/154506560250)。已核对归档、两份服务和注册路径，独立 COM 进程已实际加载新版 DLL。解锁后本机独立 RichEdit 已核对实际服务并通过五页、键盘上屏、候选样式和个人资料管理实测。已恢复微软拼音，本机未读写系统剪贴板。协议 4 需要持有旧接入 DLL 的应用完整退出再打开一次。[W7 安装与自动更新](DEVELOPMENT_PLAN.md#windows-w7)效果图已确认。安装、自动更新、切换启用、异常恢复、卸载五张交互线稿待确认，尚未实现 W7。W8 账户同步只排期。[使用与证据](WINDOWS_NATIVE.md)。

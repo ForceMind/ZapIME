@@ -261,6 +261,41 @@ namespace ZapIME
             return path;
         }
 
+        private const string LanguageProfile = @"0x00000804\{042DCDBD-B1DC-4A0D-931C-567221A172E8}";
+
+        private static bool HasProfile(RegistryKey root)
+        {
+            // UnregisterProfile can leave the TIP and language container keys behind.
+            // Never delete a container, and reject any other registered profile under this CLSID.
+            using (var languages = root.OpenSubKey(Tip + @"\LanguageProfile"))
+            {
+                if (languages == null) return false;
+                bool found = false;
+                foreach (string tag in languages.GetSubKeyNames())
+                using (var language = languages.OpenSubKey(tag))
+                {
+                    if (language == null) throw new IOException("语言配置正在变化。");
+                    foreach (string profile in language.GetSubKeyNames())
+                    {
+                        if (!String.Equals(tag + "\\" + profile, LanguageProfile, StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("发现其他语言配置，已停止操作。");
+                        // InstallLayoutOrTip keeps the user's preference even when GetProfile,
+                        // the language registration, keyboard category and COM server are gone.
+                        // Leave that preference alone. It does not describe a registered TIP.
+                        if (root == Registry.CurrentUser)
+                        using (var settings = language.OpenSubKey(profile))
+                        {
+                            if (settings == null) throw new IOException("语言配置正在变化。");
+                            if (settings.GetValue("Description") == null && settings.GetValue("IconFile") == null)
+                                continue;
+                        }
+                        found = true;
+                    }
+                }
+                return found;
+            }
+        }
+
         private static void VerifyRegistrationScope()
         {
             using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
@@ -269,9 +304,9 @@ namespace ZapIME
                     throw new IOException("发现系统级闪电输入法，请通过原安装程序更新或卸载。");
                 // TSF may place profile metadata under HKLM even with a per-user COM server.
                 // The icon path can still refer to an earlier build after a bridge migration.
-                if (ExistsRegistry(machine, Tip))
+                if (HasProfile(machine))
                 {
-                    string profile = Tip + @"\LanguageProfile\0x00000804\{042DCDBD-B1DC-4A0D-931C-567221A172E8}";
+                    string profile = Tip + @"\LanguageProfile\" + LanguageProfile;
                     string icon = ReadRegistry(machine, profile, "IconFile");
                     if (RegisteredPath() == null || String.IsNullOrEmpty(icon) ||
                         !SamePath(Path.GetDirectoryName(Path.GetDirectoryName(icon)), BaseDirectory()) ||
@@ -411,8 +446,9 @@ namespace ZapIME
                 throw new IOException("输入服务版本文件无效。");
             string content = File.ReadAllText(file, Utf8);
             string[] versions = content.TrimEnd('\n').Split('\n');
-            if (versions.Length != 2 || !Digest.IsMatch(versions[0]) || !Digest.IsMatch(versions[1]) ||
-                versions[0] == versions[1])
+            // A verified rollback publishes just the known-good hash.
+            if (versions.Length > 2 || !Digest.IsMatch(versions[0]) ||
+                (versions.Length == 2 && (!Digest.IsMatch(versions[1]) || versions[0] == versions[1])))
                 throw new IOException("输入服务版本文件无效。");
             return versions;
         }
@@ -459,7 +495,7 @@ namespace ZapIME
             bool migrating = prior != null;
             if (migrating && (!SamePath(prior, old) || Sha(old) != PriorHash))
                 throw new IOException("已安装其他版本，请从已安装版本的更新入口操作。");
-            if (!migrating && ExistsRegistry(Registry.CurrentUser, Tip))
+            if (!migrating && HasProfile(Registry.CurrentUser))
                 throw new IOException("发现旧输入法配置，请先修复或使用原卸载程序。");
             Directory.CreateDirectory(BaseDirectory());
             bool resume = Directory.Exists(target);
@@ -489,6 +525,7 @@ namespace ZapIME
                     CopyFile(Path.Combine(source, Manifest), Path.Combine(stage, Manifest), Build.PayloadHash);
                     string own = SetupPath();
                     CopyFile(own, Path.Combine(stage, Setup), Sha(own));
+                    if (CurrentHashes(stage).Length != 2) throw new IOException("安装包缺少备用服务。");
                     ValidateCurrent(stage);
                     CheckCancel(cancelled);
                     Program.Init(stage, automatic);
@@ -512,7 +549,7 @@ namespace ZapIME
                 else
                 {
                     // A new product registration may fail midway. Own the rollback before registering.
-                    if (RegisteredPath() != null || ExistsRegistry(Registry.CurrentUser, Tip))
+                    if (RegisteredPath() != null || HasProfile(Registry.CurrentUser))
                         throw new IOException("输入法注册状态发生变化，请重试。");
                     registrationAttempted = true;
                     if (!RegisterDll(dll, true) || !SamePath(RegisteredPath(), dll))
@@ -525,6 +562,7 @@ namespace ZapIME
                 CheckCancel(cancelled);
                 maintenanceAttempted = true;
                 RegisterMaintenance(target);
+                progress(98, "正在完成安装");
                 CheckCancel(cancelled);
                 progress(100, "安装完成");
                 return target;
@@ -563,7 +601,7 @@ namespace ZapIME
                                 throw new IOException("无法撤回输入法启用状态。");
                             RegisterDll(dll, false);
                             if (ExistsRegistry(Registry.CurrentUser, Com) ||
-                                ExistsRegistry(Registry.CurrentUser, Tip))
+                                HasProfile(Registry.CurrentUser))
                                 throw new IOException("无法撤回全部输入法注册。");
                         }
                     }
@@ -714,7 +752,7 @@ namespace ZapIME
 
             CheckMaintenanceOwnership(dir, true);
             progress(32, "正在移除当前用户的输入法注册");
-            if (current != null || ExistsRegistry(Registry.CurrentUser, Tip) || ExistsRegistry(Registry.CurrentUser, Com))
+            if (current != null || HasProfile(Registry.CurrentUser) || ExistsRegistry(Registry.CurrentUser, Com))
             {
                 if (Sha(dll) != files["ZapIMETsf.dll"])
                     throw new CryptographicException("无法验证要注销的输入法组件。");
@@ -723,7 +761,7 @@ namespace ZapIME
                 RegisterDll(dll, false);
                 VerifyRegistrationScope();
                 if (ExistsRegistry(Registry.CurrentUser, Com) ||
-                    ExistsRegistry(Registry.CurrentUser, Tip))
+                    HasProfile(Registry.CurrentUser))
                     throw new IOException("输入法注销未完成，请重试卸载。");
             }
 

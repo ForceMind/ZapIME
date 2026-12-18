@@ -17,6 +17,7 @@ namespace ZapIME
         readonly ProgressBar bar;
         readonly float scale;
         bool active, second, done, asking;
+        readonly ManualResetEventSlim decision = new ManualResetEventSlim(true);
         volatile bool cancelling;
         string step;
         int D(int value) { return (int)Math.Round(value * scale); }
@@ -137,8 +138,9 @@ namespace ZapIME
         }
         void CancelInstall()
         {
-            if (uninstall || !active || cancelling || asking || bar.Value >= 100) return;
+            if (uninstall || !active || cancelling || asking || bar.Value >= 98) return;
             asking = true;
+            decision.Reset();
             if (MessageBox.Show(this, "取消安装并撤回本次改动？", Text, MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes && active)
             {
@@ -147,6 +149,7 @@ namespace ZapIME
                 secondary.Enabled = false;
             }
             asking = false;
+            decision.Set();
         }
         void BeginWork()
         {
@@ -166,6 +169,7 @@ namespace ZapIME
                 Exception failure = null;
                 Action<int,string> progress = (n, message) => Invoke((Action)delegate {
                     bar.Value = n;
+                    if (n >= 98) secondary.Enabled = false;
                     step = message;
                     if (!cancelling) description.Text = message;
                 });
@@ -175,7 +179,9 @@ namespace ZapIME
                     else
                     {
                         Installation.Install(automatic, progress, delegate {
-                            return (bool)Invoke((Func<bool>)(() => cancelling));
+                            // A modal confirmation pumps messages. Pause only the installer worker.
+                            decision.Wait();
+                            return cancelling;
                         });
                         Program.StartWatcher();
                     }

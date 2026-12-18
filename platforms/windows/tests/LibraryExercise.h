@@ -47,7 +47,9 @@ inline void mouse(HWND h,int x,int y,bool right=false){
     send(h,right?WM_RBUTTONUP:WM_LBUTTONUP,0,pos);
 }
 inline Json db(Json op){
-    auto r=zaplib::request(op);expect(!r.contains("error"),"isolated_database");return r;
+    auto r=zaplib::request(op);
+    if(r.contains("error"))std::cerr<<"library_probe failed op="<<op.at("op")<<" code="<<r.at("error")<<"\n";
+    expect(!r.contains("error"),"isolated_database");return r;
 }
 inline zapset::Settings preferences(){
     auto result=zapset::load();expect(!result.contains("error"),"settings_read");
@@ -213,6 +215,27 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     type("NIHAO");key('1');expect(scope(edit,IS_DEFAULT)==S_OK,"restore_scope");pump(100);prefix+=L"你好";
     expect(body()==prefix&&db({{"op","lookup"},{"code","nihao"}})["version"]==stamp,"private_learning");
     std::cout<<"PASS W4 exact personal candidate, confirmed learning and private exclusion\n";
+    // Only the isolated hosted RichEdit fixture reaches this point. Use the
+    // editor's own preceding text, never pass a test context to the service.
+    const auto originalLength=prefix.size();
+    auto contextual=[&](const wchar_t* before,const wchar_t* expected,WORD select){
+        SendMessageW(edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(before));
+        prefix+=before;
+        pump(100);expect(body()==prefix,"context_fixture_insert");
+        type("XIANLIU");
+        wait([&]{return first(expected);},"contextual_first");
+        expect(body()==prefix+L"xianliu","scoring_preserves_preedit");
+        key(select);prefix+=expected;
+        expect(body()==prefix&&!candidate(),"contextual_visible_selection");
+    };
+    contextual(L"。平台为什么",L"限流",VK_SPACE);
+    contextual(L"。病理检查提示甲状腺",L"腺瘤",'1');
+    wait([&]{return words("xianliu").size()==2;},"confirmed_ranked_rows");
+    SendMessageW(edit,EM_SETSEL,originalLength,-1);
+    SendMessageW(edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L""));
+    prefix.resize(originalLength);
+    pump(100);expect(body()==prefix,"context_fixture_restore");
+    std::cout<<"PASS local context changes homophone leader and RichEdit commit\n";
     auto menu=[](){return find(L"ZapIME.CandidateMenu");};
     auto right=[&]{
         mouse(candidate(),32,23,true);
