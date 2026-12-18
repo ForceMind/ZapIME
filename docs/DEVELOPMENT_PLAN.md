@@ -2,7 +2,7 @@
 
 ## Windows 日常输入体验 · 2026-12-17
 
-2026-12-18 · [本地同音词排序](WINDOWS_NATIVE.md#local-ranking) 已通过独立 Windows Actions 的 RichEdit 上屏验收。当前在独立分支制作可从 W7 开发版升级的四模型体验包。
+2026-12-18 · [本地同音词排序](WINDOWS_NATIVE.md#local-ranking) 已通过独立 Windows Actions 的 RichEdit 上屏验收。[四模型体验包](WINDOWS_NATIVE.md#四模型体验包升级) `173aa3a` 已在本机从 W7 开发版升级并核对文件及注册，用户体验待反馈。
 
 W1–W3、W4 个人词库和 W5 本地剪贴板已通过 Windows Actions 及本机独立编辑器验收。[W6 设置与外观](#windows-w6)已通过 Windows Actions，`b4d8aea` 已通过本机独立编辑器实测。[W7 安装与自动更新](#windows-w7)开发版 `b6f685c` 已通过 Actions 并完成本机迁移与实测。正式源和公钥待配置。W8 只排期。保留已确认的日夜外观，默认横排首行五项，最多三行。输入仅用本地资源，验收只用合成数据。先检查真实编辑框的正文和选区，再看候选。每批复查上一批用例。
 

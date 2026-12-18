@@ -2,6 +2,10 @@
 
 ### 四模型体验包升级
 
+2026-12-18 UTC · `windows-context-ranking` 的 `173aa3a` 已通过 [隔离 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/50221362285/job/154889463922)，含真实 RichEdit 同音词上屏、确认学习与隐私排除。升级夹具使用同版文件模拟已安装包，验证清单拒绝、切换维护入口后取消与恢复。断电中断未测。
+
+本机使用该提交本地构建的未签名 x64 体验包 `ZapIME-W7-173aa3a-x64.zip`，SHA-256 为 `02bcc58df87bb8f6d5ad96ce696101b223768c4f75af7741ba0a62b32a6c4890`。安装器 SHA-256 为 `7c1dabd9d2fda8a79f3d07fb4f5166238bf47d175eb5ff08b3f54b3a1e644879`，清单为 `c9c74e4f5a5d84be4c429652224c8c87b21364b124f13b4386b9979007bb9180`。从原版 `b6f685c` 升级退出码 0，注册 DLL、登录和卸载入口均指向 `173aa3a`。回读安装器、清单及全部 321 项文件通过，含双服务及四模型。仍观察到旧服务，应用实际使用的版本可在「管理 → 更新」查看。本机只核对安装状态及离线合成排序，未在用户应用内试打。
+
 将体验包完整解压到独立目录，再运行其中的 `ZapIMESetup.exe`。除原有 W6 迁移外，支持从已核对的 W7 开发版 `b6f685c` 原始双服务安装升级。仅切换当前用户的注册和维护入口，保留旧目录及个人资料，未知安装或被改写的入口会被拒绝。新版本沿用安装页面的更新选项，开发包没有配置正式更新源。新打开的应用使用新版，已加载旧 DLL 的应用需要保存工作后完整退出再重开。
 
 升级前请核对安装目录含四个 `EngineResources/Ranking` 文件。旧版管理程序及服务更新不负责交付这些文件。发生取消或错误时，安装程序尝试分别还原原版注册和维护入口，遇到外部变更会保留现场并报告错误。
@@ -17,7 +21,7 @@
 
 ### 构建与复查
 
-Windows 的 `scripts/build_windows.ps1` 使用 `python scripts/fetch_resources.py --windows`，缓存为 `target/windows-resources`，发布目录必须包括 `EngineResources/Ranking` 下两个 MSNG 文件和两个 safetensors 文件（合计 53,966,496 字节）。沿用固定上游，未改 vendor。需要配套接入 DLL、服务、资源和声明，单独更新服务无法交付此次能力。原有系统环境未更改。
+Windows 的 `scripts/build_windows.ps1` 使用 `python scripts/fetch_resources.py --windows`，缓存为 `target/windows-resources`，发布目录必须包括 `EngineResources/Ranking` 下两个 MSNG 文件和两个 safetensors 文件（合计 53,966,496 字节）。沿用固定上游，未改 vendor。需要配套接入 DLL、服务、资源和声明，单独更新服务无法交付此次能力。
 
 从仓库根执行以下离线对照。第一条测试需提前准备好校验过的 Windows 资源，最后一条另需原版和当前版各自编译的 Release DLL。原生测试从独立构建的 Release 目录运行 `ZapIMEWindowsTests.exe`，不注册系统输入源。
 
