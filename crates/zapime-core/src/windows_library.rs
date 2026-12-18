@@ -419,10 +419,17 @@ fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Va
              created DESC,id LIMIT 40"
     );
     let mut statement = db.prepare_cached(&sql).storage()?;
+    let mut scores = serde_json::Map::new();
+    let singles = request["singles"].as_object().filter(|m| m.len() <= 40);
     let mut rows = statement
         .query_map(params![code, now], |r| {
             let mut row = Record::read(r)?.json(String::new());
             let score: i64 = r.get(14)?;
+            if let Some(text) = row["text"].as_str() {
+                if score > 0 && singles.is_some_and(|m| m.contains_key(text)) {
+                    scores.insert(text.to_owned(), json!(score));
+                }
+            }
             row["learning_priority"] = json!(if score >= CONFIRMATION_THRESHOLD {
                 score
             } else {
@@ -448,7 +455,51 @@ fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Va
         .storage()?;
     matching.append(&mut rows);
     matching.truncate(40);
-    Ok(json!({"rows":matching,"version":version}))
+    // Resolve the current initial's actual dictionary readings by indexed
+    // (code,text) pairs in this same read transaction. Never copy a preference
+    // to another record: deleting, undoing or aging the full spelling suffices.
+    if let Some(singles) = singles.filter(|_| code.len() == 1) {
+        let mut query = db
+            .prepare_cached(
+                "SELECT confirmations,confirmed FROM library_records
+                 WHERE kind='word' AND learned=1 AND code=?1 AND text=?2",
+            )
+            .storage()?;
+        for (text, reading) in singles {
+            let Some(full) = reading.as_str() else {
+                continue;
+            };
+            if text.chars().count() != 1
+                || !(2..=6).contains(&full.len())
+                || !full.starts_with(&code)
+                || !full.bytes().all(|b| b.is_ascii_lowercase())
+            {
+                continue;
+            }
+            let Some((count, at)) = query
+                .query_row(params![full, text], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })
+                .optional()
+                .storage()?
+            else {
+                continue;
+            };
+            let elapsed = now.saturating_sub(at).max(0) / CONFIRMATION_DECAY_MS;
+            let bonus =
+                ((count.clamp(0, CONFIRMATION_LIMIT) - elapsed) / 2).min(CONFIRMATION_THRESHOLD);
+            if bonus > 0 {
+                let direct = scores.get(text).and_then(Value::as_i64).unwrap_or(0);
+                if direct < CONFIRMATION_THRESHOLD {
+                    scores.insert(
+                        text.clone(),
+                        json!((direct + bonus).min(CONFIRMATION_THRESHOLD)),
+                    );
+                }
+            }
+        }
+    }
+    Ok(json!({"rows":matching,"version":version,"single_scores":scores}))
 }
 
 struct Change {
@@ -933,6 +984,49 @@ mod tests {
             run(&mut library, json!({"op":"list","kind":"snippet"}), NOW + 1)["count"],
             0
         );
+    }
+
+    #[test]
+    fn initial_uses_only_decayed_confirmed_single_readings() {
+        let _guard = CASE.lock().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::open(&directory.path().join("test.sqlite3")).unwrap();
+        let lookup = json!({"op":"lookup","code":"l","singles":{"了":"le","里":"li","来":"lai"}});
+        let learn = json!({"op":"learn","code":"le","text":"了","exact":true});
+        for n in 1..=8 {
+            run(&mut library, learn.clone(), NOW + n);
+            run(
+                &mut library,
+                json!({"op":"learn","code":"li","text":"里","exact":false}),
+                NOW + n,
+            );
+            run(
+                &mut library,
+                json!({"op":"learn","code":"lai","text":"来信","exact":true}),
+                NOW + n,
+            );
+            let result = run(&mut library, lookup.clone(), NOW + n);
+            assert_eq!(result["rows"], json!([]));
+            let scores = &result["single_scores"];
+            assert_eq!(scores["了"].as_i64().unwrap_or(0), (n / 2).min(3));
+            assert!(scores["里"].is_null() && scores["来"].is_null());
+        }
+        let decay = NOW + 8 + 7 * CONFIRMATION_DECAY_MS;
+        assert_eq!(
+            run(&mut library, lookup.clone(), decay)["single_scores"],
+            json!({})
+        );
+        for n in 1..=4 {
+            run(
+                &mut library,
+                json!({"op":"learn","code":"l","text":"来","exact":true}),
+                decay + n,
+            );
+            assert_eq!(
+                run(&mut library, lookup.clone(), decay + n)["single_scores"]["来"],
+                n
+            );
+        }
     }
 
     #[test]

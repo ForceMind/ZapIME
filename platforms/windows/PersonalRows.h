@@ -68,6 +68,8 @@ struct PersonalRows {
         Json record=nullptr;
         bool exact=false;
         bool preferred=false;
+        bool single=false;
+        int strength=0;
         bool snippet()const{return record.is_object()&&record.value("kind","")=="snippet";}
     };
     std::vector<Entry> entries;
@@ -75,6 +77,7 @@ struct PersonalRows {
     uint64_t revision=0;
     bool available=false;
     size_t sentenceCount=0;
+    Json singles;
     std::vector<unsigned> flags()const{
         std::vector<unsigned> out;
         if(available)for(auto &entry:entries){
@@ -93,6 +96,8 @@ struct PersonalRows {
             if(entry.source==SIZE_MAX||!entry.complete||entry.preferred)break;
             if(sentenceCount){
                 if(count>=sentenceCount||entry.source!=count)break;
+            }else if(entries.front().single){
+                if(!entry.single)break;
             }else if(!entry.exact)break;
             ++count;
         }
@@ -102,6 +107,8 @@ struct PersonalRows {
         entries.clear();available=false;
         code=normalized(state.value("code",""));
         auto &words=state.at("candidates");
+        singles=state.contains("singles")?std::move(state.at("singles")):Json(nullptr);
+        state.erase("singles");
         sentenceCount=state.value("sentence_count",size_t{0});
         state.erase("sentence_count");
         if(sentenceCount<2||sentenceCount>3||sentenceCount>words.size())sentenceCount=0;
@@ -112,6 +119,7 @@ struct PersonalRows {
                              i<state.at("exact").size()&&state.at("exact")[i].is_boolean()&&
                              state.at("exact")[i].get<bool>();
             entries.push_back({words[i].get<std::string>(),i,full,nullptr,exact});
+            entries.back().single=full&&singles.contains(entries.back().text);
         }
         state.erase("exact");
     }
@@ -138,6 +146,23 @@ struct PersonalRows {
             if(promote)priority.push_back(std::move(entry));
             else recent.push_back(std::move(entry));
         }
+        // Single characters can move only within existing single-character
+        // slots. Never outrank manual entries or materialize an absent word.
+        if(result.contains("single_scores")&&!result.at("single_scores").empty()){
+            auto &scores=result.at("single_scores");
+            for(size_t i=0;i<entries.size();++i){
+                auto &e=entries[i];
+                if(!e.single)continue;
+                int score=scores.value(e.text,0);
+                if(!score)continue;
+                // Confirmed direct choices win ties over transferred evidence.
+                bool direct=!e.record.is_null()&&e.record.value("learning_priority",0)>0;
+                e.strength=score*2+(direct?1:0);
+                size_t step=score>=3?i:static_cast<size_t>(score);
+                for(size_t j=i;j&&step&&entries[j-1].single&&entries[j-1].strength<entries[j].strength;--j,--step)
+                    std::swap(entries[j-1],entries[j]);
+            }
+        }
         entries.insert(entries.begin()+std::min<size_t>(5,entries.size()),recent.begin(),recent.end());
         entries.insert(entries.begin(),priority.begin(),priority.end());
         if(entries.size()>40)entries.resize(40);
@@ -148,7 +173,9 @@ struct PersonalRows {
     void project(Json &state,bool enabled,LibraryWorker &worker){
         initialize(state);
         if(!enabled||code.empty())return;
-        applyLookup(state,worker.bounded({{"op","lookup"},{"code",code}}));
+        Json lookup={{"op","lookup"},{"code",code}};
+        if(!singles.empty())lookup["singles"]=std::move(singles);
+        applyLookup(state,worker.bounded(std::move(lookup)));
     }
     Json change(const std::string &action,size_t index)const{
         if(!available||index>=entries.size())return nullptr;

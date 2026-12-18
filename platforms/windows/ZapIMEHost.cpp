@@ -154,7 +154,7 @@ class Host {
             if(personal&&active.learning&&entry.complete&&rows.available&&!entry.snippet()){
                 previousCode=rows.code;
                 chosen=entry.text;
-                exact=entry.exact&&entry.source!=SIZE_MAX;
+                exact=(entry.exact||entry.single)&&entry.source!=SIZE_MAX;
             }
             if(entry.source==SIZE_MAX){
                 if(!personal||entry.record.is_null())return {{"error","invalid_mapping"}};
@@ -350,7 +350,7 @@ public:
             },std::move(flags));
             p.finish();
         });
-        if(eligible&&count>=2){
+        if(eligible&&count>=2&&(!rows.entries.front().single||!in.at("context").get_ref<const std::string&>().empty())){
             try{
                 Json choices=Json::array();
                 for(size_t i=0;i<count;++i)

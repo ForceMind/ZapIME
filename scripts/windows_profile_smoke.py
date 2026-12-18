@@ -71,6 +71,9 @@ def main():
             or "PASS W7 deferred switch and verified persistent rollback" not in lines
             or "PASS W7 update and version management status=19" not in lines
             or "PASS W7 install, signed updates, cancellation, retention and explicit removal" not in lines
+            or "PASS W8 synthetic account state views, scope requests and versioned conflict choices" not in lines
+            or "PASS W8 unconfigured native account page and disabled login" not in lines
+            or "PASS W8 native short phrase add and database readback" not in lines
             or "PASS candidate keyboard and mouse pages, stale clicks, selection and blur" not in lines
             or "PASS temporary Chinese user-language fixture restored and verified" not in result.stdout):
         raise SystemExit("TSF profile registration/activation/cleanup failed; inspect raw profile-probe.log")

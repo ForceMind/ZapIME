@@ -386,8 +386,17 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     }
     button(m,1000);wait([&]{return list("clip").at(0).at("pinned")==true;},"pin_clip");
     button(m,1001);wait([&]{return list("favorite").size()==1;},"favorite_copy");
-    button(m,108);button(dialog(),203);
-    wait([&]{return rows(0)&&list("clip").empty()&&list("favorite").size()==1;},"clear_clip");
+    button(m,108);
+    auto clearDialog=dialog();
+    button(clearDialog,203);
+    try{
+        wait([&]{return !IsWindow(clearDialog)&&rows(0)&&list("clip").empty()&&list("favorite").size()==1;},"clear_clip");
+    }catch(...){
+        std::cout<<"library_probe clear_manager="<<IsWindow(m)<<" dialog="<<IsWindow(clearDialog)
+                 <<" page="<<prop(m,L"ZapIME.LibraryPage")<<" rows_plus_one="<<prop(m,L"ZapIME.LibraryRows")
+                 <<" clips="<<list("clip").size()<<" favorites="<<list("favorite").size()<<"\n";
+        throw;
+    }
     button(m,101);wait([&]{return prop(m,L"ZapIME.LibraryPage")==1&&prop(m,L"ZapIME.LibraryRows");},"word_page");
     button(m,103);auto d=dialog();
     send(GetDlgItem(d,201),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"合成词条"));

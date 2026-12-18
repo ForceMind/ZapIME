@@ -449,6 +449,28 @@ impl InputSession {
             // Mark the engine rows before personal projection. A full answer
             // can still be a completion, a correction or a different split.
             let raw = snapshot.editing_text.as_str();
+            if (1..=6).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_lowercase()) {
+                let mut singles = serde_json::Map::new();
+                for (text, index) in &candidates {
+                    let Some(i) = *index else { continue };
+                    let row = &snapshot.candidates[i];
+                    let reading = row.canonical_pinyin.as_str();
+                    if row.source.is_dictionary()
+                        && !row.fuzzy
+                        && row.fixed_position == 0
+                        && row.corrected_from.is_empty()
+                        && snapshot.candidate_answers_key.get(i) == Some(&true)
+                        && text.chars().count() == 1
+                        && reading.bytes().all(|b| b.is_ascii_lowercase())
+                        && (reading == raw || (raw.len() == 1 && reading.starts_with(raw)))
+                    {
+                        singles.insert(text.clone(), json!(reading));
+                    }
+                }
+                if !singles.is_empty() {
+                    value["singles"] = Value::Object(singles);
+                }
+            }
             // Separate from exact dictionary matches: never credit a whole
             // sentence as a learned occurrence of its last word.
             let tails = candidates
