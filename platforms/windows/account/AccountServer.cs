@@ -45,7 +45,7 @@ namespace ZapIMEAccount
                     !Installation.HostName(Path.GetFileName(path))) return;
             }
             var request = Frames.Decode<Map>(Frames.Read(pipe, 65536));
-            byte[] secret = Frames.Read(pipe, 256);
+            byte[] secret = Frames.Read(pipe, 512);
             try { Frames.Write(pipe, Frames.Encode(worker.Request(request, secret))); }
             finally { Frames.Clear(secret); }
         }
@@ -54,7 +54,8 @@ namespace ZapIMEAccount
         {
             if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("ZAPIME_TEST_LIBRARY_ID")) ||
                 !Installation.AccountConfigured(Program.Home)) return;
-            var config = AccountConfig.Load(Path.Combine(Program.Home,"account-config.json"));
+            string path=Path.Combine(Program.Home,"account-config.json");
+            var config=File.Exists(path) ? AccountConfig.Load(path) : null;
             string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZapIME", "windows");
             string pipeName = "ZapIME-W8-" + Process.GetCurrentProcess().SessionId + "-" + Build.Id;
             var sid = WindowsIdentity.GetCurrent().User;

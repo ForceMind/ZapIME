@@ -109,6 +109,70 @@ fn count(db: &Connection, sql: &str) -> i64 {
 }
 
 #[test]
+fn adding_clipboard_cursor_preserves_frozen_bytes_and_receipts() {
+    let a = fixture();
+    let key = Material::generate(Uuid::new_v4()).unwrap();
+    let d = Uuid::new_v4();
+    let db = database(a.path());
+    snippet(&db, Uuid::new_v4(), "ca", "synthetic one");
+    snippet(&db, Uuid::new_v4(), "cb", "synthetic two");
+    bind(a.path(), &key);
+    pull(a.path(), &key, 3, 0, &[]);
+    let first = change(&stage(a.path(), &key, 3, d), key.profile, d, 1);
+    ack(a.path(), &key, &first);
+    pull(a.path(), &key, 3, 0, &[first]);
+    let wire = stage(a.path(), &key, 3, d);
+    // Reproduce the three-class layout before opening the same database again.
+    db.execute_batch(
+        "DROP TRIGGER w8_insert_5; DROP TRIGGER w8_update_5;
+ DROP TRIGGER w8_remove_5; DROP TRIGGER w8_delete_5;
+ DELETE FROM w8_cursors WHERE kind=5;",
+    )
+    .unwrap();
+    db.execute("INSERT INTO library_records(id,rev,kind,text,created,expires) VALUES(?1,3,'clip','synthetic',1,4102444800000)",[Uuid::new_v4().to_string()]).unwrap();
+    bind(a.path(), &key);
+    assert_eq!(status(a.path(), &key, 3)["cursor"], 1);
+    assert_eq!(status(a.path(), &key, 5)["pending"], 1);
+    assert_eq!(stage(a.path(), &key, 3, d), wire);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM w8_staged WHERE ack_revision=1"),
+        1
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM w8_pending WHERE kind=3"),
+        1
+    );
+}
+
+#[test]
+fn selected_clipboard_and_switch_preflight() {
+    let a = fixture();
+    let b = fixture();
+    let key = Material::generate(Uuid::new_v4()).unwrap();
+    let check = |q: Value| windows::preflight(a.path(), key.profile, &q).unwrap();
+    assert_eq!(check(json!({"op":"preflight"}))["bound"], false);
+    assert_eq!(check(json!({"op":"pending_count"}))["pending"], 0);
+    let db = database(a.path());
+    let id = Uuid::new_v4().to_string();
+    db.execute("INSERT INTO library_records(id,rev,kind,text,created,expires,pinned) VALUES(?1,1,'clip','synthetic',1,4102444800000,1)",[&id]).unwrap();
+    bind(a.path(), &key);
+    bind(b.path(), &key);
+    assert_eq!(check(json!({"op":"preflight"}))["bound"], true);
+    assert_eq!(
+        check(json!({"op":"pending_count","kinds":[1,3,4]}))["pending"],
+        0
+    );
+    assert_eq!(check(json!({"op":"pending_count"}))["pending"], 1);
+    pull(a.path(), &key, 5, 0, &[]);
+    let d = Uuid::new_v4();
+    let c = change(&stage(a.path(), &key, 5, d), key.profile, d, 1);
+    ack(a.path(), &key, &c);
+    pull(b.path(), &key, 5, 0, &[c]);
+    assert_eq!(count(&database(b.path()),"SELECT count(*) FROM library_records WHERE kind='clip' AND pinned=1 AND expires=4102444800000 AND text='synthetic'"),1);
+    assert_eq!(check(json!({"op":"pending_count"}))["pending"], 0);
+}
+
+#[test]
 fn categories_freeze_ack_and_learning_privacy() {
     let a = fixture();
     let b = fixture();

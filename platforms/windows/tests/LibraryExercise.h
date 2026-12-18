@@ -143,7 +143,41 @@ inline void accountViews(){
     view.read({{"status","error"},{"message","fixture"}});
     expect(view.signedIn()&&view.enabled(0)&&view.page==Page::home,"account_ipc_failure_preserves_snapshot");
     snapshot["status"]="expired";view.read(snapshot);expect(view.page==Page::login&&!view.signedIn(),"account_expired_view");
-    std::cout<<"PASS W8 synthetic account state views, scope requests and versioned conflict choices\n";
+    View native;
+    native.read({{"status","unconfigured"},{"configured",false},{"candidateState","idle"}});
+    expect(native.page==Page::server&&!native.signedIn()&&!native.detected(),"s7_enter_server");
+    native.configure();
+    auto detected=Json{{"status","unconfigured"},{"configured",false},{"candidateState","detected"},
+        {"candidateServer","https://a.example.test"},{"registrationOpen",true}};
+    native.read(detected);
+    expect(native.page==Page::server&&native.detected(),"s7_detection_success");
+    native.page=Page::nativeLogin;
+    native.read({{"status","unconfigured"},{"configured",false},{"candidateState","error"},
+        {"candidateServer","https://a.example.test"},{"candidateError","fixture"}});
+    expect(native.page==Page::nativeLogin&&!native.signedIn(),"s7_login_failure_keeps_page");
+    native.snapshot["candidateState"]="signingIn";
+    auto a=Json{{"status","local"},{"configured",true},{"activeNative",true},
+        {"server","https://a.example.test"},{"account","SYNTHETIC_ACCOUNT"},{"candidateState","idle"},
+        {"firstConsent",true},{"words",false},{"phrases",false},{"favorites",false},{"clipboard",false}};
+    native.read(a);
+    expect(native.page==Page::consent&&native.signedIn()&&!native.anySelected(),"s7_first_consent_default_off");
+    native.selection[3]=true;
+    expect(native.consent().at("clipboard")==true&&native.consent().at("words")==false,"s7_explicit_clipboard_scope");
+    native.firstConsentDismissed=true;native.page=Page::home;
+    native.configure();native.page=Page::switchPending;
+    auto candidate=a;candidate["candidateState"]="detected";candidate["candidateServer"]="https://b.example.test";candidate["candidatePending"]=2;
+    native.read(candidate);
+    expect(native.page==Page::switchPending&&native.pending()==2&&native.server()=="https://a.example.test","s7_pending_stays_in_old_account");
+    native.page=Page::nativeLogin;
+    candidate["candidateState"]="error";native.read(candidate);
+    expect(native.page==Page::nativeLogin&&native.server()=="https://a.example.test"&&native.signedIn(),"s7_failed_switch_retains_old_account");
+    native.cancelServer();native.read(a);
+    expect(native.page==Page::home&&native.server()=="https://a.example.test","s7_cancel_switch");
+    native.configure();native.page=Page::nativeLogin;native.snapshot["candidateState"]="signingIn";
+    auto b=a;b["server"]="https://b.example.test";
+    native.read(b);
+    expect(native.page==Page::consent&&native.server()=="https://b.example.test"&&!native.anySelected(),"s7_same_uuid_other_origin_new_consent");
+    std::cout<<"PASS W8/S7 synthetic account state views, scoped consent, server switching and versioned conflict choices\n";
 }
 template<class Wait,class Pump,class Button,class Confirm>
 void settingsPages(HWND m,Wait wait,Pump pump,Button button,Confirm confirm){
@@ -229,11 +263,20 @@ void settingsPages(HWND m,Wait wait,Pump pump,Button button,Confirm confirm){
     std::cout<<"PASS W6 privacy management, active version and stale settings recovery\n";
     accountViews();
     button(m,307);
-    wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountPage")==1;},"account_page_loaded");
-    expect(prop(m,L"ZapIME.AccountStatus")==2&&!IsWindowEnabled(GetDlgItem(m,410)),"account_unconfigured_no_login");
-    button(m,411);
-    wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountStatus")==2;},"account_status_reread");
-    std::cout<<"PASS W8 unconfigured native account page and disabled login\n";
+    wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountPage")==8;},"account_page_loaded");
+    expect(prop(m,L"ZapIME.AccountStatus")==2&&!IsWindowEnabled(GetDlgItem(m,410))&&IsWindowVisible(GetDlgItem(m,452)),"account_unconfigured_server_address");
+    send(GetDlgItem(m,452),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"https://synthetic.example.test"));
+    wchar_t entered[64]{};
+    send(GetDlgItem(m,452),WM_GETTEXT,64,reinterpret_cast<LPARAM>(entered));
+    expect(std::wstring(entered)==L"https://synthetic.example.test","account_server_address_entered");
+    expect(IsWindowEnabled(GetDlgItem(m,456))&&!IsWindowEnabled(GetDlgItem(m,410)),"account_requires_detection_before_login");
+    // S7's unconfigured page reloads through navigation. Cancel only appears during a switch.
+    page(2);
+    button(m,307);
+    wait([&]{return prop(m,L"ZapIME.AccountReady")==1&&prop(m,L"ZapIME.AccountStatus")==2&&
+        prop(m,L"ZapIME.AccountPage")==8&&IsWindowVisible(GetDlgItem(m,452))&&
+        !IsWindowEnabled(GetDlgItem(m,410));},"account_status_reread");
+    std::cout<<"PASS S7 native server address page and disabled login before detection\n";
 }
 template<class Key,class Pump,class Body,class Candidate,class Save>
 void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave){

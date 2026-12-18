@@ -129,7 +129,11 @@ inline bool learn(const Json &request,uint64_t expected){
         auto current=load();
         if(current.contains("error")||current.at("revision")!=expected||!current.at("learning").get<bool>())
             return false;
-        return !zaplib::request(request).contains("error");
+        auto op=request;
+        auto profile=fs::u8path(op.value("_profile",""));
+        if(profile.empty())return false;
+        op.erase("_profile");
+        return !zaplib::request(op,profile).contains("error");
     }catch(...){return false;}
 }
 }

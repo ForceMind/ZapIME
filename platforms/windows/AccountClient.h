@@ -35,9 +35,11 @@ inline Json invoke(Json request)noexcept{
     try{
         std::string secret;
         struct Clear{std::string &s;~Clear(){if(!s.empty())SecureZeroMemory(s.data(),s.size());}} wipe{secret};
-        if(request.at("op")=="recover"){
-            secret.swap(request.at("code").get_ref<std::string&>());
-            request.erase("code");
+        const auto op=request.at("op");
+        const char *key=op=="recover"?"code":"password";
+        if(request.contains(key)){
+            secret.swap(request.at(key).get_ref<std::string&>());
+            request.erase(key);
         }
         std::wstring path(32768,L'\0');
         DWORD len=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size())),session=0;
@@ -46,8 +48,8 @@ inline Json invoke(Json request)noexcept{
         path.resize(len);
         auto home=fs::path(path).parent_path();
         auto exe=(home/L"ZapIMESetup.exe").wstring();
-        if(GetEnvironmentVariableW(L"ZAPIME_TEST_LIBRARY_ID",nullptr,0)||!fs::is_regular_file(home/L"account-config.json"))
-            return {{"status","unconfigured"},{"message",u8"此开发版未配置账户服务，资料仅保存在本机。"}};
+        if(GetEnvironmentVariableW(L"ZAPIME_TEST_LIBRARY_ID",nullptr,0))
+            return {{"status","unconfigured"},{"nativeAvailable",true},{"configured",false},{"candidateState","idle"}};
         auto name=L"\\\\.\\pipe\\ZapIME-W8-"+std::to_wstring(session)+L"-"+home.filename().wstring();
         Handle pipe;
         for(int i=0;i<80&&!pipe;++i){
@@ -70,7 +72,7 @@ inline Json invoke(Json request)noexcept{
         if(!process||!QueryFullProcessImageNameW(process.h,0,path.data(),&len)||_wcsicmp(path.c_str(),exe.c_str()))
             throw std::runtime_error("server");
         std::string data=request.dump();
-        if(data.size()>65536||secret.size()>256)throw std::runtime_error("request");
+        if(data.size()>65536||secret.size()>(op=="recover"?256u:512u))throw std::runtime_error("request");
         for(auto s:{&data,&secret}){
             DWORD n=static_cast<DWORD>(s->size());
             transfer(pipe.h,&n,4,true);transfer(pipe.h,s->data(),n,true);

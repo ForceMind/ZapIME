@@ -16,7 +16,7 @@ use zapime_data::{pull::RemoteRecord, sync::UploadOperation, Content, Record};
 use zeroize::Zeroizing;
 
 type Result<T> = std::result::Result<T, Error>;
-const KINDS: [u8; 3] = [1, 3, 4];
+const KINDS: [u8; 4] = [1, 3, 4, 5];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -147,12 +147,16 @@ fn require_binding(db: &Connection, account: Uuid, material: &Material) -> Resul
 
 /// Before login: no migration, creation, account adoption or data reads.
 pub fn check_account(root: &Path, account: Uuid) -> Result<()> {
+    inspected_db(root, account).map(|_| ())
+}
+
+fn inspected_db(root: &Path, account: Uuid) -> Result<Option<Connection>> {
     if account.is_nil() || !root.is_absolute() {
         return Err(Error::Invalid);
     }
     let path = root.join("library.sqlite3");
     match fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Ok(metadata) if metadata.file_type().is_file() => (),
         _ => return Err(Error::Storage),
     }
@@ -170,8 +174,34 @@ pub fn check_account(root: &Path, account: Uuid) -> Result<()> {
         if bound != account.to_string() {
             return Err(Error::Binding);
         }
+        return Ok(Some(db));
     }
-    Ok(())
+    Ok(None)
+}
+
+pub fn preflight(root: &Path, account: Uuid, request: &Value) -> Result<Value> {
+    let db = inspected_db(root, account)?;
+    if request["op"] == "preflight" {
+        return Ok(json!({"allowed":true,"bound":db.is_some()}));
+    }
+    if request["op"] != "pending_count" {
+        return Err(Error::Invalid);
+    }
+    let mut count = 0u64;
+    if let Some(mut conn) = db {
+        let tx = conn.transaction()?;
+        let kinds = match request.get("kinds") {
+            Some(v) => serde_json::from_value::<Vec<u8>>(v.clone()).map_err(|_| Error::Invalid)?,
+            None => KINDS.to_vec(),
+        };
+        for (i, k) in kinds.iter().enumerate() {
+            if !KINDS.contains(k) || kinds[..i].contains(k) {
+                return Err(Error::Invalid);
+            }
+            count+=tx.query_row("SELECT count(*) FROM (SELECT id FROM w8_pending WHERE kind=?1 UNION SELECT local_id FROM w8_conflicts WHERE kind=?1 UNION SELECT record_id FROM w8_staged WHERE kind=?1 AND ack_revision IS NULL AND superseded_revision IS NULL)",[k],|r|sql_u64(r,0))?;
+        }
+    }
+    Ok(json!({"pending":count}))
 }
 
 fn content_sql(alias: &str, kind: u8) -> String {
@@ -179,6 +209,7 @@ fn content_sql(alias: &str, kind: u8) -> String {
         1 => format!("json_object('type','dictionary','scheme','pinyin','code',{alias}.code,'text',{alias}.text,'weight',100)"),
         3 => format!("json_object('type','snippet','code',{alias}.code,'text',{alias}.text,'tags',json('[]'))"),
         4 => format!("json_object('type','favorite','title','','text',{alias}.text)"),
+        5 => format!("json_object('type','clipboard','text',{alias}.text,'expires_at_ms',{alias}.expires,'pinned',json(CASE WHEN {alias}.pinned THEN 'true' ELSE 'false' END))"),
         _ => unreachable!("fixed schema kind"),
     }
 }
@@ -194,6 +225,7 @@ fn kind_name(kind: u8) -> &'static str {
         1 => "word",
         3 => "snippet",
         4 => "favorite",
+        5 => "clip",
         _ => unreachable!("validated kind"),
     }
 }
@@ -201,6 +233,7 @@ fn capture_predicate(kind: u8, alias: &str) -> String {
     let extra = match kind {
         1 => format!(" AND {alias}.learned=0"),
         3 => format!(" AND {alias}.code<>''"),
+        5 => format!(" AND {alias}.expires>0"),
         _ => String::new(),
     };
     format!("{alias}.kind='{}'{extra}", kind_name(kind))
@@ -218,6 +251,7 @@ fn init(db: &Connection, account: Uuid, material: &Material) -> Result<()> {
         if existing != expected_binding(account, material) {
             return Err(Error::Binding);
         }
+        enable_clipboard(db)?;
         return prepare_replacement_publishers(db);
     }
     db.execute_batch(include_str!("windows_schema.sql"))?;
@@ -227,26 +261,38 @@ fn init(db: &Connection, account: Uuid, material: &Material) -> Result<()> {
         params![account, key, fingerprint],
     )?;
     for kind in KINDS {
-        let table = record_table(kind);
-        let new = capture_predicate(kind, "NEW");
-        let old = capture_predicate(kind, "OLD");
-        let insert = journal_sql(kind, "NEW", false, "max(1,NEW.rev)");
-        let delete = journal_sql(
-            kind,
-            "OLD",
-            true,
-            "max(1,OLD.rev+1,(SELECT version+1 FROM library_state))",
-        );
-        let content = content_sql("r", kind);
-        let predicate = capture_predicate(kind, "r");
-        db.execute_batch(&format!(
-            "
+        install_capture(db, kind, true)?;
+    }
+    prepare_replacement_publishers(db)
+}
+
+fn install_capture(db: &Connection, kind: u8, seed_existing: bool) -> Result<()> {
+    let seed = if seed_existing { "" } else { " AND 0" };
+    let extra = if kind == 5 {
+        " OR OLD.pinned IS NOT NEW.pinned OR OLD.expires IS NOT NEW.expires"
+    } else {
+        ""
+    };
+    let table = record_table(kind);
+    let new = capture_predicate(kind, "NEW");
+    let old = capture_predicate(kind, "OLD");
+    let insert = journal_sql(kind, "NEW", false, "max(1,NEW.rev)");
+    let delete = journal_sql(
+        kind,
+        "OLD",
+        true,
+        "max(1,OLD.rev+1,(SELECT version+1 FROM library_state))",
+    );
+    let content = content_sql("r", kind);
+    let predicate = capture_predicate(kind, "r");
+    db.execute_batch(&format!(
+        "
             CREATE TRIGGER w8_insert_{kind} AFTER INSERT ON {table}
             WHEN (SELECT suppress FROM w8_control)=0 AND {new}
             BEGIN {insert} END;
             CREATE TRIGGER w8_update_{kind} AFTER UPDATE ON {table}
             WHEN (SELECT suppress FROM w8_control)=0 AND {new}
-            AND (NOT ({old}) OR OLD.code IS NOT NEW.code OR OLD.text IS NOT NEW.text)
+            AND (NOT ({old}) OR OLD.code IS NOT NEW.code OR OLD.text IS NOT NEW.text{extra})
             BEGIN {insert} END;
             CREATE TRIGGER w8_remove_{kind} AFTER UPDATE ON {table}
             WHEN (SELECT suppress FROM w8_control)=0 AND {old} AND NOT ({new})
@@ -255,10 +301,48 @@ fn init(db: &Connection, account: Uuid, material: &Material) -> Result<()> {
             WHEN (SELECT suppress FROM w8_control)=0 AND {old}
             BEGIN {delete} END;
             INSERT INTO w8_pending(id,kind,local_revision,deleted,content)
-            SELECT r.id,{kind},max(1,r.rev),0,{content} FROM {table} r WHERE {predicate};"
-        ))?;
+            SELECT r.id,{kind},max(1,r.rev),0,{content} FROM {table} r WHERE {predicate}{seed};"
+    ))?;
+    Ok(())
+}
+
+// Preserve frozen requests and their foreign keys while expanding the three-class schema.
+// All table names and DDL come from the bundled schema, never from SQLite metadata.
+fn enable_clipboard(db: &Connection) -> Result<()> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM w8_cursors WHERE kind=5)",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(());
     }
-    prepare_replacement_publishers(db)
+    let schema = include_str!("windows_schema.sql");
+    prepare_replacement_publishers(db)?;
+    db.execute_batch("CREATE TEMP TABLE s7_publishers AS SELECT * FROM w8_replacement_publishers; DROP TABLE w8_replacement_publishers;")?;
+    for k in [1, 3, 4] {
+        for op in ["insert", "update", "remove", "delete"] {
+            db.execute_batch(&format!("DROP TRIGGER w8_{op}_{k};"))?;
+        }
+    }
+    for stmt in schema.split(';').map(str::trim) {
+        if let Some(t) = stmt
+            .strip_prefix("CREATE TABLE ")
+            .filter(|_| stmt.contains("CHECK(kind IN (1,3,4,5))"))
+        {
+            let name = t.split_once('(').ok_or(Error::Storage)?.0;
+            db.execute_batch(&format!("ALTER TABLE {name} RENAME TO s7_previous; {stmt}; INSERT INTO {name} SELECT * FROM s7_previous; DROP TABLE s7_previous;"))?;
+        } else if stmt.starts_with("CREATE INDEX ") || stmt.starts_with("CREATE UNIQUE INDEX ") {
+            db.execute_batch(stmt)?;
+        }
+    }
+    db.execute_batch("INSERT INTO w8_cursors VALUES(5,0,0,0);")?;
+    prepare_replacement_publishers(db)?;
+    db.execute_batch("INSERT INTO w8_replacement_publishers SELECT * FROM s7_publishers; ")?;
+    for k in KINDS {
+        install_capture(db, k, k == 5)?;
+    }
+    db.execute_batch("DROP TABLE temp.s7_publishers;")?;
+    Ok(())
 }
 
 fn prepare_replacement_publishers(db: &Connection) -> Result<()> {
@@ -751,12 +835,15 @@ fn projected_content(content: &Content) -> (String, String) {
     match content {
         Content::Dictionary { code, text, .. } => (code.replace('\'', ""), text.clone()),
         Content::Snippet { code, text, .. } => (code.clone(), text.clone()),
-        Content::Favorite { text, .. } => (String::new(), text.clone()),
+        Content::Favorite { text, .. } | Content::Clipboard { text, .. } => {
+            (String::new(), text.clone())
+        }
         _ => unreachable!("validated class"),
     }
 }
 fn equal_projection(local: &Pending, remote: &Record) -> bool {
     local.deleted == remote.deleted
+        && (local.kind != 5 || local.content == remote.content)
         && projected_content(&local.content) == projected_content(&remote.content)
 }
 fn same_id_other_kind(db: &Connection, id: Uuid, kind: u8) -> Result<bool> {
@@ -882,6 +969,14 @@ fn project(db: &Connection, record: &Record) -> Result<()> {
         db.execute("INSERT INTO library_snippets(id,rev,text,code,spelling,created) VALUES (?1,?2,?3,?4,?4,?5)
             ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,text=excluded.text,code=excluded.code,spelling=excluded.spelling",
             params![id,revision,text,code,created])?;
+    } else if let Content::Clipboard {
+        expires_at_ms,
+        pinned,
+        ..
+    } = &record.content
+    {
+        db.execute("INSERT INTO library_records(id,rev,kind,text,created,expires,pinned) VALUES (?1,?2,'clip',?3,?4,?5,?6)
+        ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,text=excluded.text,expires=excluded.expires,pinned=excluded.pinned",params![id,revision,text,created,i64::try_from(*expires_at_ms).map_err(|_| Error::Invalid)?,pinned])?;
     } else {
         db.execute("INSERT INTO library_records(id,rev,kind,text,created,origin) VALUES (?1,?2,'favorite',?3,?4,?5)
             ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,text=excluded.text",
@@ -1313,6 +1408,7 @@ pub fn handle(
         status(None)?
     } else {
         require_binding(&tx, account, material)?;
+        enable_clipboard(&tx)?;
         match op {
             "status" => status(Some(&tx))?,
             "stage" => stage(

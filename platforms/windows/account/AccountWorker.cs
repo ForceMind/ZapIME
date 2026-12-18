@@ -13,29 +13,47 @@ namespace ZapIMEAccount
     internal sealed class AccountWorker : IDisposable
     {
         readonly object gate = new object();
-        readonly AccountStorage vault;
-        readonly AccountConfig config;
-        readonly IAccountIdentity identity;
+        AccountStorage vault;
+        AccountConfig config;
+        IAccountIdentity identity;
+        AccountRoutes routes;
+        string dataRoot;
+        readonly Func<AccountConfig, INativeAccountIdentity> nativeFactory;
+        AccountConfig candidate;
+        INativeAccountIdentity candidateIdentity;
+        string candidateState="idle", candidateError="";
+        Map capabilities=new Map();
+        int candidatePending;
+        string recentToken;
+        DateTime recentDeadline;
+        bool ActiveNative { get { return routes.ActiveKey!="-" ; } }
         readonly string home;
-        readonly AccountState state;
+        AccountState state;
         readonly ManualResetEvent idle = new ManualResetEvent(true);
         CancellationTokenSource active;
         Map queued;
+        byte[] queuedSecret;
         Map view;
         Map conflict;
         List<Map> copies = new List<Map>(), devices = new List<Map>();
         DateTime due = DateTime.UtcNow;
         bool stopping;
         long done, total;
-        internal AccountWorker(string homeDirectory, string root, AccountConfig configuration, IAccountIdentity provider = null)
+        internal AccountWorker(string homeDirectory, string root, AccountConfig configuration, IAccountIdentity provider = null,
+            Func<AccountConfig, INativeAccountIdentity> factory = null)
         {
-            home = homeDirectory; config = configuration;
-            vault = new AccountStorage(root);
-            state = vault.ReadState();
-            if (state.Server != null && state.Server != config.Server) throw new InvalidDataException();
+            home=homeDirectory;
+            routes=AccountRoutes.Read(root);
+            nativeFactory=factory ?? (value=>new AccountIdentity(value));
+            vault=routes.Vault(routes.ActiveKey);
+            dataRoot=routes.DataRoot(routes.ActiveKey);
+            state=vault.ReadState();
+            config=ActiveNative || (configuration==null && state.Server!=null) ? AccountConfig.Native(state.Server) : configuration;
+            if (state.Server != null && (config==null || state.Server != config.Server)) throw new InvalidDataException();
+            if (ActiveNative && AccountRoutes.Key(config.Server,StateAccount(state))!=routes.ActiveKey) throw new InvalidDataException();
             if (state.SignedIn) state.Login.Validate();
             if (state.Device != null) state.Device.Validate();
-            identity = provider ?? new AccountIdentity(config);
+            identity=provider ?? (config==null ? null : ActiveNative ? nativeFactory(config) : new AccountIdentity(config));
             Publish(Initial(), "");
         }
 
@@ -59,7 +77,17 @@ namespace ZapIMEAccount
                     {"words",Transfer.Includes(state.Scope,1)}, {"phrases",Transfer.Includes(state.Scope,3)},
                     {"favorites",Transfer.Includes(state.Scope,4)}, {"checked",state.Checked ?? ""},
                     {"message",message}, {"done",done}, {"total",total}, {"pending",state.Pending},
-                    {"devices",devices}, {"conflict",conflict}, {"copies",copies}
+                    {"devices",devices}, {"conflict",conflict}, {"copies",copies},
+                    {"clipboard",Transfer.Includes(state.Scope,5)},
+                    {"server",config==null?"":config.Server}, {"configured",config!=null},
+                    {"activeNative",ActiveNative}, {"candidateServer",candidate==null?"":candidate.Server},
+                    {"candidateState",candidateState}, {"candidateError",candidateError},
+                    {"registrationOpen",Frames.Flag(capabilities,"registration_open")},
+                    {"mailEnabled",Frames.Flag(capabilities,"mail_enabled")},
+                    {"oidcEnabled",Frames.Flag(capabilities,"oidc_enabled")},
+                    {"switchPending",candidatePending>0}, {"candidatePending",candidatePending},
+                    {"firstConsent",ActiveNative && state.SignedIn && state.Scope==0 && !state.Enrolled},
+                    {"needsPassword",ActiveNative && (recentToken==null || DateTime.UtcNow>=recentDeadline)}
                 };
             }
         }
@@ -67,7 +95,7 @@ namespace ZapIMEAccount
         {
             lock (gate)
             {
-                if (!stopping && active == null && state.SignedIn && state.Enrolled &&
+                if (!stopping && candidateState=="idle" && active == null && state.SignedIn && state.Enrolled &&
                     state.Scope != 0 && !state.Recovery && String.IsNullOrEmpty(state.Blocked) && DateTime.UtcNow >= due)
                     Start(Transfer.Op("auto"), null);
             }
@@ -77,25 +105,43 @@ namespace ZapIMEAccount
             string op = Frames.Text(request, "op");
             lock (gate)
             {
-                if (stopping || op == "status") return view;
+                if (stopping || op == "status")
+                {
+                    if(active==null && ActiveNative) view["needsPassword"]=recentToken==null || DateTime.UtcNow>=recentDeadline;
+                    return view;
+                }
+                if (op == "discard")
+                {
+                    Frames.Clear(queuedSecret); queuedSecret=null; queued=null;
+                    if(active!=null && candidateState!="idle") active.Cancel();
+                    else { ResetCandidate(); Publish(Initial(),""); }
+                    return view;
+                }
                 if (op == "cancel")
                 {
                     if (active != null) active.Cancel();
-                    queued = null;
+                    Frames.Clear(queuedSecret); queuedSecret=null; queued = null;
                     return view;
                 }
-                if (op == "reopen") { identity.Reopen(); return view; }
+                if (op == "reopen") { if(identity!=null) identity.Reopen(); return view; }
                 if (active != null)
                 {
+                    if (op=="detect") { Frames.Clear(queuedSecret); queuedSecret=null; queued=request; candidateState="detecting"; active.Cancel(); Publish(Initial(),""); return view; }
                     if (op == "logout" || op == "scopes" || op == "resolve" || op == "assign" || op == "revoke")
                     {
-                        if (queued == null || Frames.Text(queued,"op") != "logout") queued = request;
+                        if (queued == null || Frames.Text(queued,"op") != "logout")
+                        {
+                            Frames.Clear(queuedSecret);
+                            queuedSecret=secret==null ? null : (byte[])secret.Clone();
+                            queued=request;
+                        }
                         active.Cancel();
                     }
                     return view;
                 }
-                if (op == "login" || state.SignedIn)
-                    Start(request, op == "recover" ? (byte[])secret.Clone() : null);
+                if (op == "detect" || op=="nativeLogin" || op=="nativeRegister" || op=="forgot" ||
+                    (op=="login" && config!=null) || state.SignedIn)
+                    Start(request, secret==null ? null : (byte[])secret.Clone());
                 return view;
             }
         }
@@ -112,38 +158,49 @@ namespace ZapIMEAccount
             active = new CancellationTokenSource();
             idle.Reset();
             done = total = 0;
-            if (op == "login" || op == "revoke" || (op == "scopes" && !state.Enrolled && Transfer.Selection(request) != 0))
-                Publish("waiting", op == "revoke" ? "请在浏览器中重新验证本人账户，确认撤销设备。" : "请在浏览器中完成登录。");
+            if (op=="detect" || op=="nativeLogin" || op=="nativeRegister" || op=="forgot")
+            {
+                candidateState=op=="detect"?"detecting":op=="nativeLogin"?"signingIn":op=="nativeRegister"?"registering":"sendingReset";
+                candidateError="";
+                Publish(Initial(),"");
+            }
+            else if (op == "login" || op == "revoke" || (op == "scopes" && !state.Enrolled && Transfer.Selection(request) != 0))
+                Publish("waiting", ActiveNative ? "正在核对账户…" : op == "revoke" ? "请在浏览器中重新验证本人账户，确认撤销设备。" : "请在浏览器中完成登录。");
             else if (op != "auto" && op != "center" && op != "devices") Publish("syncing", "正在核对账户和资料…");
             ThreadPool.QueueUserWorkItem(delegate {
                 try { Execute(op, request, code, active.Token); }
-                catch (OperationCanceledException) { Publish(Initial(), "操作已取消。"); }
-                catch (IdentityException e) { Failure(op, e); }
+                catch (OperationCanceledException) { if(IsCandidate(op)) ResetCandidate(); Publish(Initial(), "操作已取消。"); }
+                catch (IdentityException e) { if(IsCandidate(op)) CandidateFailure(e); else Failure(op, e); }
                 catch (DataFailure e)
                 {
 #if W8_TEST
                     Console.Error.WriteLine("W8 synthetic operation {0}: {1}", op, e.Message);
 #endif
-                    Publish(state.Recovery ? "recovery" : "error",
+                    if(IsCandidate(op)) { CandidateFailure(new IdentityException(e.Message)); }
+                    else Publish(state.Recovery ? "recovery" : "error",
                         e.Message == "sync_workspace_binding_mismatch" ? "此资料库已经绑定其他账户或密钥，请使用原账户。" :
                         e.Message == "sync_conflict_stale" ? "版本已变化，请重新同步后比较。" :
                         state.Recovery ? "无法核对恢复文件和恢复码，请重新选择或输入。" :
                         "资料核对失败，已保留本机内容。请重新同步。");
                 }
-                catch (Exception) { Publish(state.Recovery ? "recovery" : "error", "操作未完成，请检查本机文件和账户配置后重试。"); }
+                catch (Exception) {
+                    if(IsCandidate(op)) CandidateFailure(new IdentityException("storage_unavailable"));
+                    else Publish(state.Recovery ? "recovery" : "error", "操作未完成，请检查本机文件和账户配置后重试。");
+                }
                 finally
                 {
                     Frames.Clear(code);
+                    var native=identity as INativeAccountIdentity; if(native!=null) native.ClearToken();
                     lock (gate)
                     {
                         active.Dispose(); active = null;
                         due = DateTime.UtcNow.AddSeconds(state.Pending > 0 && Frames.Text(view,"status") == "syncing" ? 1 : 30);
                         if (!stopping && queued != null)
                         {
-                            var next = queued; queued = null;
-                            Start(next, null);
+                            var next = queued; var nextSecret=queuedSecret; queued=null; queuedSecret=null;
+                            Start(next,nextSecret);
                         }
-                        else idle.Set();
+                        else { Frames.Clear(queuedSecret); queuedSecret=null; idle.Set(); }
                     }
                 }
             });
@@ -152,6 +209,7 @@ namespace ZapIMEAccount
         void Failure(string op, IdentityException error)
         {
             bool offline = error.Code == "network_unavailable" || error.Code == "timeout" || error.Status >= 500;
+            if(error.Code=="reauth_required") { Publish(Initial(),"请重新输入密码核验账户。"); return; }
             if (op == "recover" || state.Recovery)
                 Publish("recovery", offline ? "网络暂不可用，恢复尚未完成，请稍后重试。" : "原密钥核对未通过，请检查账户和恢复文件。");
             else if (op == "revoke")
@@ -167,7 +225,165 @@ namespace ZapIMEAccount
             else Publish(offline ? "offline" : "error", offline ? "连接中断，联网后会继续核对待同步内容。" : "服务未确认本轮同步，请稍后重试。");
         }
 
-        DataClient Data(string account) { return new DataClient(home, vault.Root, account); }
+        DataClient Data(string account) { return new DataClient(home,dataRoot,account); }
+
+        static string StateAccount(AccountState value)
+        {
+            return value.Login!=null ? value.Login.AccountId : value.Device!=null ? value.Device.AccountId : null;
+        }
+
+        static bool IsCandidate(string op) { return op=="detect" || op=="nativeLogin" || op=="nativeRegister" || op=="forgot"; }
+
+        void ResetCandidate()
+        {
+            candidate=null; candidateIdentity=null; capabilities=new Map();
+            candidateState="idle"; candidateError=""; candidatePending=0;
+        }
+
+        void CandidateFailure(IdentityException error)
+        {
+            if(candidateState=="idle") return;
+            candidateState="error";
+            switch(error.Code)
+            {
+                case "tls_untrusted": candidateError="无法验证服务器证书，请核对域名和系统时间。"; break;
+                case "endpoint_invalid": candidateError="请输入有效的 HTTPS 服务器地址。"; break;
+                case "configuration_invalid": case "redirect_rejected": candidateError="不支持此服务器，请核对地址和版本。"; break;
+                case "timeout": case "network_unavailable": candidateError="网络暂不可用，请重新检测。"; break;
+                case "limit_reached": candidateError="尝试过多，请等待 10 分钟再试。"; break;
+                case "username_taken": case "email_taken": case "email_already_verified": candidateError="用户名或邮箱已被使用。"; break;
+                case "unauthorized": candidateError="账号或密码不正确。"; break;
+                case "forbidden": candidateError="服务器拒绝该操作，请联系管理员。"; break;
+                case "pending_confirmation": candidateError="原站还有待发资料，请确认处理后再切换。"; break;
+                default: candidateError="操作未完成，请检查服务器与本机资料后重试。"; break;
+            }
+            Publish(Initial(),"");
+        }
+
+        int Pending()
+        {
+            string account=StateAccount(state);
+            if(account==null || state.Scope==0) return 0;
+            var kinds=new List<int>();
+            foreach(int kind in Transfer.Kinds) if(Transfer.Includes(state.Scope,kind)) kinds.Add(kind);
+            var request=new Map{{"op","pending_count"},{"kinds",kinds}};
+            return checked((int)Frames.Number(Data(account).Call(request,null),"pending"));
+        }
+
+        void Detect(Map request,CancellationToken cancel)
+        {
+            candidate=null; candidateIdentity=null; capabilities=new Map(); candidatePending=0;
+            candidate=AccountConfig.Native(Frames.Text(request,"server"));
+            candidateIdentity=nativeFactory(candidate);
+            capabilities=candidateIdentity.Detect(cancel);
+            candidatePending=Pending();
+            cancel.ThrowIfCancellationRequested();
+            candidateState="detected";
+            Publish(Initial(),"");
+        }
+
+        void RequireCandidate(Map request)
+        {
+            if(candidate==null || candidateIdentity==null || capabilities.Count==0 ||
+                AccountConfig.Native(Frames.Text(request,"server")).Server!=candidate.Server)
+                throw new IdentityException("configuration_invalid");
+        }
+
+        void NativeSwitch(Map request,byte[] password,CancellationToken cancel)
+        {
+            RequireCandidate(request);
+            var target=candidate;
+            var targetIdentity=candidateIdentity;
+            string token=targetIdentity.NativeLogin(Frames.Text(request,"login"),password,cancel);
+            var login=targetIdentity.Login(token,cancel);
+            login.Validate();
+            string key=AccountRoutes.Key(target.Server,login.AccountId);
+            string oldAccount=StateAccount(state);
+            string oldKey=oldAccount!=null && config!=null ? AccountRoutes.Key(config.Server,oldAccount) : "-";
+            candidatePending=Pending();
+            if(oldKey!="-" && oldKey!=key && candidatePending!=0 && !Frames.Flag(request,"preserve"))
+                throw new IdentityException("pending_confirmation");
+            string baseKey=routes.BaseKey;
+            if(baseKey=="-" && routes.ActiveKey=="-" && oldKey!="-") baseKey=oldKey;
+            if(baseKey=="-" && routes.ActiveKey=="-" && !File.Exists(Path.Combine(routes.Root,"account.dat")))
+            {
+                try
+                {
+                    var prior= new DataClient(home,routes.Root,login.AccountId).Call(Transfer.Op("preflight"),null);
+                    if(prior.ContainsKey("bound") && !Frames.Flag(prior,"bound")) baseKey=key;
+                }
+                catch(DataFailure error) { if(error.Message!="sync_workspace_binding_mismatch") throw; }
+            }
+            var nextRoutes=new AccountRoutes(routes.Root,baseKey,key);
+            var nextVault=nextRoutes.Vault(key);
+            var nextState=nextVault.ReadState();
+            // The fixed installation used the base library and vault. Copy only
+            // for its authenticated identity and retain its original files.
+            var legacy=routes.Vault("-");
+            var legacyState=legacy.ReadState();
+            bool migrateLegacy=nextState.Server==null && legacyState.Server==target.Server &&
+                StateAccount(legacyState)==login.AccountId;
+            if(migrateLegacy) nextState=legacyState;
+            if ((nextState.Server!=null && nextState.Server!=target.Server) ||
+                (nextState.Login!=null && (nextState.Login.AccountId!=login.AccountId || nextState.Login.SubjectFingerprint!=login.SubjectFingerprint)) ||
+                (nextState.Device!=null && (nextState.Device.AccountId!=login.AccountId || nextState.Device.SubjectFingerprint!=login.SubjectFingerprint)))
+                throw new DataFailure("sync_workspace_binding_mismatch");
+            string nextDataRoot=nextRoutes.DataRoot(key);
+            new DataClient(home,nextDataRoot,login.AccountId).Call(Transfer.Op("preflight"),null);
+            cancel.ThrowIfCancellationRequested();
+            if(migrateLegacy)
+            {
+                byte[] previous=legacy.Material();
+                try { if(previous!=null) nextVault.KeepMaterial(previous); }
+                finally { Frames.Clear(previous); }
+            }
+            // New local edits can arrive during authentication. A second
+            // read observes the latest queued work before the commit.
+            candidatePending=Pending();
+            if(oldKey!="-" && oldKey!=key && candidatePending!=0 && !Frames.Flag(request,"preserve"))
+                throw new IdentityException("pending_confirmation");
+            nextState.Server=target.Server; nextState.Login=login; nextState.SignedIn=true;
+            nextState.Checked=null; nextState.Blocked=null;
+            lock(gate)
+            {
+                cancel.ThrowIfCancellationRequested();
+                nextVault.SaveState(nextState);
+                if(routes.ActiveKey!=key || routes.BaseKey!=baseKey) nextRoutes.Commit();
+                // No further failing IO before publishing the already committed route.
+                routes=nextRoutes; vault=nextVault; state=nextState; dataRoot=nextDataRoot;
+                config=target; identity=targetIdentity;
+                recentToken=token; recentDeadline=DateTime.UtcNow.AddMinutes(3);
+                devices=new List<Map>(); conflict=null; copies=new List<Map>();
+                ResetCandidate();
+                Publish(Initial(),"登录成功。");
+            }
+            if(state.Scope!=0)
+            {
+                try { PrepareNative(null,cancel,false); Login(state.Scope,cancel); Execute("sync",Transfer.Op("sync"),null,cancel); }
+                catch(IdentityException e) { Failure("login",e); }
+                catch(DataFailure) { Publish("error","登录成功，请重新同步。"); }
+            }
+        }
+
+        void PrepareNative(byte[] password,CancellationToken cancel,bool fresh)
+        {
+            if(!ActiveNative) return;
+            var native=(INativeAccountIdentity)identity;
+            string token;
+            if(!fresh && recentToken!=null && DateTime.UtcNow<recentDeadline)
+            {
+                token=recentToken; recentToken=null;
+            }
+            else
+            {
+                if(password==null || password.Length==0) throw new IdentityException("reauth_required");
+                token=native.NativeLogin(state.Login.DisplayName,password,cancel);
+                var login=native.Login(token,cancel);
+                if(login.AccountId!=state.Login.AccountId || login.SubjectFingerprint!=state.Login.SubjectFingerprint)
+                    throw new IdentityException("identity_mismatch");
+            }
+            native.PrepareToken(token);
+        }
 
         void Login(int scope, CancellationToken cancel)
         {
@@ -231,10 +447,32 @@ namespace ZapIMEAccount
 
         void Execute(string op, Map request, byte[] code, CancellationToken cancel)
         {
+            if(request.ContainsKey("activeServer") || request.ContainsKey("activeAccount"))
+            {
+                if(Frames.Text(request,"activeServer")!=(config==null?"":config.Server) ||
+                    Frames.Text(request,"activeAccount")!=(state.SignedIn?state.Login.AccountId:""))
+                { Publish(Initial(),"账户已更换，请重新核对后再操作。"); return; }
+            }
+            if(op=="detect") { Detect(request,cancel); return; }
+            if(op=="nativeLogin") { NativeSwitch(request,code,cancel); return; }
+            if(op=="nativeRegister" || op=="forgot")
+            {
+                RequireCandidate(request);
+                if(op=="nativeRegister")
+                {
+                    candidateIdentity.NativeRegister(Frames.Text(request,"username"),Frames.Text(request,"email"),code,cancel);
+                    candidateState="registered";
+                }
+                else { candidateIdentity.Forgot(Frames.Text(request,"login"),cancel); candidateState="resetSent"; }
+                Publish(Initial(),""); return;
+            }
+            if(op=="switchSync") op="sync";
             if (op == "logout")
             {
                 state.SignedIn = state.Enrolled = false;
-                state.Login = null; state.Scope = 0; state.Checked = state.Blocked = null;
+                recentToken=null;
+                if(!ActiveNative) { state.Login=null; state.Scope=0; }
+                state.Checked = state.Blocked = null;
                 devices = new List<Map>(); conflict = null; copies = new List<Map>();
                 vault.SaveState(state);
                 Publish("signedOut", "已退出，本机资料和待同步修改已保留。"); return;
@@ -253,7 +491,7 @@ namespace ZapIMEAccount
             else if (op == "scopes")
             {
                 int selected = Transfer.Selection(request);
-                if (selected != 0 && !state.Enrolled) Login(selected, cancel);
+                if (selected != 0 && !state.Enrolled) { PrepareNative(code,cancel,false); Login(selected, cancel); }
                 else
                 {
                     state.Scope = selected;
@@ -272,6 +510,7 @@ namespace ZapIMEAccount
                     string id = Frames.Text(request,"id");
                     if (!devices.Exists(d => Frames.Text(d,"id") == id && !Frames.Flag(d,"self") &&
                         !Frames.Flag(d,"revoked") && !Frames.Flag(d,"owner"))) throw new InvalidDataException();
+                    PrepareNative(code,cancel,true);
                     try { identity.Revoke(state.Device, id, cancel); }
                     catch (IdentityException)
                     {
@@ -314,6 +553,7 @@ namespace ZapIMEAccount
                 if (state.Pending == 0 && conflict == null)
                     state.Checked = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                 vault.SaveState(state);
+                if(candidate!=null) candidatePending=Pending();
                 Publish(Initial(), conflict == null ? "" : "两个版本均已保留，请确认要使用的内容。");
             }
             finally { Frames.Clear(material); }

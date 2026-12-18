@@ -136,9 +136,10 @@ namespace ZapIME
         internal static bool AccountConfigured(string dir)
         {
             var files = ReadPayload(dir);
-            if (!files.ContainsKey("account-config.json")) return false;
+            if (!files.ContainsKey("ZapIMEAccountData.exe")) return false;
+            if (files.ContainsKey("account-config.json") != File.Exists(Path.Combine(dir, "account-config.json"))) throw new CryptographicException();
             foreach (string name in new[] { "ZapIMEAccountData.exe", "account-config.json" })
-                if (Sha(Path.Combine(dir, name)) != files[name]) throw new CryptographicException();
+                if (files.ContainsKey(name) && Sha(Path.Combine(dir, name)) != files[name]) throw new CryptographicException();
             return true;
         }
 
@@ -868,12 +869,30 @@ namespace ZapIME
             string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZapIME", "windows");
             SafePath(data);
             string database = Path.Combine(data, "library.sqlite3");
-            return new string[] { database + "-wal", database + "-shm", database + "-journal", database,
+            var personal = new List<string> { database + "-wal", database + "-shm", database + "-journal", database,
                                   Path.Combine(data, "account.dat"), Path.Combine(data, "account.dat.tmp"),
                                   Path.Combine(data, "material.dat"), Path.Combine(data, "material.dat.tmp"),
                                   Path.Combine(data, "settings", "input.json"),
                                   Path.Combine(data, "settings", "pending.json"),
                                   Path.Combine(data, "settings", "write.lock") };
+            string accounts=Path.Combine(data,"accounts");
+            SafePath(accounts);
+            if(Directory.Exists(accounts))
+            {
+                foreach(string profile in Directory.GetDirectories(accounts))
+                {
+                    if(!Digest.IsMatch(Path.GetFileName(profile))) continue;
+                    SafePath(profile);
+                    string db=Path.Combine(profile,"data","library.sqlite3");
+                    personal.AddRange(new [] {db+"-wal",db+"-shm",db+"-journal",db});
+                    string auth=Path.Combine(profile,"auth");
+                    foreach(string name in new [] {"account.dat","account.dat.tmp","material.dat","material.dat.tmp"})
+                        personal.Add(Path.Combine(auth,name));
+                }
+            }
+            personal.Add(Path.Combine(data,"account-route.txt.tmp"));
+            personal.Add(Path.Combine(data,"account-route.txt"));
+            return personal.ToArray();
         }
 
         internal static string Uninstall(string dir, bool erase, Action<int, string> progress)

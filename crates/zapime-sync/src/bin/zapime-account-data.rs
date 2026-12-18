@@ -51,9 +51,11 @@ fn exchange(input: &mut impl Read) -> Result<(Value, Secret), String> {
     }
     let body = frame(input, 8 * 1024 * 1024).map_err(|_| "response")?;
     let root = std::env::current_dir().map_err(|_| "storage")?;
-    if request["op"] == "preflight" {
-        windows::check_account(&root, profile).map_err(|e| e.to_string())?;
-        return Ok((json!({"allowed":true}), empty));
+    if request["op"] == "preflight" || request["op"] == "pending_count" {
+        return Ok((
+            windows::preflight(&root, profile, &request).map_err(|e| e.to_string())?,
+            empty,
+        ));
     }
     let material = workspace::Material::decode(profile, &secret).map_err(|_| "material")?;
     let value =

@@ -1,5 +1,6 @@
 # ZapIME（闪电输入法）完整产品与工程开发计划
 
+S7 以 [双端已确认线稿](https://github.com/ForceMind/ZapIME/blob/e97bdace31237e5e2ff5c068b571f08a3741f048/docs/design/s7-server-flow.pdf) 为准。Windows 接入、双站与安装验收进度见 [STATUS](STATUS.md)。
 S3/S4 内置账号和同步进度见 [STATUS](STATUS.md)，S1–S6 总计划在配套服务分支 builtin-accounts。
 
 ## Windows 日常输入体验 · 2026-12-17

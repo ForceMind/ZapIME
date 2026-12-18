@@ -16,17 +16,36 @@ namespace ZapIMEAccount
             if (!value) throw new Exception("W8: " + reason);
         }
 
-        sealed class Synthetic : IAccountIdentity
+        sealed class Synthetic : INativeAccountIdentity
         {
-            internal bool denied, offline, enrolled, revoked, requireRecovery, wait;
+            internal bool denied, offline, enrolled, revoked, requireRecovery, wait, badPassword;
+            internal string origin;
+            string prepared;
             internal int posts, logins, enrollments;
             internal string enrolledDevice;
             internal List<int> kinds = new List<int>();
             public bool Reopen() { return false; }
+            public Map Detect(CancellationToken cancel) { cancel.ThrowIfCancellationRequested(); return new Map {
+                {"protocol",1},{"origin",origin},{"registration_open",true},{"mail_enabled",false},{"oidc_enabled",false}}; }
+            public string NativeLogin(string user,byte[] password,CancellationToken cancel)
+            {
+                if(wait) cancel.WaitHandle.WaitOne(10000);
+                cancel.ThrowIfCancellationRequested();
+                if(badPassword)throw new IdentityException("unauthorized",401);
+                Check(password!=null && password.Length>0,"native password");
+                logins++;
+                return "synthetic";
+            }
+            public void NativeRegister(string username,string email,byte[] password,CancellationToken cancel)
+            { Check(password!=null && password.Length>0,"native registration"); }
+            public void Forgot(string username,CancellationToken cancel) { }
+            public void PrepareToken(string token){ prepared=token; }
+            public void ClearToken(){ prepared=null; }
             public string AcquireAccessToken(CancellationToken cancel, bool fresh)
             {
                 if (wait) cancel.WaitHandle.WaitOne(5000);
                 cancel.ThrowIfCancellationRequested();
+                if(prepared!=null){string token=prepared;prepared=null;return token;}
                 logins++;
                 return "synthetic";
             }
@@ -154,6 +173,62 @@ namespace ZapIMEAccount
             }
         }
 
+        static void NativeProfiles(string home,string root)
+        {
+            const string a="https://a.example",b="https://b.example:8443";
+            var first=new Synthetic{origin=a};
+            var second=new Synthetic{origin=b};
+            Func<AccountConfig,INativeAccountIdentity> factory=config=>config.Server==a?first:second;
+            var aKey=AccountRoutes.Key(a,Account);var bKey=AccountRoutes.Key(b,Account);
+            Check(aKey!=bKey,"same UUID on other origin");
+            var password=Frames.Utf8.GetBytes("synthetic-password");
+            try
+            {
+                using(var worker=new AccountWorker(home,root,null,null,factory))
+                {
+                    Check(!Frames.Flag(worker.Request(Transfer.Op("status"),null),"configured"),"generic first start");
+                    worker.Request(new Map{{"op","detect"},{"server",a}},null);
+                    Check(Frames.Text(worker.Await(),"candidateState")=="detected","detect A");
+                    worker.Request(new Map{{"op","nativeLogin"},{"server",a},{"login","linzhou"},{"only",true}},password);
+                    var view=worker.Await();
+                    Check(Frames.Text(view,"status")=="local" && Frames.Flag(view,"firstConsent") && first.enrollments==0,"first login only");
+                    var routes=AccountRoutes.Read(root);
+                    Check(routes.ActiveKey==aKey && routes.BaseKey==aKey && routes.DataRoot(aKey)==root,"first adopts unbound base");
+                    Run(worker,new Map{{"op","scopes"},{"phrases",true}},"synced");
+                    var old=routes.Vault(aKey).ReadState().Device;
+                    Check(old!=null && first.kinds.Count>0 && first.kinds.TrueForAll(k=>k==3),"first selective enrollment");
+                    worker.Request(new Map{{"op","detect"},{"server",b}},null);
+                    Check(Frames.Text(worker.Await(),"candidateState")=="detected","detect B");
+                    second.badPassword=true;
+                    worker.Request(new Map{{"op","nativeLogin"},{"server",b},{"login","linzhou"},{"only",true}},password);
+                    Check(Frames.Text(worker.Await(),"candidateState")=="error" && AccountRoutes.Read(root).ActiveKey==aKey,"bad password retains A");
+                    second.badPassword=false;
+                    worker.Request(new Map{{"op","nativeLogin"},{"server",b},{"login","linzhou"},{"only",true}},password);
+                    Check(Frames.Text(worker.Await(),"status")=="local","B login succeeds");
+                    routes=AccountRoutes.Read(root);
+                    Check(routes.ActiveKey==bKey && routes.DataRoot(bKey)!=root && routes.Vault(bKey).Material()==null,"B new material and library");
+                    Run(worker,new Map{{"op","scopes"},{"clipboard",true}},"synced");
+                    Check(second.kinds.Count>0 && second.kinds.TrueForAll(k=>k==5),"B clipboard only");
+                    Check(routes.Vault(aKey).ReadState().Device.DeviceId==old.DeviceId &&
+                        routes.Vault(bKey).ReadState().Device.DeviceToken!=old.DeviceToken,"distinct device credentials");
+                    worker.Request(new Map{{"op","detect"},{"server",a}},null);worker.Await();
+                    first.wait=true;
+                    worker.Request(new Map{{"op","nativeLogin"},{"server",a},{"login","linzhou"},{"only",true}},password);
+                    worker.Request(Transfer.Op("discard"),null);worker.Await();
+                    Check(AccountRoutes.Read(root).ActiveKey==bKey,"cancel retains B");
+                }
+                using(var restarted=new AccountWorker(home,root,null,null,factory))
+                {
+                    Check(Frames.Text(restarted.Request(Transfer.Op("status"),null),"server")==b,"restart B");
+                    first.wait=false;
+                    restarted.Request(new Map{{"op","detect"},{"server",a}},null);restarted.Await();
+                    restarted.Request(new Map{{"op","nativeLogin"},{"server",a},{"login","linzhou"},{"only",true}},password);
+                    Check(Frames.Text(restarted.Await(),"status")=="synced" && AccountRoutes.Read(root).ActiveKey==aKey,"switch back to A");
+                    Check(first.enrollments==1 && first.kinds.TrueForAll(k=>k==3),"A resumes previous scope and device");
+                }
+            }
+            finally{Frames.Clear(password);}
+        }
         static int Main(string[] args)
         {
             string root = Path.Combine(Path.GetTempPath(), "zapime-w8-" + Guid.NewGuid().ToString("N"));
@@ -164,6 +239,8 @@ namespace ZapIMEAccount
                 string config = Path.Combine(args[0],"account-config.json");
                 if (File.Exists(config)) AccountConfig.Load(config);
                 Exercise(Path.GetFullPath(args[0]),root);
+                NativeProfiles(Path.GetFullPath(args[0]),Path.Combine(root,"s7"));
+                Console.WriteLine("S7 PASS: generic account start, same UUID on two origins, scoped selection, failed login, cancel, and restart/switch back");
                 Console.WriteLine("W8 PASS: isolated identity, cancel, DPAPI, SQLite, scope isolation, offline restart, recovery gate, revocation and logout");
                 return 0;
             }

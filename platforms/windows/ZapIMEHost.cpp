@@ -160,7 +160,7 @@ class Host {
             auto &entry=rows.entries[index];
             if(entry.source==SIZE_MAX&&!entry.record.is_null()){
                 if(!personal)return {{"error","private_session"}};
-                auto check=library.bounded({{"op","get"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}},25);
+                auto check=library.bounded({{"op","get"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}},25,rows.profile);
                 if(!check.contains("row")||check.at("row").at("text")!=entry.text)
                     return {{"error","stale_record"}};
             }
@@ -179,8 +179,8 @@ class Host {
             }
         }else view=run(op);
         if(view.contains("error"))return view;
-        if(chosen.is_string()&&view.at("commit")==chosen&&view.at("preedit")==""&&!previousCode.empty())
-            proposed={{"op","learn"},{"code",previousCode},{"text",chosen},{"exact",exact}};
+        if(chosen.is_string()&&view.at("commit")==chosen&&view.at("preedit")==""&&!previousCode.empty()&&!rows.profile.empty())
+            proposed={{"op","learn"},{"code",previousCode},{"text",chosen},{"exact",exact},{"_profile",rows.profile.u8string()}};
         rows.project(view,personal,library);
         view.erase("complete");
         if(!proposed.is_null()&&settings.snapshot().learning)view["predict"]=true;
@@ -211,8 +211,9 @@ class Host {
         Json op=name=="undo"?Json{{"op","undo"},{"token",in.at("token")}}:
             rows.change(name,in.at("index").get<size_t>());
         if(op.is_null())return;
-        if(!library.post([this,stamp,name,op]{
-            auto answer=zaplib::request(op);
+        if(rows.profile.empty())return;
+        if(!library.post([this,stamp,name,op,profile=rows.profile]{
+            auto answer=zaplib::request(op,profile);
             if(answer.contains("error"))menuResult(stamp,L"记录已变化或操作失败，请重新输入",{});
             else menuResult(stamp,name=="pin"?L"已置顶，下次输入生效":name=="unpin"?L"已取消置顶":
                             name=="delete"?L"已删除学习记录":L"已撤销",answer.value("token",""));

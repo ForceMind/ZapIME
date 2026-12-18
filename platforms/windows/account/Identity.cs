@@ -37,6 +37,20 @@ namespace ZapIMEAccount
         public string TokenEndpoint { get; private set; }
         public string UserCenter { get; private set; }
 
+        internal static AccountConfig Native(string server)
+        {
+            Uri uri = IdentityWire.Https(server.Trim(), false);
+            string origin = uri.GetLeftPart(UriPartial.Authority);
+            if (uri.AbsolutePath != "/" || !(server.Trim().Equals(origin, StringComparison.OrdinalIgnoreCase) ||
+                server.Trim().Equals(origin + "/", StringComparison.OrdinalIgnoreCase) ||
+                server.Trim().Equals(origin + ":443", StringComparison.OrdinalIgnoreCase) ||
+                server.Trim().Equals(origin + ":443/", StringComparison.OrdinalIgnoreCase)))
+                throw new IdentityException("endpoint_invalid");
+            return new AccountConfig { Server=origin, Issuer=origin+"/account", Audience=origin,
+                ClientId="zapime-native", AuthorizationEndpoint=origin+"/console/auth/authorize",
+                TokenEndpoint=origin+"/console/auth/token", UserCenter=origin+"/console/" };
+        }
+
         internal static AccountConfig Load(string path)
         {
             try
@@ -427,7 +441,17 @@ namespace ZapIMEAccount
         void Revoke(InstallationIdentity installation, string targetDeviceId, CancellationToken cancel);
     }
 
-    internal sealed class AccountIdentity : IAccountIdentity
+    internal interface INativeAccountIdentity : IAccountIdentity
+    {
+        Dictionary<string,object> Detect(CancellationToken cancel);
+        string NativeLogin(string user,byte[] password,CancellationToken cancel);
+        void NativeRegister(string username,string email,byte[] password,CancellationToken cancel);
+        void Forgot(string username,CancellationToken cancel);
+        void PrepareToken(string token);
+        void ClearToken();
+    }
+
+    internal sealed class AccountIdentity : INativeAccountIdentity
     {
         private const int RequestTimeout = 20000;
         private const int BrowserTimeout = 300000;
@@ -439,6 +463,60 @@ namespace ZapIMEAccount
         private Uri browserUrl;
         private CancellationToken browserCancel;
         private Stopwatch browserClock;
+        private string preparedToken;
+
+        public Dictionary<string, object> Detect(CancellationToken cancel)
+        {
+            var reply = Send("GET", new Uri(config.Server + "/console/api/local/native-config"),
+                null, null, null, null, 4096, cancel, false, config.Server);
+            var capabilities = SuccessfulJson(reply,4096);
+            object protocol;
+            if (!capabilities.TryGetValue("protocol", out protocol) || !(protocol is int) ||
+                (int)protocol != 1 || IdentityWire.Text(capabilities,"origin") != config.Server)
+                throw new IdentityException("configuration_invalid");
+            foreach (string field in new [] {"registration_open","mail_enabled","oidc_enabled"})
+                if (!capabilities.ContainsKey(field) || !(capabilities[field] is bool))
+                    throw new IdentityException("configuration_invalid");
+            return capabilities;
+        }
+
+        public string NativeLogin(string user, byte[] password, CancellationToken cancel)
+        {
+            if (password == null || password.Length == 0 || password.Length > 512 || !IdentityWire.Visible(user,320))
+                throw new IdentityException("invalid_request");
+            var token=NativePost("native-login", new { login=user, password=IdentityWire.Utf8.GetString(password) }, cancel);
+            string access=IdentityWire.Text(token,"access_token");
+            if (!String.Equals(IdentityWire.Text(token,"token_type"),"Bearer",StringComparison.OrdinalIgnoreCase) ||
+                !IdentityWire.ValidAccessToken(access) || token.Count != 4)
+                throw new IdentityException("token_exchange_failed");
+            return access;
+        }
+
+        public void NativeRegister(string username, string email, byte[] password, CancellationToken cancel)
+        {
+            if (password == null || password.Length == 0 || password.Length > 512 || !IdentityWire.Visible(username,64))
+                throw new IdentityException("invalid_request");
+            var result=NativePost("native-register",new { username=username, email=email, password=IdentityWire.Utf8.GetString(password) },cancel);
+            if (!result.ContainsKey("ok") || !Object.Equals(result["ok"],true)) throw new IdentityException("response_invalid");
+        }
+
+        public void Forgot(string username, CancellationToken cancel)
+        {
+            if (!IdentityWire.Visible(username,320)) throw new IdentityException("invalid_request");
+            var result=NativePost("forgot", new { login=username }, cancel);
+            if (!result.ContainsKey("ok") || !Object.Equals(result["ok"],true)) throw new IdentityException("response_invalid");
+        }
+
+        private Dictionary<string,object> NativePost(string path, object value, CancellationToken cancel)
+        {
+            byte[] body=IdentityWire.Utf8.GetBytes(new JavaScriptSerializer().Serialize(value));
+            try { return SuccessfulJson(Send("POST",new Uri(config.Server+"/console/api/local/"+path),
+                null,null,body,"application/json",32768,cancel,false,config.Server),32768); }
+            finally { Frames.Clear(body); }
+        }
+
+        public void PrepareToken(string token) { preparedToken=token; }
+        public void ClearToken() { preparedToken=null; }
 
         internal AccountIdentity(AccountConfig config)
         {
@@ -492,6 +570,7 @@ namespace ZapIMEAccount
         public string AcquireAccessToken(CancellationToken cancel, bool freshAuthentication)
         {
             cancel.ThrowIfCancellationRequested();
+            if (preparedToken != null) { string token=preparedToken; preparedToken=null; return token; }
             lock (browserLock)
             {
                 if (browserActive) throw new IdentityException("login_in_progress");
@@ -682,7 +761,7 @@ namespace ZapIMEAccount
         }
 
         private static HttpReply Send(string method, Uri uri, string bearer, string device, byte[] body, string contentType,
-            int maxResponseBytes, CancellationToken cancel, bool accountDisplay = false)
+            int maxResponseBytes, CancellationToken cancel, bool accountDisplay = false, string origin = null)
         {
             cancel.ThrowIfCancellationRequested();
             if (maxResponseBytes < 0 || maxResponseBytes > MaxBody || (body != null && body.Length > MaxBody) ||
@@ -708,6 +787,7 @@ namespace ZapIMEAccount
             if (bearer != null) request.Headers[HttpRequestHeader.Authorization] = "Bearer " + bearer;
             if (device != null) request.Headers["X-ZapIME-Device"] = device;
             if (accountDisplay) request.Headers["X-ZapIME-Account-Display"] = "1";
+            if (origin != null) request.Headers["Origin"] = origin;
             if (body != null) { request.ContentType = contentType; request.ContentLength = body.Length; }
             else if (method == "POST" || method == "PUT") request.ContentLength = 0;
             int expired = 0;
@@ -748,6 +828,8 @@ namespace ZapIMEAccount
             {
                 cancel.ThrowIfCancellationRequested();
                 if (Volatile.Read(ref expired) != 0 || error.Status == WebExceptionStatus.Timeout) throw new IdentityException("timeout");
+                if (error.Status == WebExceptionStatus.TrustFailure || error.Status == WebExceptionStatus.SecureChannelFailure)
+                    throw new IdentityException("tls_untrusted");
                 throw new IdentityException("network_unavailable");
             }
             catch (IOException)
@@ -774,7 +856,7 @@ namespace ZapIMEAccount
                 switch (remote)
                 {
                     case "unauthorized": case "forbidden": case "invalid_request": case "limit_reached":
-                    case "not_found": case "server_busy": case "storage_unavailable": case "console_key_required":
+                    case "username_taken": case "email_taken": case "email_already_verified": case "not_found": case "server_busy": case "storage_unavailable": case "console_key_required":
                     case "console_key_unavailable": case "key_descriptor_legacy": case "key_descriptor_mismatch":
                     case "key_descriptor_conflict": code = remote; break;
                 }

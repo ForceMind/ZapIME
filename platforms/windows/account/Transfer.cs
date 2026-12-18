@@ -9,12 +9,12 @@ namespace ZapIMEAccount
 {
     internal sealed class Transfer
     {
-        internal static readonly int[] Kinds = { 1, 3, 4 };
+        internal static readonly int[] Kinds = { 1, 3, 4, 5 };
         internal static bool Includes(int scope, int kind) { return (scope & (1 << kind)) != 0; }
         internal static int Selection(Map request)
         {
             return (Frames.Flag(request, "words") ? 2 : 0) | (Frames.Flag(request, "phrases") ? 8 : 0)
-                | (Frames.Flag(request, "favorites") ? 16 : 0);
+                | (Frames.Flag(request, "favorites") ? 16 : 0) | (Frames.Flag(request, "clipboard") ? 32 : 0);
         }
 
         private readonly string device;
