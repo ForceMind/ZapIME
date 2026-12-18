@@ -19,7 +19,67 @@ from android_a3_modern_oidc import (
 
 
 @contextmanager
-def site(folder, report, role, username, password):
+def local_gateway(leaf, key):
+    """Use only A3's existing two .test names, port mapping and ephemeral CA."""
+    import http.client
+    import http.server
+    import ssl
+    import threading
+    from android_a3_oidc import LOGIN_HOST, RETURN_HOST
+    routes = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def forward(self):
+            port = routes.get(self.headers.get("Host"))
+            size = int(self.headers.get("Content-Length", "0"))
+            if not port or not 0 <= size <= 33554432 or self.headers.get("Transfer-Encoding"):
+                self.send_error(400)
+                return
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            try:
+                conn.request(self.command, self.path, self.rfile.read(size), dict(self.headers))
+                response = conn.getresponse()
+                body = response.read()
+                self.send_response(response.status)
+                for header, value in response.getheaders():
+                    if header.lower() not in ("content-length", "connection", "transfer-encoding"):
+                        self.send_header(header, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            finally:
+                conn.close()
+
+        do_GET = do_POST = do_PUT = do_DELETE = forward
+
+    @contextmanager
+    def route(folder, port, role, report):
+        host = {"site_a": LOGIN_HOST, "site_b": RETURN_HOST}[role]
+        routes[host] = port
+        try:
+            yield "https://" + host
+        finally:
+            del routes[host]
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(leaf, key)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server.server_port, route
+        finally:
+            server.shutdown()
+            thread.join(5)
+            require(not thread.is_alive() and not routes, "gateway_cleanup")
+
+
+@contextmanager
+def site(folder, report, role, username, password, route):
     db = os.environ["ZAPIME_TEST_DATABASE_URL"]
     require(db == "postgres://postgres:zapime-a3-ci-only@localhost:5432/zapime_a3_test?sslmode=disable",
             "unexpected_database")
@@ -36,8 +96,8 @@ def site(folder, report, role, username, password):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    with tunnel(folder, port, role, report) as origin:
-        require(re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com", origin), "origin")
+    with route(folder, port, role, report) as origin:
+        require(re.fullmatch(r"https://(?:[a-z0-9-]+\.trycloudflare\.com|a3-oidc\.example\.test|return-a3\.example\.test)", origin), "origin")
         key = folder / role
         key.write_bytes(secrets.token_bytes(32))
         key.chmod(0o600)
@@ -54,7 +114,21 @@ def site(folder, report, role, username, password):
             child = subprocess.Popen([str(binary)], env=env, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
             try:
-                wait_for(lambda: read_https(origin, "/console/api/local/native-config"),
+                def health():
+                    require(child.poll() is None, "server_exited")
+                    if route is tunnel:
+                        return read_https(origin, "/console/api/local/native-config")
+                    import http.client
+                    local = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                    try:
+                        local.request("GET", "/console/api/local/native-config", headers={"Host": origin[8:]})
+                        reply = local.getresponse()
+                        return reply.status, reply.read()
+                    except OSError:
+                        return 0, b""
+                    finally:
+                        local.close()
+                wait_for(health,
                          lambda pair: pair[0] == 200 and json.loads(pair[1])["origin"] == origin,
                          90, "native_unreachable")
                 yield origin, count
@@ -65,18 +139,21 @@ def site(folder, report, role, username, password):
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=5)
-                report["cleanup"][role + "_server"] = child.poll() is not None
+                require(child.poll() is not None, "server_cleanup")
+                report[role + "_stopped"] = True
         finally:
             query("DROP SCHEMA " + schema + " CASCADE")
 
 
-def exercise(folder, report, api, adb):
-    identity = guard(adb, api)
+def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=None):
+    identity = verify(adb, api)
     require(not adb.shell("pm", "path", MAIN_PACKAGE, check=False), "existing_installation")
     marker = "/data/local/tmp/s7-" + identity + ".xml"
     adb.run("shell", "test", "!", "-e", marker)
     report["stage"] = "generic_build"
-    apks, _ = build_apks(folder, "", "", "", generic=True)
+    if package is None:
+        apks, _ = build_apks(folder, "", "", "", generic=True)
+        package = apks[0]
     username = "demo" + secrets.token_hex(5)
     first, second = secrets.token_hex(14), secrets.token_hex(14)
 
@@ -93,7 +170,7 @@ def exercise(folder, report, api, adb):
         click_text(adb, marker, label, scroll=True)
 
     def fill(label, value):
-        require(re.fullmatch(r"(?:https://[a-z0-9-]+\.trycloudflare\.com|[a-z0-9]+)", value), "input")
+        require(re.fullmatch(r"(?:https://(?:[a-z0-9-]+\.trycloudflare\.com|a3-oidc\.example\.test|return-a3\.example\.test)|[a-z0-9]+)", value), "input")
         click(label)
         def focused():
             return next((n for n in nodes() if n.get("content-desc") == label
@@ -134,13 +211,13 @@ def exercise(folder, report, api, adb):
         require(count("automatic_devices") == 1, "missing_device")
 
     stage("temporary_sites")
-    with site(folder, report, "site_a", username, first) as (a, count_a), \
-            site(folder, report, "site_b", username, second) as (b, count_b):
+    with site(folder, report, "site_a", username, first, route) as (a, count_a), \
+            site(folder, report, "site_b", username, second, route) as (b, count_b):
         require(a != b, "distinct_sites")
-        guard(adb, api)
+        verify(adb, api)
         try:
             stage("login_a")
-            adb.run("install", "-t", str(apks[0]), timeout=60)
+            adb.run("install", "-t", str(package), timeout=60)
             home("账号与同步")
             login(a, first)
             stage("consent_a")
@@ -176,12 +253,13 @@ def exercise(folder, report, api, adb):
             require(count_b("operations") == 0 and count_a("operations") == 1, "cross_site_data")
             stage("verified")
         finally:
-            guard(adb, api)
+            verify(adb, api)
             adb.run("shell", "rm", "-f", marker)
             adb.run("shell", "test", "!", "-e", marker)
             if adb.shell("pm", "path", MAIN_PACKAGE, check=False):
                 adb.run("uninstall", MAIN_PACKAGE)
-            report["cleanup"]["app"] = not adb.shell("pm", "path", MAIN_PACKAGE, check=False)
+            require(not adb.shell("pm", "path", MAIN_PACKAGE, check=False), "app_cleanup")
+            report["app_removed"] = True
 
 
 if __name__ == "__main__":
@@ -191,7 +269,7 @@ if __name__ == "__main__":
         require(api in (35, 36), "unsupported_emulator")
         with tempfile.TemporaryDirectory(prefix="s7-private-") as tmp:
             exercise(Path(tmp), report, api, Adb([str(shutil.which("adb")), "-s", "emulator-5554"]))
-        require(len(report["cleanup"]) == 7 and all(report["cleanup"].values()), "cleanup_incomplete")
+        require(len(report["cleanup"]) == 4 and report["app_removed"] and report["site_a_stopped"] and report["site_b_stopped"] and all(report["cleanup"].values()), "cleanup_incomplete")
         report["status"] = "PASS"
     except Rejected as error:
         report["failure"] = str(error)

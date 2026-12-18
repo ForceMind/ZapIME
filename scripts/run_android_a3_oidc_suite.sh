@@ -12,6 +12,7 @@ run_case() {
     python3 scripts/android_a3_oidc.py "$output/probe.apk" "$signer" "$@" || result=1
 }
 
+run_case "$output/oidc-account.test" "$output/native-source/fixture.apk" "$output/sync-host-fixture" native-sites
 run_case "$output/oidc-auth.test"
 run_case "$output/oidc-account.test" "$output/main-source/fixture.apk"
 run_case "$output/oidc-account.test" "$output/main-source/fixture.apk" "$output/sync-host-fixture"

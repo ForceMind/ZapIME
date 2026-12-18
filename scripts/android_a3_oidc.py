@@ -959,11 +959,15 @@ def run(report, adb, identity, apk, go_proof, fingerprint, work, main_apk=None, 
     submitted, main_submitted, mapped, reverse_added = False, False, False, False
     with ExitStack() as resources:
         mode = specialized or ("foreground" if sync_binary else "main" if main_apk else "probe")
-        if sync_binary:
+        if mode == "native-sites":
+            from android_native_sites import exercise, local_gateway
+            port, route = resources.enter_context(local_gateway(leaf, leaf_key))
+        elif sync_binary:
             bridge, verify_receiver, follow_up = resources.enter_context(foreground_server(work, report, sync_binary, mode))
         else:
             bridge = verify_receiver = follow_up = None
-        port, status = resources.enter_context(issuer(work, leaf, leaf_key, fingerprint, go_proof, mode, bridge))
+        if mode != "native-sites":
+            port, status = resources.enter_context(issuer(work, leaf, leaf_key, fingerprint, go_proof, mode, bridge))
         try:
             guard(adb, identity, root=True)
             adb.run("remount")
@@ -980,6 +984,16 @@ def run(report, adb, identity, apk, go_proof, fingerprint, work, main_apk=None, 
             require(adb.shell("pm", "path", PACKAGE, check=False) == "", "first_fixture_uninstall_failed")
             ca.install()
             main_submitted = main_apk is not None
+            if mode == "native-sites":
+                def verify(device, api):
+                    require(api == 28, "unexpected_local_api")
+                    guard(device, identity, root=True)
+                    return identity
+                exercise(work, report, 28, adb, route=route, verify=verify, package=main_apk)
+                require(report["app_removed"] and report["site_a_stopped"] and report["site_b_stopped"],
+                        "native_cleanup")
+                report["dual_site"] = "PASS"
+                return
             report["stage"] = "test_apk_install"
             adb.run("install", "-t", str(main_apk or apk), timeout=60)
             report["stage"] = "system_app_link_verification"
@@ -1125,13 +1139,15 @@ def run(report, adb, identity, apk, go_proof, fingerprint, work, main_apk=None, 
 
 
 def main():
-    modes = {"queue-window": "queue", "archive-origin": "archive", "automatic": "automatic",
+    modes = {"native-sites": "native-sites", "queue-window": "queue", "archive-origin": "archive", "automatic": "automatic",
              "automatic-recovery": "automatic-recovery"}
     specialized = modes.get(sys.argv[6]) if len(sys.argv) == 7 else None
     foreground = len(sys.argv) == 6 or specialized is not None
     main_mode = len(sys.argv) == 5 or foreground
     output = ROOT / "target/a3-android-oidc" / (f"{sys.argv[6]}-report.json" if specialized else "foreground-report.json" if foreground else "main-report.json" if main_mode else "report.json")
-    if specialized in AUTOMATIC_MODES:
+    if specialized == "native-sites":
+        scope = "API28 unconfigured test-only APK, two native password servers, isolated A3 TLS"
+    elif specialized in AUTOMATIC_MODES:
         scope = "API28 native test-only APK with real Android browser OIDC, automatic authorization, and PostgreSQL"
     elif specialized == "archive":
         scope = "API28 native test-only APK with seeded sign-in; imported origin remains unverified after matching authenticated HTTPS pull"

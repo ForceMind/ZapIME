@@ -65,7 +65,12 @@ def read_https(origin, path):
             return response.status, response.read(16_385)
     except urllib.error.HTTPError as error:
         return error.code, b""
-    except (OSError, urllib.error.URLError):
+    except (OSError, urllib.error.URLError) as exc:
+        cause = getattr(exc, "reason", exc)
+        if not getattr(read_https, "reported", False):
+            print("HTTPS transport:", type(cause).__name__, "errno", getattr(cause, "errno", None),
+                  "verify", getattr(cause, "verify_code", None), flush=True)
+            read_https.reported = True
         return 0, b""
 
 
@@ -95,7 +100,8 @@ def tunnel(work, port, role, report):
 
             def assigned():
                 require(child.poll() is None, "temporary_https_client_exited")
-                match = ORIGIN.search(logfile.read_bytes()[:65_536])
+                data = logfile.read_bytes()[:65_536]
+                match = next((m for m in ORIGIN.finditer(data) if m.group() != b"https://api.trycloudflare.com"), None)
                 return match.group().decode("ascii") if match else None
 
             try:

@@ -120,6 +120,9 @@ jobs:
           {"issuer":"https://a3-oidc.example.test","authorization":"https://a3-oidc.example.test/auth","token":"https://a3-oidc.example.test/token","callback":"https://return-a3.example.test/callback","resource":"https://a3-oidc.example.test/a3-device-enrollment","sync_server":"https://a3-oidc.example.test","client_id":"zapime-android-synthetic"}
           JSON
           bash scripts/build_android_a3_source_fixture.sh "$output" "$output/public.json"
+          mkdir -p "$output/../native-source"
+          cp -r "$output/assets" "$output/../native-source/assets"
+          bash scripts/build_android_a3_source_fixture.sh "$output/../native-source" -
           bash scripts/test_android_sync_http.sh
           bash scripts/test_android_sync_round.sh
       - name: Build signed test-only App Link probe
@@ -146,6 +149,7 @@ jobs:
           }
           sign_fixture "$output/aligned.apk" "$output/probe.apk"
           sign_fixture "$output/main-source/aligned.apk" "$output/main-source/fixture.apk"
+          sign_fixture "$output/native-source/aligned.apk" "$output/native-source/fixture.apk"
       - name: Prepare locked Node issuer and Go verifier
         run: |
           set -euo pipefail
@@ -208,4 +212,5 @@ jobs:
             target/a3-android-oidc/modern-report.json
             target/a3-android-oidc/builtin-report.json
             target/a3-android-oidc/s7-report.json
+            target/a3-android-oidc/native-sites-report.json
           if-no-files-found: error
