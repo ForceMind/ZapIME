@@ -6,11 +6,11 @@ function Checked([scriptblock]$Command) {
     if ($LASTEXITCODE -ne 0) { throw "Native command failed: $Command" }
 }
 Checked { python scripts/verify_upstream.py }
-Checked { python scripts/fetch_resources.py }
+$Stage = 'target/windows-native/Release'
+Checked { python scripts/fetch_resources.py --windows --stage "$Stage/EngineResources" }
 Checked { cargo build --release --locked -p zapime-core }
 Checked { cmake -S platforms/windows -B target/windows-native -A x64 }
 Checked { cmake --build target/windows-native --config Release }
-$Stage = 'target/windows-native/Release'
 $Versions = foreach ($Name in 'ZapIMEHost','ZapIMEHostBaseline') {
     $Path = Join-Path $Stage "$Name.exe"
     $Hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -19,8 +19,6 @@ $Versions = foreach ($Name in 'ZapIMEHost','ZapIMEHostBaseline') {
 }
 if ($Versions[0] -eq $Versions[1]) { throw 'Service builds must differ' }
 [IO.File]::WriteAllText((Join-Path $PWD "$Stage/current.txt"), ($Versions -join "`n"), [Text.Encoding]::ASCII)
-New-Item -ItemType Directory -Force "$Stage/EngineResources" | Out-Null
-Copy-Item target/resources/* "$Stage/EngineResources/" -Force
 Copy-Item third_party "$Stage/third_party" -Recurse -Force
 Copy-Item LICENSE "$Stage/LICENSE" -Force
 Checked { python scripts/collect_rust_notices.py x86_64-pc-windows-msvc "$Stage/rust-licenses" }

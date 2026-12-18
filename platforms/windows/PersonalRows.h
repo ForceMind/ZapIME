@@ -66,6 +66,8 @@ struct PersonalRows {
         size_t source;
         bool complete;
         Json record=nullptr;
+        bool exact=false;
+        bool preferred=false;
     };
     std::vector<Entry> entries;
     std::string code;
@@ -83,31 +85,46 @@ struct PersonalRows {
         }
         return out;
     }
-    void project(Json &state,bool enabled,LibraryWorker &worker){
+    size_t rankablePrefix()const{
+        size_t count=0;
+        for(auto &entry:entries){
+            if(entry.source==SIZE_MAX||!entry.complete||!entry.exact||entry.preferred)break;
+            ++count;
+        }
+        return count;
+    }
+    void initialize(Json &state){
         entries.clear();available=false;
         code=normalized(state.value("code",""));
         auto &words=state.at("candidates");
         for(size_t i=0;i<words.size();++i){
             const bool full=state.contains("complete")&&i<state.at("complete").size()&&
                             state.at("complete").at(i).get<bool>();
-            entries.push_back({words[i].get<std::string>(),i,full});
+            const bool exact=state.contains("exact")&&state.at("exact").is_array()&&
+                             i<state.at("exact").size()&&state.at("exact")[i].is_boolean()&&
+                             state.at("exact")[i].get<bool>();
+            entries.push_back({words[i].get<std::string>(),i,full,nullptr,exact});
         }
-        if(!enabled||code.empty())return;
-        auto result=worker.bounded({{"op","lookup"},{"code",code}});
+        state.erase("exact");
+    }
+    void applyLookup(Json &state,const Json &result){
         if(result.contains("error"))return;
         available=true;revision=result.at("version").get<uint64_t>();
         std::vector<Entry> priority,recent;
         for(auto &row:result.at("rows")){
             auto value=row.at("text").get<std::string>();
             auto found=std::find_if(entries.begin(),entries.end(),[&](const Entry &e){return e.text==value;});
-            const bool promote=row.at("pinned").get<bool>()||!row.at("learned").get<bool>();
+            const bool explicitPreference=row.at("pinned").get<bool>()||!row.at("learned").get<bool>();
+            const bool learnedPreference=found!=entries.end()&&found->complete&&found->exact&&
+                                         row.value("learning_priority",0)>0;
+            const bool promote=explicitPreference||learnedPreference;
             if(found!=entries.end()&&!promote){
                 if(found->complete)found->record=row;
                 continue;
             }
-            Entry entry{value,SIZE_MAX,true,row};
+            Entry entry{value,SIZE_MAX,true,row,false,promote};
             if(found!=entries.end()){
-                if(found->complete)entry.source=found->source;
+                if(found->complete){entry.source=found->source;entry.exact=found->exact;}
                 entries.erase(found);
             }
             if(promote)priority.push_back(std::move(entry));
@@ -116,8 +133,14 @@ struct PersonalRows {
         entries.insert(entries.begin()+std::min<size_t>(5,entries.size()),recent.begin(),recent.end());
         entries.insert(entries.begin(),priority.begin(),priority.end());
         if(entries.size()>40)entries.resize(40);
+        auto &words=state.at("candidates");
         words=Json::array();state.erase("complete");
         for(auto &entry:entries)words.push_back(entry.text);
+    }
+    void project(Json &state,bool enabled,LibraryWorker &worker){
+        initialize(state);
+        if(!enabled||code.empty())return;
+        applyLookup(state,worker.bounded({{"op","lookup"},{"code",code}}));
     }
     Json change(const std::string &action,size_t index)const{
         if(!available||index>=entries.size())return nullptr;

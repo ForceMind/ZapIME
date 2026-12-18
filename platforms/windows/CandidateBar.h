@@ -116,6 +116,7 @@ private:
     unsigned updating=0;
     RECT panel{};
     int hover=-1,pressed=-1;
+    bool interacted=false;
     RECT anchor{},origin{},work{};
     std::wstring hint;
     ULONGLONG expiry=0;
@@ -692,6 +693,7 @@ private:
         case WM_MOUSELEAVE:
             cancelPress();if(IsWindowVisible(hwnd)&&!updating)present();return 0;
         case WM_MOUSEWHEEL:
+            interacted=true;
             if(vertical&&hint.empty()&&focused())turn(GET_WHEEL_DELTA_WPARAM(wp)<0);
             return 0;
         case WM_MOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:
@@ -700,6 +702,7 @@ private:
             POINT pt{static_cast<short>(LOWORD(lp)),static_cast<short>(HIWORD(lp))};
             pt.x-=s(16);pt.y-=s(16);
             int id=hit(pt);
+            if(id>=0||msg!=WM_MOUSEMOVE)interacted=true;
             if(msg==WM_MOUSEMOVE){
                 TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};TrackMouseEvent(&track);
                 if(pressed!=id)pressed=-1;
@@ -826,7 +829,19 @@ public:
         return local<p.items.size()?p.first+local:SIZE_MAX;
     }
     size_t highlighted()const{return pages.empty()?0:pages[page].first+highlight;}
+    bool promote(size_t index){
+        if(!index||index>=words.size()||interacted||updating||!hint.empty()||
+           !editor||!focused()||!IsWindowVisible(hwnd)||pages.empty()||page||highlight||
+           expanded||menuView!=MenuView::closed||GetCapture()==hwnd)return false;
+        DpiScope scope;
+        std::rotate(words.begin(),words.begin()+index,words.begin()+index+1);
+        if(menuFlags.size()==words.size())
+            std::rotate(menuFlags.begin(),menuFlags.begin()+index,menuFlags.begin()+index+1);
+        layout();
+        return true;
+    }
     void navigate(bool down){
+        interacted=true;
         if(menuView==MenuView::actions)dismissMenu();
         if(updating||pages.empty()||!focused())return;
         DpiScope scope;
@@ -838,6 +853,7 @@ public:
         position();
     }
     void turn(bool forward){
+        interacted=true;
         if(menuView==MenuView::actions)dismissMenu();
         if(updating||pages.empty()||(!forward&&page==0))return;
         DpiScope scope;
@@ -859,6 +875,7 @@ public:
         anchor=rect;
         if(!ensure(dll)||!GetWindowRect(focus,&origin)){hide();return;}
         editor=focus;generation=version;words=std::move(entries);hint=std::move(mode);
+        interacted=false;
         if(!focused()){hide();return;}
         DWORD pid=0;GetWindowThreadProcessId(editor,&pid);
         SetPropW(hwnd,L"ZapIME.EditorPID",reinterpret_cast<HANDLE>(static_cast<uintptr_t>(pid)));

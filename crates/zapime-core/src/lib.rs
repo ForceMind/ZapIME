@@ -14,6 +14,8 @@ mod personal;
 mod windows_candidates;
 #[cfg(target_os = "windows")]
 mod windows_library;
+#[cfg(target_os = "windows")]
+mod windows_rank;
 
 pub struct InputSession {
     engine: Session,
@@ -318,7 +320,13 @@ impl InputSession {
 
     // 自定义条目只在整段编码精确匹配时覆盖；其余拼音解码继续走原引擎。
     fn display_candidates(&self) -> Vec<(String, Option<usize>)> {
-        let snapshot = self.engine.snapshot();
+        self.project_candidates(&self.engine.snapshot())
+    }
+
+    fn project_candidates(
+        &self,
+        snapshot: &msime_engine::SessionSnapshot,
+    ) -> Vec<(String, Option<usize>)> {
         let mut rows: Vec<_> = snapshot
             .candidates
             .iter()
@@ -416,7 +424,7 @@ impl InputSession {
 
     fn view(&self, result: KeyResult) -> Value {
         let snapshot = self.engine.snapshot();
-        let candidates = self.display_candidates();
+        let candidates = self.project_candidates(&snapshot);
         let value = json!({
             "generation": self.generation,
             "handled": result.handled,
@@ -433,6 +441,32 @@ impl InputSession {
         #[cfg(target_os = "windows")]
         if self.private && !self.nine_key {
             let mut value = value;
+            // Mark the engine rows before personal projection. A full answer
+            // can still be a completion, a correction or a different split.
+            let raw = snapshot.editing_text.as_str();
+            let mut reading = None;
+            value["exact"] = json!(candidates
+                .iter()
+                .map(|(_, index)| {
+                    let Some(i) = *index else { return false };
+                    let row = &snapshot.candidates[i];
+                    if !row.source.is_dictionary()
+                        || row.fuzzy
+                        || row.fixed_position != 0
+                        || !row.corrected_from.is_empty()
+                        || !row.canonical_pinyin.contains('\'')
+                        || snapshot.candidate_answers_key.get(i) != Some(&true)
+                        || !row
+                            .canonical_pinyin
+                            .bytes()
+                            .filter(|&c| c != b'\'')
+                            .eq(raw.bytes().filter(|&c| c != b'\''))
+                    {
+                        return false;
+                    }
+                    *reading.get_or_insert(row.canonical_pinyin.as_str()) == row.canonical_pinyin
+                })
+                .collect::<Vec<_>>());
             value["complete"] = json!(candidates
                 .iter()
                 .map(|(_, index)| {

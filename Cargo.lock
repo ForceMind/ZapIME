@@ -1456,6 +1456,7 @@ dependencies = [
  "msime-engine",
  "rusqlite",
  "serde_json",
+ "sha2",
  "tempfile",
  "uuid",
  "zapime-data",
