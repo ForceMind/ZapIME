@@ -12,12 +12,40 @@
 #include <nlohmann/json.hpp>
 #include "../ChineseMarks.h"
 #include "../CandidateBar.h"
+#include "../CandidateAnchor.h"
 #include "../Identity.h"
 #include "PersonalRanking.h"
 #include "../Ranking.h"
 #include "../../common/zapime.h"
 using Json=nlohmann::json;
 static void require(bool condition,const char *message){if(!condition)throw std::runtime_error(message);}
+static void testBrowserAnchor(){
+    zapui::CandidateAnchor anchor;
+    HWND a=reinterpret_cast<HWND>(1),b=reinterpret_cast<HWND>(2);
+    RECT bounds{10,20,900,700},valid{100,200,150,220},rect{};
+    auto missing=[](RECT &,BOOL &){return TF_E_NOLAYOUT;};
+    auto seed=[&]{
+        rect=valid;
+        require(anchor.locate(a,bounds,10,1000,S_OK,FALSE,rect,
+            [](RECT &,BOOL &)->HRESULT{throw std::runtime_error("unnecessary second read");}),"measured");
+        rect={};
+    };
+    require(!anchor.locate(a,bounds,1,5,TF_E_NOLAYOUT,FALSE,rect,missing),"no initial layout");
+    require(anchor.locate(a,bounds,2,20,TF_E_NOLAYOUT,FALSE,rect,
+        [](RECT &r,BOOL &){r={55,70,55,90};return S_OK;})&&rect.left==55,"collapsed start");
+    seed();
+    require(anchor.locate(a,bounds,11,1050,S_OK,FALSE,rect,missing)&&EqualRect(&rect,&valid),"empty layout");
+    require(anchor.locate(a,bounds,12,1150,TF_E_NOLAYOUT,FALSE,rect,missing)&&EqualRect(&rect,&valid),"pending layout");
+    require(!anchor.locate(a,bounds,13,1181,TF_E_NOLAYOUT,FALSE,rect,missing),"expired layout");
+    seed();require(!anchor.locate(b,bounds,11,1010,TF_E_NOLAYOUT,FALSE,rect,missing),"other editor");
+    seed();require(!anchor.locate(a,bounds,12,1010,TF_E_NOLAYOUT,FALSE,rect,missing),"stale edit");
+    seed();require(!anchor.locate(a,bounds,11,1010,S_OK,TRUE,rect,missing),"clipped");
+    seed();require(!anchor.locate(a,bounds,11,1010,E_FAIL,FALSE,rect,missing),"layout failure");
+    seed();anchor.clear();require(!anchor.locate(a,bounds,11,1010,TF_E_NOLAYOUT,FALSE,rect,missing),"composition ended");
+    seed();OffsetRect(&bounds,0,9);
+    require(!anchor.locate(a,bounds,11,1010,TF_E_NOLAYOUT,FALSE,rect,missing),"window moved");
+    std::cout<<"PASS simulated browser layout gaps and candidate anchor isolation\n";
+}
 static void testChineseMarks() {
     using zapmarks::translate;
     for (const auto &[key, mark] : std::initializer_list<std::pair<char, std::wstring_view>>{
@@ -49,6 +77,7 @@ static Json request(uint64_t handle,const Json &op){
 int main(){
     try{
         testChineseMarks();
+        testBrowserAnchor();
         zaplibtest::testPersonalRanking();
         zaprank::Order order{2};
         require(order.original(0)==2&&order.original(1)==0&&order.original(2)==1&&

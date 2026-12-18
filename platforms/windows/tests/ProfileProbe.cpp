@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -391,6 +392,7 @@ static int editorTest(bool personal){
         if(personal){
             exercise::run(window.focusEdit,key,pumpFor,body,popup,[&]{return seedClipboard(window.focusEdit);});
         }else{
+        std::optional<VisibilityTrace> continuity;
         for(char k:std::string("NIHAO")){
             auto begin=GetTickCount64();
             key(static_cast<WORD>(k));
@@ -399,8 +401,13 @@ static int editorTest(bool personal){
             std::cout<<"profile_probe composition_step length="<<body().size()<<" visible="<<(popup()!=nullptr)
                      <<" drawn="<<exercise::prop(popup(),L"ZapIME.CandidateGeneration")
                      <<" elapsed="<<(GetTickCount64()-begin)<<" stage="<<probeStage(L"ZapIME.Stage")<<" worker="<<worker<<" fault="<<fault<<"\n";
+            if(!continuity)continuity.emplace();
+            else continuity->check();
         }
         pumpFor(250);
+        continuity->check();
+        continuity.reset();
+        std::cout<<"PASS uninterrupted candidate window from first initial through full spelling\n";
         std::cout<<"profile_probe editor_preedit_length="<<body().size()<<" drawn="<<exercise::prop(popup(),L"ZapIME.CandidateGeneration")<<" candidate="<<candidateVisible()<<"\n";
         require(!body().empty()&&body()!=L"你好"&&candidateVisible(),"editor_composition_and_candidate");
         key('1');pumpFor(150);require(body()==L"你好"&&!candidateVisible(),"editor_selected_text");
