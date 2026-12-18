@@ -20,12 +20,17 @@ inline void testPersonalRanking(){
     auto lookup=[](std::initializer_list<Json> rows){
         Json values=Json::array();
         for(auto &entry:rows)values.push_back(entry);
-        return Json{{"rows",values},{"version",1}};
+        return Json{{"_profile","fixture.sqlite3"},{"rows",values},{"version",1}};
     };
     zaplib::PersonalRows projected;
     auto state=engine;
     projected.initialize(state);
     require(projected.rankablePrefix()==2&&!state.contains("exact"),"exact prefix metadata");
+    auto missing=lookup({row("阴性",true,false,8)});
+    missing.erase("_profile");
+    projected.applyLookup(state,missing);
+    require(!projected.available&&projected.profile.empty()&&projected.entries.size()==6,
+            "ignore personal rows without a workspace");
     projected.applyLookup(state,lookup({row("隐形",true,false,0),
                                        row("音形",true,false,8),
                                        row("隐",true,false,8),

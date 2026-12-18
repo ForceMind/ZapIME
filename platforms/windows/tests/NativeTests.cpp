@@ -199,7 +199,7 @@ int main(){
                 std::swap(words[0],words[1]);
                 require(next.pick(editor,1,context,words,5)==4,"prediction overrides learned order");
             }
-            Json lookup={{"rows",Json::array()},{"version",1},{"single_scores",{{"了",3}}}};
+            Json lookup={{"_profile","fixture.sqlite3"},{"rows",Json::array()},{"version",1},{"single_scores",{{"了",3}}}};
             rows.applyLookup(state,lookup);
             require(rows.entries[0].text=="了"&&rows.entries[0].source==4&&rows.entries[0].single,
                     "full reading bonus preserves source");
