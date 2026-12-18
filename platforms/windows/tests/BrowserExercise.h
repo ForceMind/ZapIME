@@ -60,15 +60,30 @@ static void browserExercise(bool edge){
         return wait([&]{return WaitForSingleObject(process.h,0)==WAIT_OBJECT_0;},4000);
     };
     try{
-        require(wait([&]{
+        bool sawFixture=false,foreground=false;
+        const bool focused=wait([&]{
             for(HWND h=nullptr;(h=FindWindowExW(nullptr,h,L"Chrome_WidgetWin_1",nullptr));){
                 if(!owns(h)||!IsWindowVisible(h))continue;
-                window=h;
+                if(!titled(h,L"ZapIME-ready")&&!titled(h,L"ZapIME-blur"))continue;
+                sawFixture=true;window=h;
+                if(IsIconic(h))ShowWindow(h,SW_RESTORE);
                 if(GetForegroundWindow()!=h)SetForegroundWindow(h);
-                if(GetForegroundWindow()==h&&(titled(h,L"ZapIME-ready")||titled(h,L"ZapIME-blur")))return true;
+                foreground=GetForegroundWindow()==h;
+                if(foreground)return true;
             }
             return false;
-        },12000),"browser_autofocus");
+        },12000);
+        if(!focused){
+            std::cout<<"browser_probe fixture="<<sawFixture<<" foreground="<<foreground
+                     <<" running="<<(WaitForSingleObject(process.h,0)==WAIT_TIMEOUT)<<std::endl;
+            for(HWND h=nullptr;(h=FindWindowExW(nullptr,h,L"Chrome_WidgetWin_1",nullptr));){
+                if(!owns(h)||!IsWindowVisible(h))continue;
+                std::cout<<"browser_probe owned loading="<<titled(h,L"ZapIME-loading")
+                         <<" titled="<<titled(h,L"ZapIME-")<<" minimized="<<IsIconic(h)<<std::endl;
+                if(!window)window=h;
+            }
+        }
+        require(focused,"browser_autofocus");
         auto stage=[&]{
             auto tid=GetWindowThreadProcessId(window,nullptr);
             for(HWND h=nullptr;(h=FindWindowExW(HWND_MESSAGE,h,L"STATIC",nullptr));){
