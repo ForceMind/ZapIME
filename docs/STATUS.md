@@ -1,6 +1,6 @@
 # ZapIME 项目执行状态
 
-2026-12-17 · Windows #40 当前用户已安装未签名开发版 `b4d8aea`，保留 `c040c3f`。[W6 五页设置与外观](DEVELOPMENT_PLAN.md#windows-w6) 和 W1–W5 通过 [Windows Actions 50110697034](https://github.com/ForceMind/ZapIME/actions/runs/50110697034/job/154506560250)。已核对归档、两份服务和注册路径，独立 COM 进程已实际加载新版 DLL。解锁后本机独立 RichEdit 已核对实际服务并通过五页、键盘上屏、候选样式和个人资料管理实测。已恢复微软拼音，本机未读写系统剪贴板。协议 4 需要持有旧接入 DLL 的应用完整退出再打开一次。[W7 安装与自动更新](DEVELOPMENT_PLAN.md#windows-w7)效果图已确认。安装、自动更新、切换启用、异常恢复、卸载五张交互线稿待确认，尚未实现 W7。W8 账户同步只排期。[使用与证据](WINDOWS_NATIVE.md)。
+2026-12-17 19:47 UTC−08:00 · Windows #40 [W7 安装与自动更新](DEVELOPMENT_PLAN.md#windows-w7)未签名开发版 `b6f685c` 已通过 [Windows Actions 50218708894](https://github.com/ForceMind/ZapIME/actions/runs/50218708894/job/154880730134)。已核对同提交归档、两份服务及安装文件，在当前用户下迁移并保留原版 `b4d8aea`。独立 RichEdit 已验证新服务上屏、更新与版本管理以及原输入源恢复。首次设置回读失败在完整复测未复现。正式更新源及公钥按用户决定留空，未发布。若后续启用正式源，需用实际签名包和可信 HTTPS 另外验收。W8 账户同步只排期。[使用与证据](WINDOWS_NATIVE.md)。
 
 2026-12-17 · Windows #40 `699a72c` 已将解码器和候选窗迁至独立本地服务。[Actions 50019304361](https://github.com/ForceMind/ZapIME/actions/runs/50019304361) 验证同一编辑器双版本切换和无效版本回退后，已更新本机。旧记事本首次迁移时正常退出一次，之后 144 DPI 记事本保持同一进程和输入框，安装新版服务、切换输入法并再次选词上屏通过。适用于协议和资源兼容的服务更新。[更新命令、实测与限制](WINDOWS_NATIVE.md)
 
