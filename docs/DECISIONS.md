@@ -1,5 +1,9 @@
 # 技术决策
 
+## 安装源码传输
+
+固定版向导在 Git 浅拉取不可用时使用同一提交下的 `deploy/server-source.tar.gz`，不使用第三方镜像。更改服务端源码或运行依赖时，按 `scripts/fixtures/install_wizard_fixture.py` 中 `verify_source_archive` 的输入路径从已提交版本运行 `git -c core.autocrlf=false archive --format=tar.gz -o deploy/server-source.tar.gz HEAD <输入路径>`，同步更新安装器内的 SHA-256。CI 按 Git 原始字节逐项核验。安装器自身由外层固定入口单独校验。
+
 ## 中文向导与可选 R2
 
 首装先在本机 PostgreSQL 启动服务。独立 installing 标志早于配置落盘，安装期间仅允许健康检查和实例探针。先提供回源端口，再由操作者配置隧道，公开 HTTPS 核验本机成功后才持久化域名并创建管理员。首装不得清除升级维护标志。

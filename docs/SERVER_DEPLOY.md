@@ -5,10 +5,12 @@
 使用 Linux amd64 或 arm64 服务器，在交互式 SSH 的 Bash 终端运行。需 curl、sha256sum、root 或 sudo，以及访问 GitHub 和构建依赖的网络。如果还停在旧版 Cloudflare Account ID 提示，按 Ctrl+C 退出再执行下方命令。不要删除已有安装目录。已有其他版本的运行实例应走升级流程。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/5270865147a39338a5277847e92f48a7caa49928/deploy/install-online.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/c3f07c61088f4fffa572910806a7c09118428bc8/deploy/install-online.sh)
 ```
 
-入口固定下载 [已验收安装器](https://github.com/ForceMind/ZapIME/blob/ce5e4df4f1b3ef9262d7fa76b9374c35647b64cd/deploy/install.sh)，校验 SHA-256 后构建。[标准验收](https://github.com/ForceMind/ZapIME/actions/runs/50434773240) · [双架构验收](https://github.com/ForceMind/ZapIME/actions/runs/50434790986)。隔离环境预装 Docker，使用合成账号、测试 HTTPS 代理和 MinIO。实际隧道和真实 R2 由部署方配置。
+入口固定下载 [已验收安装器](https://github.com/ForceMind/ZapIME/blob/3e6d330df0bf2af0bbefeb04c2f68e810ef74925/deploy/install.sh)，校验 SHA-256 后构建。[下载故障与空机验收](https://github.com/ForceMind/ZapIME/actions/runs/50511492896) · [前版双架构验收](https://github.com/ForceMind/ZapIME/actions/runs/50434790986)。隔离环境预装 Docker，使用合成账号、测试 HTTPS 代理和 MinIO。实际隧道和真实 R2 由部署方配置。
+
+若旧向导在第 372 行因 `curl 18` 或 `dumb http` 退出，直接重跑上方命令。保留 `/opt/zapime`。入口下载安装器和向导下载源码各自最多尝试三次，间隔 2、4 秒。Git 使用 HTTP/1.1 和按需下载，不支持浅拉取时立即切换到约 203 KiB 的 HTTPS 源码包。Git 重试耗尽也会切换。备用包最多下载三次，摘要错误直接停止。仍需能访问 raw.githubusercontent.com 和容器构建依赖。
 
 1. 等待出现「本地服务已启动」。默认使用服务器上的 PostgreSQL。看到端口后，在 HTTPS 接入方式一栏按回车选择 tunnel。此时业务接口暂不可用。
 2. 在 Cloudflare Tunnel 中配置公开主机名。连接器与服务在同一宿主机网络时，选择 HTTP，服务地址填 `127.0.0.1:8787`。容器独立网络的 127.0.0.1 指向容器自身，请使用宿主机上的连接器或宿主机网络。保留整站路径，尤其是 `/healthz`、`/.well-known/`、`/console/` 和 `/v1/`。不用向公网开放 8787。
