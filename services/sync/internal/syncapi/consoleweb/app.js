@@ -66,6 +66,8 @@
   const accountsGate = newGate();
   const configGate = newGate();
   const devicesGate = newGate();
+  const storageGate = newGate();
+  const storagePath = API + "/admin/storage";
   const authTokenPattern = /^[A-Za-z0-9_-]{43}$/;
   const queryRequest = new URLSearchParams(location.search || "").getAll("request");
   const nativeRequest = queryRequest.length === 1 && authTokenPattern.test(queryRequest[0]) ? queryRequest[0] : "";
@@ -79,6 +81,15 @@
     if (tokenParams.size === 1 && tokenParams.getAll(mode).length === 1 && authTokenPattern.test(tokenParams.get(mode))) authToken = tokenParams.get(mode);
   }
   if (linkMode && typeof history !== "undefined") history.replaceState(null, "", location.pathname + (location.search || ""));
+  let storageOpen = false;
+  let storage = null;
+  let storageDraft = null;
+  let storageBusy = false;
+  let storageLoading = false;
+  let storageTested = false;
+  let storageConfirm = false;
+  let storageError = "";
+  let storageNotice = "";
   let expiryTimer;
   let searchTimer;
   const uncertainAccounts = new Map();
@@ -108,6 +119,7 @@
   function errorText(error) { return error instanceof APIError ? error.message : "网络连接中断或响应超时，请检查连接后重试。"; }
   function authenticated(path, options = {}) { return request(path, { ...options, account: state.session?.account_id }); }
   function clearPrivate() {
+    clearStorage(); storageOpen = false;
     clearTimeout(expiryTimer); clearTimeout(searchTimer);
     gate.advance(); accountsGate.advance(); devicesGate.advance(); configGate.advance(); state.rows = []; state.accounts = []; state.account = null; state.editor = null; state.confirm = null; state.next = ""; state.accountNext = ""; state.filter = ""; state.keyRequired = false; state.notice = ""; state.error = ""; state.unknown = false; state.unknownAction = ""; state.busy = false; state.loading = false; state.accountsLoading = false;
     state.security = false; state.localPanel = null; state.resetURL = ""; state.resetFor = ""; state.resetTarget = ""; state.devices = []; state.devicesVisible = false; state.devicesLoading = false; state.devicesError = ""; state.configLoading = false;
@@ -291,6 +303,7 @@
   async function revalidateSession() {
     if (!state.session || state.checking) return;
     const previous = state.session;
+    if (storageOpen) clearStorage();
     const generation = gate.advance(); accountsGate.advance(); devicesGate.advance(); state.resetURL = ""; state.localPanel = null; state.devicesLoading = false;
     const pendingSearch = Boolean(searchTimer); clearTimeout(searchTimer); searchTimer = undefined;
     const interrupted = state.busy; const action = state.inflightAction;
@@ -308,6 +321,7 @@
         return;
       }
       state.session = result; state.checking = false;
+      if (storageOpen) { await loadStorage(); return; }
       if (state.devicesVisible) await loadDevices();
       if (interrupted) {
         if (action?.startsWith("local-")) {
@@ -694,6 +708,199 @@
       accountField("reset-url-result", "重置链接", { value: state.resetURL, readonly: true, autocomplete: "off", spellcheck: "false" }),
       btn("关闭入口", () => { state.resetURL = ""; state.resetFor = ""; state.resetTarget = ""; render(); }, "small"));
   }
+  function clearStorageDraft() {
+    for (const field of ["storage-key", "storage-secret"]) {
+      const input = document.getElementById(field);
+      if (input) input.value = "";
+    }
+    if (storageDraft) {
+      storageDraft.access_key_id = "";
+      storageDraft.secret_access_key = "";
+    }
+    storageDraft = null;
+    storageTested = false;
+    storageConfirm = false;
+  }
+  function clearStorage() {
+    storageGate.advance();
+    clearStorageDraft();
+    storage = null;
+    storageBusy = false;
+    storageLoading = false;
+    storageError = "";
+    storageNotice = "";
+  }
+  function chooseAdminPage(open) {
+    if (!adminMode || !state.session?.admin || state.busy || storageBusy || state.checking || state.checkError || state.suspended || storageOpen === open) return;
+    gate.advance(); accountsGate.advance(); devicesGate.advance();
+    clearTimeout(searchTimer); searchTimer = undefined;
+    state.account = null; state.rows = []; state.next = ""; state.editor = null; state.confirm = null; state.error = ""; state.notice = ""; state.loading = false; state.accountsLoading = false; state.started = false; state.unknown = false; state.unknownAction = "";
+    state.localPanel = null; state.resetURL = ""; state.resetFor = ""; state.resetTarget = ""; state.devices = []; state.devicesVisible = false; state.devicesLoading = false;
+    clearStorage();
+    storageOpen = open;
+    if (open) loadStorage(); else loadAccounts();
+  }
+  const storageRegions = { default: "默认", eu: "欧盟", us: "美国", fedramp: "FedRAMP" };
+  function validStorage(value) {
+    return value && ["postgres", "r2", "s3"].includes(value.backend) && typeof value.editable === "boolean" &&
+      (value.backend !== "s3" || !value.editable) &&
+      ["account_id", "bucket", "jurisdiction", "access_key_hint"].every((key) => typeof value[key] === "string") &&
+      (value.backend !== "r2" || (/^[a-fA-F0-9]{32}$/.test(value.account_id) && /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(value.bucket) &&
+        Object.hasOwn(storageRegions, value.jurisdiction) && /^[a-fA-F0-9]{4}$/.test(value.access_key_hint)));
+  }
+  function newStorageDraft() {
+    storageDraft = { account_id: storage.account_id, bucket: storage.bucket, jurisdiction: storage.jurisdiction || "default", access_key_id: "", secret_access_key: "" };
+    storageError = ""; storageNotice = ""; storageTested = false; storageConfirm = false;
+  }
+  function updateStorage(value) {
+    if (!validStorage(value)) throw new APIError(502, "invalid_response");
+    clearStorageDraft();
+    storage = value;
+    if (storage.backend === "postgres" && storage.editable) newStorageDraft();
+  }
+  async function loadStorage() {
+    if (!storageOpen || !state.session?.admin) return;
+    clearStorage();
+    const generation = storageGate.value();
+    storageLoading = true; render();
+    try {
+      const value = await authenticated(storagePath);
+      if (!storageGate.current(generation)) return;
+      updateStorage(value);
+    } catch (error) {
+      if (!storageGate.current(generation) || authFailure(error)) return;
+      storageError = "暂时无法读取存储配置，请检查连接后重试。";
+    }
+    if (!storageGate.current(generation)) return;
+    storageLoading = false; render();
+  }
+  function editStorage(field, value) {
+    if (!storageDraft || storageBusy || storageConfirm || (storage.backend === "r2" && !["access_key_id", "secret_access_key"].includes(field))) return;
+    storageDraft[field] = value;
+    const changed = storageTested || storageError || storageNotice;
+    storageTested = false; storageError = ""; storageNotice = "";
+    if (changed) render();
+  }
+  function validStorageDraft() {
+    const draft = storageDraft;
+    return draft && /^[a-fA-F0-9]{32}$/.test(draft.account_id) && /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(draft.bucket) &&
+      Object.hasOwn(storageRegions, draft.jurisdiction) && /^[a-fA-F0-9]{32}$/.test(draft.access_key_id) && /^[a-fA-F0-9]{64}$/.test(draft.secret_access_key);
+  }
+  async function submitStorage(enable) {
+    if (!storageOpen || !state.session?.admin || state.suspended || state.checking || storageBusy || !storage?.editable || !storageDraft ||
+        (enable && (!storageTested || !storageConfirm))) return;
+    if (!storageFieldsMatch()) return;
+    if (!validStorageDraft()) {
+      storageError = "请输入有效的账户 ID、存储桶、区域和访问密钥。"; render(); return;
+    }
+    const generation = storageGate.advance();
+    storageBusy = true; storageTested = false; storageConfirm = false; storageError = ""; storageNotice = "";
+    const updating = storage.backend === "r2";
+    render();
+    try {
+      const value = await authenticated(storagePath + (enable ? "/enable" : "/test"), { method: "POST", csrf: state.session.csrf_token, body: { ...storageDraft } });
+      if (!storageGate.current(generation)) return;
+      if (enable) {
+        updateStorage(value);
+        storageNotice = updating ? "访问密钥已更新。" : "R2 已启用，新同步资料将写入此存储桶。";
+      } else {
+        if (value?.ok !== true) throw new APIError(502, "invalid_response");
+        storageTested = true; storageNotice = "连接测试通过。";
+      }
+    } catch (error) {
+      if (!storageGate.current(generation) || authFailure(error)) return;
+      if (enable && (!(error instanceof APIError) || error.code === "invalid_response" || error.status >= 500 && error.code !== "storage_unavailable")) {
+        clearStorageDraft(); storage = null;
+        storageError = "提交结果待核实，请重新读取存储配置后再操作。";
+      } else if (error instanceof APIError && error.code === "storage_locked") {
+        clearStorageDraft(); storage = null;
+        storageError = "当前存储已变化或已锁定，请重新读取配置。";
+      } else if (error instanceof APIError && error.status === 429) storageError = "当前有存储操作正在进行，请稍后核对配置再重试。";
+      else if (error instanceof APIError && error.status === 400) storageError = "提交内容未通过检查，请核对账户、桶名、区域和密钥。";
+      else storageError = "连接失败，请核对桶名、区域和读写权限后重试。当前存储配置未更改。";
+    }
+    if (!storageGate.current(generation)) return;
+    storageBusy = false; render();
+  }
+  function storageFieldsMatch() {
+    const fields = { "storage-account": "account_id", "storage-bucket": "bucket", "storage-key": "access_key_id", "storage-secret": "secret_access_key", "storage-region": "jurisdiction" };
+    for (const [id, key] of Object.entries(fields)) {
+      const input = document.getElementById(id);
+      if (input && input.value !== storageDraft[key]) {
+        storageTested = false; storageConfirm = false; storageNotice = "";
+        storageError = "输入内容已变化，请重新测试连接。";
+        render(); return false;
+      }
+    }
+    return true;
+  }
+  function storageRegionField() {
+    const select = el("select", { id: "storage-region", disabled: storage.backend === "r2" || storageBusy || storageConfirm,
+      onchange: (event) => editStorage("jurisdiction", event.target.value) },
+      Object.entries(storageRegions).map(([value, label]) => el("option", { value }, label)));
+    select.value = storageDraft.jurisdiction;
+    return el("label", { class: "field", for: "storage-region" }, "管辖区域", select);
+  }
+  function confirmStorage() {
+    if (!storageBusy && storageTested && storageDraft && storageFieldsMatch()) {
+      storageConfirm = true; render(); document.getElementById("storage-confirm")?.focus();
+    }
+  }
+  function storageField(id, field, label, secret = false) {
+    const locked = storage.backend === "r2" && !secret;
+    return el("label", { class: "field", for: id }, label, el("input", {
+      id, type: secret ? "password" : "text", value: storageDraft[field], autocomplete: "off", spellcheck: "false", autocapitalize: "off",
+      maxlength: field === "secret_access_key" ? 64 : field === "bucket" ? 63 : 32, disabled: locked || storageBusy || storageConfirm,
+      placeholder: field === "account_id" ? "32 位账户标识" : field === "bucket" ? "zapime-private" : undefined,
+      oninput: (event) => editStorage(field, event.target.value)
+    }));
+  }
+  function storagePage() {
+    if (storageLoading) return el("section", { class: "card" }, busyState("正在读取存储设置…"));
+    if (!storage) return el("section", { class: "card" }, statePanel("暂时无法确认存储配置", storageError || "请重新读取后再继续。", btn("重新读取配置", loadStorage, "primary")));
+    const local = storage.backend === "postgres";
+    const configured = storage.backend === "r2";
+    const badge = (label, neutral = false) => el("span", { class: "badge" + (neutral ? " neutral" : "") }, label);
+    const status = (icon, name, tag, detail) => el("div", { class: "storage-heading" },
+      el("span", { class: "storage-icon", "aria-hidden": "true" }, icon), el("div", {}, el("h2", {}, name, tag), el("p", { class: "muted" }, detail)));
+    const legacy = storage.backend === "s3";
+    const region = storageRegions[storage.jurisdiction] || "";
+    const update = configured;
+    return [
+      el("section", { class: "card storage-card", "aria-label": "服务器本地存储" },
+        status("▤", "服务器本地存储", badge(local ? "使用中" : "保留历史资料", !local),
+          local ? "资料保存在本机 PostgreSQL 数据库中。" : "已有本地资料仍保存在 PostgreSQL 数据库中。")),
+      el("section", { class: "card storage-card", "aria-label": "Cloudflare R2", "aria-busy": storageBusy },
+        status("☁", legacy ? "已有对象存储" : "Cloudflare R2", badge(local ? "可选" : "使用中", local),
+          legacy ? "由服务器配置管理，当前仅显示状态。" : local ? "启用后，新资料写入 R2，已有资料仍从原位置读取。" : "新资料写入 R2，已有资料仍从原位置读取。"),
+        configured && el("div", { class: "storage-summary" },
+          el("p", {}, "存储桶　", storage.bucket, "　/　", region),
+          el("p", {}, "访问密钥 ID　••••••••", storage.access_key_hint, "　已加密保存"),
+          el("p", { class: "muted" }, "更新密钥时锁定原桶，验证通过后才能保存。")),
+        storageError && el("div", { class: "notice error", role: "alert" }, storageError),
+        storageNotice && el("div", { class: "notice success", role: "status" }, storageNotice),
+        storageBusy && busyState("正在验证连接，请稍候…"),
+        configured && !storageDraft && storage.editable && btn("更新密钥", () => { newStorageDraft(); render(); }, "primary"),
+        storageDraft && el("div", { class: "storage-fields" },
+          el("div", { class: "storage-grid" },
+            storageField("storage-account", "account_id", "Cloudflare 账户 ID"),
+            storageField("storage-bucket", "bucket", "存储桶名称"),
+            storageField("storage-key", "access_key_id", "访问密钥 ID", true),
+            storageField("storage-secret", "secret_access_key", "访问密钥", true),
+            storageRegionField()),
+          el("div", { class: "storage-actions" }, el("p", { class: "storage-hint" }, "请使用私有存储桶，仅授予该桶读写权限。"),
+            el("div", { class: "form-actions" },
+              update && btn("取消更新", () => { clearStorageDraft(); storageError = ""; storageNotice = ""; render(); }, "", storageBusy || storageConfirm),
+              btn(storageError ? "重新测试" : "测试连接", () => submitStorage(false), "storage-test", storageBusy || storageConfirm),
+              btn(update ? "保存密钥" : "保存并启用", confirmStorage, "primary", storageBusy || storageConfirm || !storageTested))),
+          storageConfirm && el("dialog", { id: "storage-confirm", class: "storage-confirm", "aria-label": update ? "确认更新密钥" : "确认启用 R2", oncancel: (event) => { event.preventDefault(); storageConfirm = false; render(); } },
+            el("h3", {}, update ? "确认更新 R2 访问密钥？" : "将新同步资料写入 R2？"),
+            el("p", {}, "存储桶　", storageDraft.bucket, "　/　", storageRegions[storageDraft.jurisdiction]),
+            el("p", {}, "历史资料保留在原位置，不自动迁移。"),
+            el("p", {}, "启用后需保留该桶，不能直接更换或删除。"),
+            el("div", { class: "form-actions" }, btn("取消", () => { storageConfirm = false; render(); }), btn(update ? "确认更新密钥" : "确认保存并启用", () => submitStorage(true), "primary")))))
+    ];
+  }
   function adminSettings() {
     if (!state.session.local) return null;
     const panel = state.localPanel;
@@ -943,23 +1150,25 @@
     document.title = "ZapIME · " + (adminMode ? "管理后台" : "用户中心");
     if (!state.session) { app.replaceChildren(login()); restoreFocus(); return; }
     const name = accountName(state.session) || "当前账号";
-    const nav = adminMode ? [btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▤"), "用户管理"], () => {}, "active")] : [btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▤"), "我的词库"], () => navigate("dictionary"), !state.security && state.kind === "dictionary" ? "active" : "", state.busy), btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▣"), "云剪贴板"], () => navigate("clipboard"), !state.security && state.kind === "clipboard" ? "active" : "", state.busy)];
+    const nav = adminMode ? [btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▤"), "用户管理"], () => chooseAdminPage(false), storageOpen ? "" : "active", state.busy || storageBusy, { "aria-current": storageOpen ? undefined : "page" }),
+      btn("存储设置", () => chooseAdminPage(true), storageOpen ? "active" : "", state.busy || storageBusy, { "aria-current": storageOpen ? "page" : undefined })] : [btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▤"), "我的词库"], () => navigate("dictionary"), !state.security && state.kind === "dictionary" ? "active" : "", state.busy), btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "▣"), "云剪贴板"], () => navigate("clipboard"), !state.security && state.kind === "clipboard" ? "active" : "", state.busy)];
     if (state.session.local && !adminMode) nav.push(btn("账号安全", openSecurity, state.security ? "active" : "", state.busy));
-    if (state.session.admin) nav.push(btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "⚙"), adminMode ? "返回用户中心" : "管理后台"], () => { clearPrivate(); location.assign(adminMode ? "/console/" : "/console/admin/"); }, "", state.busy));
+    if (state.session.admin) nav.push(btn([el("span", { class: "nav-icon", "aria-hidden": "true" }, "⚙"), adminMode ? "返回用户中心" : "管理后台"], () => { clearPrivate(); location.assign(adminMode ? "/console/" : "/console/admin/"); }, "", state.busy || storageBusy));
     app.replaceChildren(el("div", { class: "shell" }, el("aside", { class: "sidebar" }, brand(), el("nav", { class: "nav", "aria-label": "主要导航" }, nav)),
-      el("div", { class: "workspace" }, el("header", { class: "topbar" }, el("span", { class: "crumb" }, adminMode ? "管理后台 / 用户管理" : "用户中心 / " + (state.security ? "账号安全" : state.kind === "dictionary" ? "我的词库" : "云剪贴板")), el("div", { class: "identity" }, el("span", { class: "avatar", "aria-hidden": "true" }, name.slice(0, 1)), el("span", { class: "identity-name" }, name), btn("退出", logout, "link small", state.busy))),
+      el("div", { class: "workspace" }, el("header", { class: "topbar" }, el("span", { class: "crumb" }, adminMode ? "管理后台 / " + (storageOpen ? "存储设置" : "用户管理") : "用户中心 / " + (state.security ? "账号安全" : state.kind === "dictionary" ? "我的词库" : "云剪贴板")), el("div", { class: "identity" }, el("span", { class: "avatar", "aria-hidden": "true" }, name.slice(0, 1)), el("span", { class: "identity-name" }, name), btn("退出", logout, "link small", state.busy || storageBusy))),
         el("main", { id: "main", class: "content", tabindex: "-1" },
-          el("h1", {}, adminMode ? "用户管理" : state.security ? "账号安全" : state.kind === "dictionary" ? "我的词库" : "云剪贴板"),
-          notice(),
-          adminMode ? [adminSettings(), el("div", { class: "account-layout" }, directory(), adminDetail())] : state.security ? securityCard() : recordCard(),
+          el("h1", {}, adminMode ? storageOpen ? "存储设置" : "用户管理" : state.security ? "账号安全" : state.kind === "dictionary" ? "我的词库" : "云剪贴板"),
+          !storageOpen && notice(),
+          adminMode ? storageOpen ? storagePage() : [adminSettings(), el("div", { class: "account-layout" }, directory(), adminDetail())] : state.security ? securityCard() : recordCard(),
           !adminMode && !state.security && el("p", { class: "footnote" }, "离线设备会在下次成功同步时取得变更。")))));
     restoreFocus();
+    if (storageOpen && storageConfirm) document.getElementById("storage-confirm")?.showModal?.();
   }
   // Returning from another identity-provider session must never reveal cached data.
   function start() { if (nativeRequest || invalidRequest || linkMode) { render(); if (!invalidRequest) loadConfig(); } else session(); }
   window.addEventListener("pageshow", (event) => { if (event.persisted) { clearPrivate(); state.session = null; start(); } });
   window.addEventListener("pagehide", () => { clearPrivate(); authToken = ""; state.session = null; state.authLogin = ""; state.authEmail = ""; app.replaceChildren(); });
   window.addEventListener("focus", () => { if (document.visibilityState !== "hidden") revalidateSession(); });
-  document.addEventListener("visibilitychange", () => { state.suspended = document.visibilityState === "hidden"; if (state.suspended) state.resetURL = ""; if (!state.suspended && state.session) revalidateSession(); else render(); });
+  document.addEventListener("visibilitychange", () => { state.suspended = document.visibilityState === "hidden"; if (state.suspended) { state.resetURL = ""; if (storageOpen) clearStorage(); } if (!state.suspended && state.session) revalidateSession(); else render(); });
   start();
 })();

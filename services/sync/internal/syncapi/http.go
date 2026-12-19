@@ -51,6 +51,8 @@ func failure(w http.ResponseWriter, err error) {
 		write(w, 409, map[string]string{"error": "operation_id_reused"})
 	case errors.Is(err, ErrCursor):
 		write(w, 409, map[string]string{"error": "invalid_cursor"})
+	case errors.Is(err, errStorageLocked):
+		write(w, 409, map[string]string{"error": "storage_locked"})
 	case errors.Is(err, ErrConsoleKeyUnavailable):
 		write(w, 503, map[string]string{"error": "console_key_unavailable"})
 	case errors.Is(err, ErrConsoleKeyRequired):
@@ -102,7 +104,11 @@ func (api *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, 503, map[string]string{"error": "server_busy"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	timeout := 5 * time.Second
+	if r.Method == http.MethodPost && (r.URL.Path == "/console/api/admin/storage/test" || r.URL.Path == "/console/api/admin/storage/enable") {
+		timeout = 12 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	if r.URL.Path == "/.well-known/assetlinks.json" && (r.Method == "GET" || r.Method == "HEAD") && api.local != nil && len(api.local.links) > 0 {
 		w.Header().Set("Content-Type", "application/json")

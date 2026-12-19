@@ -1,22 +1,31 @@
-# 自建服务器 + Cloudflare R2 部署
+# 闪电输入法服务端安装
 
-## 内置账号首装
+## 中文向导首装
 
-登录全新的 Linux 服务器，在交互式 SSH 的 Bash 终端执行。需 curl、sha256sum、root 或 sudo，以及访问 GitHub 和构建依赖的网络。已有其他版本请走升级流程。
+使用 Linux amd64 或 arm64 服务器，在交互式 SSH 的 Bash 终端运行。需 curl、sha256sum、root 或 sudo，以及访问 GitHub 和构建依赖的网络。如果还停在旧版 Cloudflare Account ID 提示，按 Ctrl+C 退出再执行下方命令。不要删除已有安装目录。已有其他版本的运行实例应走升级流程。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/d1cb0d2eaf7d3e153f400fc8994358cab707b02a/deploy/install-online.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/c3f07c61088f4fffa572910806a7c09118428bc8/deploy/install-online.sh)
 ```
 
-入口 `d1cb0d2` 固定下载 [f3e44c5 安装脚本](https://github.com/ForceMind/ZapIME/blob/f3e44c56ae6bb641c73326e06decc34f87cab468/deploy/install.sh)，校验 SHA-256 后在服务器构建。已回读公开脚本并验证摘要不符时拒绝执行。[amd64 和 arm64 隔离安装记录](https://github.com/ForceMind/ZapIME/actions/runs/50378155123) 使用 MinIO 和测试域名。
+入口固定下载 [已验收安装器](https://github.com/ForceMind/ZapIME/blob/3e6d330df0bf2af0bbefeb04c2f68e810ef74925/deploy/install.sh)，校验 SHA-256 后构建。[下载故障与空机验收](https://github.com/ForceMind/ZapIME/actions/runs/50511492896) · [前版双架构验收](https://github.com/ForceMind/ZapIME/actions/runs/50434790986)。隔离环境预装 Docker，使用合成账号、测试 HTTPS 代理和 MinIO。实际隧道和真实 R2 由部署方配置。
 
-1. 准备可用的 Linux amd64 或 arm64 主机、独立同步域名和私有 R2 桶。向导会询问 Cloudflare 账号 ID、桶名、区域和桶级读写凭据。不要把凭据发给其他人。
-2. 在 SSH 里执行固定版安装入口。选择 Caddy 时让域名指向服务器并开放 80 和 443。选择 Cloudflare Tunnel 时，把同一主机名映射至 `http://127.0.0.1:8787`，保留 `/console/`、`/v1/` 和 `/.well-known/` 路由。可复用已有连接器。
-3. 输入首位内置管理员的用户名和两次密码。用户名为 3–64 个英文字母、数字或 `._-`，首位为字母或数字。密码为 12–128 个字符。开放注册和外部 OIDC 默认都关闭。选择外部登录时另外配置身份服务，两个身份独立。
-4. 使用 S7 通用包和内置账号时，跳过 Android 回跳证书。无需按域名打包。仅旧版固定浏览器回跳流程需要预配客户端及关联 Android 证书。不要分发安装目录。
-5. 等待 HTTPS 检查，在 `https://你的同步域名/console/admin/` 用内置管理员登录。看见用户目录后回到同一 SSH 窗口回车，确认 `Console login [PASS]`。用户中心在 `/console/`。注册关闭时由管理员创建用户并单独交付一次性设密链接。没配置邮件也可以在后台协助重置密码。
-6. 两端在「账号与同步」填入同一个 `https://你的同步域名`，检测后核对域名，使用同一个普通账号登录。各端选择同步范围，确认后开启。仅登录不会上传。切换站点时先处理待发资料，新站需要重新登录和选择范围。
-7. 保存数据库与对象成套备份，单独安全保管配置和 `/opt/zapime/console-secrets/master.key`。主密钥丢失无法靠重置登录密码还原。托管资料可被授权管理员查看。重复执行同版本入口不重置原管理员密码。签名试装包中，首装看 `INSTALL.txt`，已有同一发布信任的实例升级看 `UPGRADE.txt`。
+若旧向导在第 372 行因 `curl 18` 或 `dumb http` 退出，直接重跑上方命令。保留 `/opt/zapime`。入口下载安装器和向导下载源码各自最多尝试三次，间隔 2、4 秒。Git 使用 HTTP/1.1 和按需下载，不支持浅拉取时立即切换到约 203 KiB 的 HTTPS 源码包。Git 重试耗尽也会切换。备用包最多下载三次，摘要错误直接停止。仍需能访问 raw.githubusercontent.com 和容器构建依赖。
+
+1. 等待出现「本地服务已启动」。默认使用服务器上的 PostgreSQL。看到端口后，在 HTTPS 接入方式一栏按回车选择 tunnel。此时业务接口暂不可用。
+2. 在 Cloudflare Tunnel 中配置公开主机名。连接器与服务在同一宿主机网络时，选择 HTTP，服务地址填 `127.0.0.1:8787`。容器独立网络的 127.0.0.1 指向容器自身，请使用宿主机上的连接器或宿主机网络。保留整站路径，尤其是 `/healthz`、`/.well-known/`、`/console/` 和 `/v1/`。不用向公网开放 8787。
+3. 配好隧道后回到 SSH 按回车，输入域名，例如 `sync.example.com`，省略协议、端口和路径。向导核对 HTTPS 与本机标识。失败时可检查路由后重填。提示可退出时输入 q，再运行同一命令续装。域名核验通过后会固定为账号服务地址。
+4. 设置内置管理员用户名和两次密码，选择是否开放注册。用户名为 3–64 个英文字母、数字或 `._-`，首位为字母或数字。密码为 12–128 个字符。默认关闭注册。S7 通用客户端无需 OIDC 或签名指纹。外部身份提供方和旧版 App Link 可分别用入口参数 `--external-oidc` 和 `--android-signer` 配置。
+5. 在 `https://你的域名/console/admin/` 登录管理员，看到用户目录后回到 SSH 按回车，确认「管理员登录 [通过]」。用户中心在 `/console/`。关闭注册时可由管理员创建用户并单独交付一次性设密链接。同版本重跑保留原管理员和密钥。
+6. Windows 和 Android 在「账号与同步」填写同一个 `https://你的域名`，检测、登录并选择需要同步的资料。仅登录不会上传。切换站点前先处理待发资料。
+
+### 按需启用 R2
+
+保持本地存储可跳过本节。需要对象存储时，管理员进入「存储设置」，填写 Cloudflare 账号 ID、区域、私有桶名及仅限该桶的读写凭据。测试连接会写入、读取并删除探针对象。测试通过后再确认启用。测试和实际使用均可能产生 Cloudflare 用量。
+
+- 启用后，新的同步密文进入 R2，已有本地记录留在 PostgreSQL，账号与索引仍依赖数据库。后台仅允许为同一账号、区域、桶更新凭据。旧环境变量管理的 S3 在后台只读。
+- 执行 `sudo zapime backup` 后成对保管 `.dump` 和 `.dump.objects.tar`，另行安全保存原配置、安装标记、密钥回执与 `/opt/zapime/console-secrets/master.key`。后台配置的 R2 凭据由该密钥加密，恢复前需先还原原配置与密钥，确保备份对应的桶及凭据仍可用。数据库必须为空。改密无法恢复丢失的主密钥。
+- 管理员按授权可查看托管资料。版本 9 数据库不可直接降级。下方旧版手工换桶、首次填写 R2 和旧 OIDC 安装步骤仅用于历史部署。
 
 ## W8 历史安装记录
 
@@ -156,7 +165,7 @@ W8 `0.1.0-server-preview.50283133419.1` 使用各架构独立的临时签名，�
 
 客户端经过自有 HTTPS 服务处理账号、设备与 PostgreSQL 修订索引。端到端密文放在私有 R2 Standard 存储桶，只有自有服务访问对象存储。Android 账号登录、自动授权和资料同步按[安卓版验收清单](ANDROID_ACCOUNT_SYNC_IMPLEMENTATION.md)验收。
 
-## 首次准备
+## 旧版外部存储部署的首次准备
 
 - Linux amd64/arm64。签名运行包直接使用固定镜像。使用下文的兼容源码入口时，建议至少 2 GB 内存用于首次构建。安装器优先复用已有 Docker Engine 和 Compose v2。
 - 一个已经拥有的域名，DNS 指向服务器，入站 80/443 可用。不会替用户购买域名或修改 DNS。若已有 Nginx/Apache 占用端口，使用下面的现有反代模式，不自动停止其他服务。

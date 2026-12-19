@@ -2,17 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Private synthetic PTY/HTTPS fixture, callable only by installer acceptance.
 
-This never installs on developer machines. The storage adapter deliberately
-replaces entered synthetic R2 settings with the job's existing MinIO backend;
-the generated production configuration is checked before that substitution.
-It is not evidence of a live Cloudflare R2 account or Tunnel connector.
+Runs only in the protected empty Linux CI runner. HTTPS uses an isolated CA
+and a private Docker-gateway reverse proxy. The default wizard uses real
+PostgreSQL without object storage credentials or a storage adapter.
 """
 from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 from http.cookiejar import CookieJar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import datetime
-import hmac
 import http.client
 import json
 import ipaddress
@@ -33,6 +30,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from zipfile import ZipFile
 
 
@@ -42,26 +40,18 @@ def require_ci(install):
         raise RuntimeError('wizard fixture requires the protected root Linux CI')
 
 
-def create_bucket(bucket):
-    """SigV4 setup request to the existing isolated CI MinIO, never R2."""
-    now = datetime.datetime.now(datetime.timezone.utc)
-    stamp, day = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d')
-    payload = sha256(b'').hexdigest()
-    headers = {'host': '127.0.0.1:9000', 'x-amz-content-sha256': payload, 'x-amz-date': stamp}
-    names = ';'.join(sorted(headers))
-    canonical = '\n'.join(('PUT', '/' + bucket, '',
-                            ''.join(f'{name}:{headers[name]}\n' for name in sorted(headers)), names, payload))
-    scope = day + '/us-east-1/s3/aws4_request'
-    signing = b'AWS4zapime-ci-synthetic-secret'
-    for item in (day, 'us-east-1', 's3', 'aws4_request'):
-        signing = hmac.digest(signing, item.encode(), 'sha256')
-    signature = hmac.new(signing, ('AWS4-HMAC-SHA256\n' + stamp + '\n' + scope + '\n'
-                                 + sha256(canonical.encode()).hexdigest()).encode(), 'sha256').hexdigest()
-    headers['Authorization'] = f'AWS4-HMAC-SHA256 Credential=zapime-ci-key/{scope}, SignedHeaders={names}, Signature={signature}'
-    request = urllib.request.Request('http://127.0.0.1:9000/' + bucket, data=b'', headers=headers, method='PUT')
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(request, timeout=10) as reply:
-        assert reply.status == 200
+def read_local_config(install):
+    """Read protected values in-process; never print their contents."""
+    path = install / 'config.env'
+    assert path.is_file() and not path.is_symlink() and path.stat().st_mode & 0o077 == 0
+    pairs = [line.split('=', 1) for line in path.read_text().splitlines() if '=' in line]
+    values = dict(pairs)
+    assert len(pairs) == len(values)
+    assert values.get('ZAPIME_OBJECT_BACKEND') == 'postgres'
+    assert not any(value for name, value in values.items() if name.startswith('ZAPIME_S3_'))
+    assert re.fullmatch(r'[0-9a-f]{32}', values['ZAPIME_INSTALLATION_ID'])
+    assert re.fullmatch(r'[0-9a-f]{64}', values['POSTGRES_PASSWORD'])
+    return values
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -202,6 +192,18 @@ def stage_local_restore(install, work, command, query, opener, origin):
     status, _, body = browser_request(opener, origin+'/console/api/session')
     actor = json.loads(body)
     assert status == 200 and actor['admin'] is True
+    headers = {'Origin': origin, 'Content-Type': 'application/json', 'X-Console-Account-ID': actor['account_id'],
+               'X-CSRF-Token': actor['csrf_token']}
+    status, _, _ = browser_request(opener, origin+'/console/api/material/enable',
+        json.dumps({'consent': True}).encode(), headers)
+    assert status == 200
+    entry = {'record_id': str(uuid.uuid4()), 'operation_id': str(uuid.uuid4()), 'base_revision': 0, 'deleted': False,
+             'content': {'type': 'dictionary', 'scheme': 'pinyin', 'code': 'ceshi',
+                         'text': '合成首装备份词条', 'weight': 1}}
+    status, _, body = browser_request(opener, origin+'/console/api/records', json.dumps(entry).encode(), headers)
+    assert status == 200 and json.loads(body)['server_revision'] == 1
+    assert query("SELECT count(*) FROM zapime_operations WHERE change->>'storage_version'='2'") == '0'
+    assert query("SELECT count(*) FROM zapime_operations WHERE change::text LIKE '%合成首装备份词条%'") == '0'
     status, _, body = browser_request(opener, origin+'/console/api/local/create',
         json.dumps({'username': 'synthetic-pending', 'password': LOCAL_PASSWORD}).encode(),
         {'Origin': origin, 'Content-Type': 'application/json', 'X-Console-Account-ID': actor['account_id'],
@@ -221,30 +223,23 @@ def stage_local_restore(install, work, command, query, opener, origin):
     assert backup.is_file() and backup.with_suffix('.dump.objects.tar').is_file()
     state = work/'restore-state'
     copy_private_state(install, state)
-    return backup, state, actor['account_id'], pending, password_digest, token
+    return backup, state, actor['account_id'], pending, password_digest, token, entry
 
 
 def restore_local_preview(install, work, delivery, command, cleanup, env, cert, key, ca_bundle, opener, staged):
     require_ci(install)
-    backup, state, account, pending, password_digest, token = staged
+    backup, state, account, pending, password_digest, token, entry = staged
     cleanup()
     assert not install.exists() and not Path('/usr/local/bin/zapime').exists()
     assert subprocess.run(['docker','network','inspect','zapime_default'], env=env, capture_output=True).returncode != 0
     copy_private_state(state, install)
-    # Restore the genuine database dump into a new volume and a new MinIO
-    # bucket. Only the installer's externally managed private state is copied.
-    bucket = 'zapime-ci-restored-local-' + os.urandom(6).hex()
-    config = install/'config.env'
-    lines = config.read_text().splitlines()
-    lines = [line for line in lines if not line.startswith('ZAPIME_S3_BUCKET=')]
-    config.write_text('\n'.join(lines) + '\nZAPIME_S3_BUCKET=' + bucket + '\n')
+    # Restore into a fresh database volume with the original private identity.
+    read_local_config(install)
     command('docker', 'network', 'create', '--label', 'com.docker.compose.project=zapime',
             '--label', 'com.docker.compose.network=default', 'zapime_default')
-    command('docker', 'network', 'connect', 'zapime_default', 'zapime-object-test')
     network = json.loads(command('docker', 'network', 'inspect', 'zapime_default', capture=True))[0]
     gateways = [item['Gateway'] for item in network['IPAM']['Config'] if item.get('Gateway')]
     assert len(gateways) == 1
-    create_bucket(bucket)
     with ZipFile(delivery/'runtime/zapime-runtime.zip') as package:
         manifest = json.loads(package.read('manifest.json'))
     pin = sha256((delivery/'runtime/release-public.pem').read_bytes()).hexdigest()
@@ -257,7 +252,8 @@ def restore_local_preview(install, work, delivery, command, cleanup, env, cert, 
     with proxy(cert, key, 'unused.example.test', None, {}, gateways[0]):
         installed = subprocess.run(args, env=restore_env, stdin=subprocess.DEVNULL, capture_output=True,
                                    check=True, timeout=600)
-        assert b'HTTPS [PASS]' in installed.stdout and b'App Link [PASS]' in installed.stdout
+        assert b'HTTPS [PASS]' in installed.stdout
+        assert not (install/'public-app-link.verified').exists()
         assert not (install/'owner.json').exists()
         assert (install/'builtin/admin.json').read_bytes() == (state/'builtin/admin.json').read_bytes()
         assert (install/'console-secrets/master.key').read_bytes() == (state/'console-secrets/master.key').read_bytes()
@@ -275,12 +271,19 @@ def restore_local_preview(install, work, delivery, command, cleanup, env, cert, 
             json.dumps({'token': token, 'password': 'SyntheticReplacement-password123'}).encode(),
             {'Origin': origin, 'Content-Type': 'application/json'})
         assert status in (400, 401, 403, 409)
-        local_admin_login(cert, origin, account, {account, pending}, False)
+        restored_session = local_admin_login(cert, origin, account, {account, pending}, False)
         assert query('SELECT count(*) FROM zapime_console_sessions') == '1'
-    print('PASS signed local account backup/restore: fresh database and bucket, same account UUID/password/key, browser cookie revoked and pending reset token unusable', flush=True)
+        status, _, body = browser_request(restored_session, origin+'/console/api/records?kind=dictionary',
+                                          headers={'X-Console-Account-ID': account})
+        assert status == 200
+        records = json.loads(body)['records']
+        assert len(records) == 1 and records[0]['server_revision'] == 1
+        assert records[0]['record']['id'] == entry['record_id'] and records[0]['record']['content'] == entry['content']
+        assert query("SELECT count(*) FROM zapime_operations WHERE change->>'storage_version'='2'") == '0'
+    print('PASS signed local account backup/restore: fresh PostgreSQL volume, same account UUID/password/key and decrypted dictionary record, browser cookie revoked and pending reset token unusable', flush=True)
 
 
-def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
+def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expected_exit=0):
     """One controlling terminal; transcript stays bounded/private, never printed."""
     import errno
     import pty
@@ -294,29 +297,31 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
     deadline = time.monotonic() + timeout
     buffer = b''
     observed = set()
+    prompt_index = 0
+    search_from = 0
     # Only fixed stage identifiers and numeric prompt indices leave the PTY.
     # Neither matched values, arbitrary installer output, nor file contents
     # are included in an error diagnostic.
-    stage_markers = (
-        ('environment', b'[1/5]'), ('storage-config', b'[2/5]'),
-        ('account-config', b'[3/5]'), ('service-build', b'[4/5]'),
-        ('storage-ready', b'Storage [PASS]'),
-        ('oidc-configured', b'Console configuration [READY]'),
-        ('oidc-bound', b'External identity binding [READY]'),
-        ('local-admin', b'Local administrator [READY]'),
-        ('public-route', b'[5/5]'), ('https', b'HTTPS [PASS]'),
-        ('admin-page', b'Console [READY]'), ('admin-session', b'Console login [PASS]'),
-        ('config-rejected', b'Console configuration rejected'), ('install-stopped', b'Installation stopped.'),
-        ('console-pending', b'Console [PENDING]'), ('https-pending', b'HTTPS [PENDING]'),
-        ('login-pending', b'Console login [PENDING]'),
-    )
+    stage_markers = tuple((name, wire.encode()) for name, wire in (
+        ('storage-ready', '本地存储检查 [通过]'),
+        ('local-ready', '本地服务已启动，服务端口：8787'),
+        ('local-address', '本地地址：http://127.0.0.1:8787'),
+        ('domain-rejected', 'HTTPS 校验失败，请检查隧道、DNS 和证书，或重新填写域名。'),
+        ('https', 'HTTPS [通过]'), ('admin-page', '管理后台 [就绪]'),
+        ('oidc-configured', '后台外部身份配置 [就绪]'),
+        ('oidc-bound', '外部身份绑定 [就绪]'), ('local-admin', '本地管理员 [就绪]'),
+        ('config-rejected', '后台配置未通过'), ('install-stopped', '安装已停止'),
+        ('admin-session', '安装成功，管理员登录 [通过]'),
+    ))
     markers = set()
     def diagnosis(exit_code):
+        failed_lines = re.findall('安装已停止（第 ([0-9]{1,5}) 行）'.encode(), buffer)
+        line = failed_lines[-1].decode("ascii") if failed_lines else "unknown"
         return ('wizard process failed; transcript withheld; exit=%s; prompts=%s; phases=%s' % (
             exit_code, ','.join(str(index) for index in sorted(item for item in observed if isinstance(item, int))),
-            ','.join(name for name, _ in stage_markers if name in markers)))
+            ','.join(name for name, _ in stage_markers if name in markers))) + '; installer line=' + line
     def read_output(wait):
-        nonlocal buffer
+        nonlocal buffer, search_from
         if not select.select([descriptor], [], [], wait)[0]:
             return False
         try:
@@ -327,8 +332,15 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
             return False
         if not chunk:
             return False
-        buffer = (buffer + chunk)[-128 * 1024:]
+        full = buffer + chunk
+        dropped = max(0, len(full) - 128 * 1024)
+        buffer = full[dropped:]
+        search_from = max(0, search_from - dropped)
         assert all(value.encode() not in buffer for value in hidden_values), 'secret appeared in terminal transcript'
+        assert not any(prompt in buffer for prompt in (
+            b'Cloudflare Account ID (32 hex):', b'R2 bucket name:', b'HTTPS domain (hostname only):',
+            b'R2 Access Key ID:', b'R2 Secret Access Key:', b'Administrator username:',
+        )), 'obsolete or untranslated wizard prompt'
         markers.update(name for name, wire in stage_markers if wire in buffer)
         return True
 
@@ -336,17 +348,24 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
     try:
         while time.monotonic() < deadline:
             read_output(0.2)
-            for index, (prompt, answer) in enumerate(prompts):
-                if index not in observed and prompt.encode() in buffer:
-                    observed.add(index)
-                    os.write(descriptor, answer.encode() + b'\n')
-            if b'Console [READY]' in buffer and 'ready' not in observed:
+            # Consume each occurrence exactly once, in order. A wrong-domain
+            # retry must wait for a new prompt before supplying the valid host.
+            while prompt_index < len(prompts):
+                prompt, answer = prompts[prompt_index]
+                position = buffer.find(prompt.encode(), search_from)
+                if position < 0:
+                    break
+                search_from = position + len(prompt.encode())
+                if callable(answer):
+                    answer = answer(frozenset(markers))
+                observed.add(prompt_index)
+                prompt_index += 1
+                os.write(descriptor, answer.encode() + b'\n')
+            if 'admin-page' in markers and 'ready' not in observed:
                 observed.add('ready')
+                assert prompt_index == len(prompts), diagnosis('premature_admin')
                 ready()
-            if b'Cloudflare Tunnel token (Enter to reuse an existing connector): ' in buffer and 'tunnel' not in observed:
-                observed.add('tunnel')
-                os.write(descriptor, b'\n')
-            if b'Press Enter after administrator login (q to exit): ' in buffer and 'login' not in observed:
+            if '管理员登录后按回车继续（输入 q 退出）：'.encode() in buffer and 'login' not in observed:
                 assert 'ready' in observed
                 observed.add('login')
                 os.write(descriptor, b'\n')
@@ -357,8 +376,17 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
                 # receipt and exits. waitpid does not drain the PTY buffer.
                 while time.monotonic() < deadline and read_output(0):
                     pass
-                assert os.waitstatus_to_exitcode(state) == 0, diagnosis(os.waitstatus_to_exitcode(state))
-                assert b'Console [READY]' in buffer and b'Console login [PASS]' in buffer, diagnosis(0)
+                exit_code = os.waitstatus_to_exitcode(state)
+                assert exit_code == expected_exit, diagnosis(exit_code)
+                assert prompt_index == len(prompts), diagnosis('missing_prompts')
+                if expected_exit == 0:
+                    assert 'admin-page' in markers and 'admin-session' in markers, diagnosis('missing_completion')
+                    # A repeat of an already-authenticated install can emit
+                    # both markers and exit during the final PTY drain.
+                    if not prompts:
+                        observed.add('ready')
+                else:
+                    assert 'admin-session' not in markers and 'admin-page' not in markers, diagnosis('premature_completion')
                 return observed
         raise AssertionError(diagnosis('timeout'))
     finally:
@@ -387,12 +415,16 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=()):
 
 
 @contextmanager
-def proxy(cert, key, issuer_host, oidc_port, release_files, gateway):
+def proxy(cert, key, issuer_host, oidc_port, release_files, gateway, *, pending=False):
     address = ipaddress.ip_address(gateway)
     private_ranges = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
     if address.version != 4 or not any(address in ipaddress.ip_network(block) for block in private_ranges):
         raise RuntimeError('explicit Docker private IPv4 gateway required')
     upstream = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    connected = threading.Event()
+    wrong_probe = threading.Event()
+    if not pending:
+        connected.set()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -400,6 +432,21 @@ def proxy(cert, key, issuer_host, oidc_port, release_files, gateway):
 
         def handle_request(self):
             host = self.headers.get('Host', '')
+            # A second TLS endpoint presents a valid certificate and healthy
+            # protocol, but deliberately has no instance-specific route.
+            if self.server.server_address[0] == '127.0.0.2':
+                if self.command == 'GET' and host == '127.0.0.2' and self.path == '/healthz':
+                    payload = b'{"status":"ready","protocol":1}'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                else:
+                    if self.path.startswith('/.well-known/zapime-deploy/'):
+                        wrong_probe.set()
+                    self.send_error(404)
+                return
             if host not in ('127.0.0.1', issuer_host):
                 self.send_error(404)
                 return
@@ -411,7 +458,10 @@ def proxy(cert, key, issuer_host, oidc_port, release_files, gateway):
                 return
             if host == issuer_host and oidc_port:
                 target = f'http://127.0.0.1:{oidc_port}'
-            elif self.path.startswith(('/console/', '/.well-known/zapime-deploy/')) or self.path in ('/healthz','/.well-known/assetlinks.json'):
+            elif self.path.startswith(('/console/', '/.well-known/zapime-deploy/', '/v1/')) or self.path in ('/healthz','/.well-known/assetlinks.json'):
+                if not connected.is_set():
+                    self.send_error(502)
+                    return
                 target = 'http://127.0.0.1:8787'
             else:
                 self.send_error(404)
@@ -449,7 +499,7 @@ def proxy(cert, key, issuer_host, oidc_port, release_files, gateway):
     context.load_cert_chain(cert, key)
     servers, workers = [], []
     try:
-        for bind_address in ('127.0.0.1', gateway):
+        for bind_address in ('127.0.0.1', '127.0.0.2', gateway):
             server = ThreadingHTTPServer((bind_address, 443), Handler)
             try:
                 server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -460,7 +510,7 @@ def proxy(cert, key, issuer_host, oidc_port, release_files, gateway):
                 raise
             servers.append(server)
             workers.append(worker)
-        yield
+        yield connected, wrong_probe
     finally:
         for server in servers:
             server.shutdown()
@@ -490,38 +540,73 @@ def private_dns(install, hostname):
 
 
 DOCKER_SHIM = r'''#!/usr/bin/env python3
-import hashlib,json,os,pathlib,subprocess,sys
+import json,os,pathlib,sys
 settings=json.loads(pathlib.Path(__file__).with_name('settings.json').read_text())
-root=pathlib.Path('/opt/zapime')
 if sys.platform!='linux' or os.environ.get('GITHUB_ACTIONS')!='true' or os.geteuid()!=0:
  raise SystemExit('isolated test Docker adapter requires root GitHub runner')
 arguments=sys.argv[1:]
 if arguments and arguments[0]=='compose' and '-f' in arguments:
  position=arguments.index('-f')+2
  arguments[position:position]=['-f',settings['override']]
- if 'check-storage' in arguments and not pathlib.Path(settings['marker']).exists():
-  config=root/'config.env'
-  if (root/'installation-v1').read_text()!='zapime-installer-v1\n' or config.stat().st_mode&0o077:
-   raise SystemExit('protected empty-install configuration not found')
-  raw=config.read_bytes()
-  values=dict(line.split('=',1) for line in raw.decode().splitlines() if '=' in line)
-  expected={'ZAPIME_HOST':'127.0.0.1','ZAPIME_S3_ENDPOINT':'https://'+'1'*32+'.r2.cloudflarestorage.com',
-   'ZAPIME_S3_ACCESS_KEY_ID':'2'*32,'ZAPIME_S3_SECRET_ACCESS_KEY':'3'*64,
-   'ZAPIME_S3_BUCKET':settings['bucket'],'ZAPIME_S3_REGION':'auto','ZAPIME_HTTPS_MODE':'existing'}
-  if any(values.get(name)!=value for name,value in expected.items()):
-   raise SystemExit('wizard did not create the expected real-shape R2 configuration')
-  if len(values.get('POSTGRES_PASSWORD',''))!=64 or len(values.get('ZAPIME_INSTALLATION_ID',''))!=32:
-   raise SystemExit('installer did not generate its own secrets/identity')
-  replacement={'ZAPIME_S3_ENDPOINT':'http://zapime-object-test:9000','ZAPIME_S3_ACCESS_KEY_ID':'zapime-ci-key',
-   'ZAPIME_S3_SECRET_ACCESS_KEY':'zapime-ci-synthetic-secret','ZAPIME_S3_REGION':'us-east-1','ZAPIME_S3_ALLOW_HTTP':'1'}
-  lines=raw.decode().splitlines()
-  rewritten=[line for line in lines if line.split('=',1)[0] not in replacement]
-  rewritten += [name+'='+value for name,value in replacement.items()]
-  with config.open('w') as target:target.write('\n'.join(rewritten)+'\n')
-  pathlib.Path(settings['marker']).write_text(json.dumps({'original_r2_fields_verified':True,
-   'original_config_sha256':hashlib.sha256(raw).hexdigest(),'adapter':'isolated_real_minio_not_cloudflare_r2'}))
 os.execv(settings['docker'],[settings['docker'],*arguments])
 '''
+
+
+def verify_source_archive(root):
+    import tarfile
+    inputs = 'LICENSE services/sync deploy/bootstrap.sh deploy/manage.sh deploy/oidc_setup.py deploy/preflight.py deploy/upgrade.sh deploy/console_setup.py scripts/android_account_login_config.py'.split()
+    tree = subprocess.check_output(['git', 'ls-tree', '-r', 'HEAD', '--', *inputs], cwd=root)
+    expected = {line.split('\t')[1]: line.split()[2] for line in tree.decode().splitlines()}
+    with tarfile.open(root / 'deploy/server-source.tar.gz', 'r:gz') as package:
+        for item in package:
+            if item.isdir():
+                continue
+            assert item.isfile() and item.name in expected
+            data = package.extractfile(item).read()
+            blob = subprocess.check_output(['git', 'hash-object', '--stdin'], cwd=root, input=data)
+            assert blob.decode().strip() == expected.pop(item.name), item.name
+    assert not expected, 'refresh the server source archive and its installer digest'
+
+
+def download_failures(shim, env):
+    # Only the first, isolated wizard scenario receives this PATH. Keep all
+    # successful transfers real and inject failures only at the network calls.
+    for name in ('git', 'curl'):
+        path = shim / name
+        path.write_text("""#!/usr/bin/env bash
+set -eu
+mode=$DOWNLOAD_CASE
+if [[ ${0##*/} == git ]]; then
+    if [[ " $* " == *" fetch "* ]]; then
+        [[ " $* " == *" --filter=blob:none "* && " $* " == *" http.version=HTTP/1.1 "* ]]
+        echo fetch >> "$TRACE"
+        if [[ $mode == dumb || $mode == corrupt ]]; then
+            echo 'fatal: dumb http transport does not support shallow capabilities' >&2
+            exit 128
+        fi
+        if [[ $mode == exhausted || ! -f $TRACE.first ]]; then
+            touch "$TRACE.first"
+            echo 'error: RPC failed; curl 18' >&2
+            exit 128
+        fi
+    fi
+    exec "$REAL_GIT" "$@"
+fi
+if [[ " $* " == *"/deploy/server-source.tar.gz "* ]]; then
+    if [[ $mode == cn && " $* " == *" https://gh-proxy.com/https://raw.githubusercontent.com/"* ]]; then
+        echo proxy >> "$TRACE"
+        exit 22
+    fi
+    echo archive >> "$TRACE"
+    if [[ $mode == cn ]]; then exec "$REAL_CURL" "$@"; fi
+    if [[ $mode == exhausted ]]; then exit 18; fi
+    if [[ $mode == corrupt ]]; then echo damaged > "${!#}"; exit 0; fi
+    if [[ ! -f $TRACE.partial ]]; then touch "$TRACE.partial"; exit 18; fi
+fi
+exec "$REAL_CURL" "$@"
+""")
+        path.chmod(0o700)
+    return dict(env, REAL_GIT=shutil.which('git'), REAL_CURL=shutil.which('curl'))
 
 
 def _exercise(root, install, parent_work, env, command, cleanup, external, delivery=None):
@@ -547,20 +632,17 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
     cert, key, ca_bundle = [work / name for name in ('proxy-cert.pem', 'proxy-key.pem', 'test-ca-bundle.pem')]
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
                     '-subj', '/CN=ZapIME isolated wizard', '-addext',
-                    f'subjectAltName=IP:127.0.0.1,DNS:{issuer_host}',
+                    f'subjectAltName=IP:127.0.0.1,IP:127.0.0.2,DNS:{issuer_host}',
                     '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True)
     system_ca = ssl.get_default_verify_paths().cafile
     assert system_ca and Path(system_ca).is_file()
     ca_bundle.write_bytes(Path(system_ca).read_bytes() + b'\n' + cert.read_bytes())
     command('docker', 'network', 'create', '--label', 'com.docker.compose.project=zapime',
             '--label', 'com.docker.compose.network=default', 'zapime_default')
-    command('docker', 'network', 'connect', 'zapime_default', 'zapime-object-test')
     network = json.loads(command('docker', 'network', 'inspect', 'zapime_default', capture=True))[0]
     gateways = [item['Gateway'] for item in network['IPAM']['Config'] if item.get('Gateway')]
     assert len(gateways) == 1
     gateway = gateways[0]
-    bucket = 'zapime-ci-wizard-' + os.urandom(6).hex()
-    create_bucket(bucket)
     override = work / 'compose-fixture.json'
     override.write_text(json.dumps({'services': {'sync': {
         'environment': {'SSL_CERT_FILE': '/run/zapime-isolated-test-ca.pem'},
@@ -570,13 +652,12 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
     }}}))
     shim = work / 'bin'
     shim.mkdir()
-    (shim / 'settings.json').write_text(json.dumps({'docker': shutil.which('docker'), 'override': str(override),
-                                                  'marker': str(work / 'storage-adapter.json'), 'bucket': bucket}))
+    (shim / 'settings.json').write_text(json.dumps({'docker': shutil.which('docker'), 'override': str(override)}))
     (shim / 'docker').write_text(DOCKER_SHIM)
     (shim / 'docker').chmod(0o700)
     test_env = dict(env, PATH=str(shim) + os.pathsep + env.get('PATH', os.defpath),
                     SSL_CERT_FILE=str(ca_bundle), CURL_CA_BUNDLE=str(ca_bundle),
-                    NO_PROXY='127.0.0.1,' + issuer_host, no_proxy='127.0.0.1,' + issuer_host)
+                    NO_PROXY='127.0.0.1,127.0.0.2,' + issuer_host, no_proxy='127.0.0.1,127.0.0.2,' + issuer_host)
     checkout = os.environ['GITHUB_SHA']
     assert re.fullmatch(r'[0-9a-f]{40}', checkout)
     source = checkout
@@ -603,50 +684,34 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
         'curl -fsSL --proto =https --proto-redir =https '
         '"https://raw.githubusercontent.com/ForceMind/ZapIME/$1/deploy/install.sh" -o "$t"; '
         'printf "%s  %s\\n" "$2" "$t" | sha256sum -c - >/dev/null; '
-        'bash "$t" --wizard --ref "$1"', 'zapime-ci-wizard', source, bootstrap_sha]
+        'bash "$t" --wizard --ref "$1" "${@:3}"', 'zapime-ci-wizard', source, bootstrap_sha]
+    if external:
+        invocation.extend(('--external-oidc', '--android-signer', APK_SIGNER))
     one_line = shlex.join(invocation)
     if delivery is not None:
         with ZipFile(delivery / 'runtime/zapime-runtime.zip') as package:
             manifest = json.loads(package.read('manifest.json'))
         assert manifest['source'] == checkout and not external
         source = checkout
-        # The signed launcher intentionally resets PATH. Mount the same
-        # synthetic R2 adapter inside this child only. Never replace a host
-        # binary or modify the signed installer to accept test credentials.
-        require_ci(install)
-        assert Path('/usr/local/sbin').is_dir()
-        assert not Path(shutil.which('docker')).resolve().is_relative_to('/usr/local/sbin')
-        signed_command = 'cd -- ' + shlex.quote(str(delivery)) + ' && ' + (delivery / 'INSTALL.txt').read_text()
-        one_line = shlex.join(['unshare', '--mount', '--propagation', 'private', '--', 'bash', '-ec',
-            'mount --bind "$1" /usr/local/sbin; exec bash -c "$2"',
-            'signed-wizard-test', str(shim), signed_command])
-    prompts = [
-        ('HTTPS domain (hostname only): ', '127.0.0.1'),
-        ('HTTPS mode [caddy/tunnel] (tunnel): ', ''),
-        ('Cloudflare Account ID (32 hex): ', '1' * 32),
-        ('R2 bucket name: ', bucket),
-        ('R2 jurisdiction [default/eu/us/fedramp] (default): ', ''),
-        ('R2 Access Key ID: ', '2' * 32),
-        ('R2 Secret Access Key: ', '3' * 64),
-        ('Administrator username: ', LOCAL_USERNAME),
-        ('Administrator password: ', LOCAL_PASSWORD),
-        ('Confirm administrator password: ', LOCAL_PASSWORD),
-        ('Open user registration? [y/N]: ', 'y'),
-        ('Enable external sign-in (OIDC)? [y/N]: ', 'y' if external else ''),
+        one_line = 'cd -- ' + shlex.quote(str(delivery)) + ' && ' + (delivery / 'INSTALL.txt').read_text()
+    admin_prompts = [
+        ('管理员用户名：', LOCAL_USERNAME),
+        ('管理员密码：', LOCAL_PASSWORD),
+        ('再次输入管理员密码：', LOCAL_PASSWORD),
+        ('开放用户注册？[y/N]：', 'y'),
     ]
     if external:
-        prompts.extend([
-        ('OIDC issuer HTTPS URL: ', oidc['issuer']),
-        ('OIDC authorization HTTPS endpoint: ', oidc['issuer'] + '/auth'),
-        ('OIDC token HTTPS endpoint: ', oidc['issuer'] + '/token'),
-        ('OIDC resource/audience HTTPS URL: ', oidc['audience']),
-        ('OIDC client ID: ', oidc['client_id']),
-        ('Public JWKS HTTPS URL: ', oidc['issuer'] + '/jwks'),
-        ('Verified administrator subject: ', oidc['subject']),
-        ('OIDC client secret (Enter for public PKCE client): ', ''),
-        ('Configure password reset adapter? [y/N]: ', ''),
+        admin_prompts.extend([
+        ('OIDC 签发方 HTTPS 地址：', oidc['issuer']),
+        ('OIDC 授权端点 HTTPS 地址：', oidc['issuer'] + '/auth'),
+        ('OIDC 令牌端点 HTTPS 地址：', oidc['issuer'] + '/token'),
+        ('OIDC 资源或受众 HTTPS 地址：', oidc['audience']),
+        ('OIDC 客户端 ID：', oidc['client_id']),
+        ('公开 JWKS HTTPS 地址：', oidc['issuer'] + '/jwks'),
+        ('已核验管理员 subject：', oidc['subject']),
+        ('OIDC 客户端密钥（公开 PKCE 客户端直接回车）：', ''),
+        ('配置密码重置适配器？[y/N]：', ''),
         ])
-    prompts.append(('Android APK certificate SHA-256 (Enter if not signed yet): ', APK_SIGNER))
     provider = None
     try:
         provider_port = None
@@ -658,13 +723,124 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
                 assert provider.poll() is None and time.monotonic() < deadline, 'synthetic provider startup failed'
                 time.sleep(0.05)
             provider_port = json.loads((work / 'provider-status.json').read_text())['port']
-        with (private_dns(install, issuer_host) if external else nullcontext()), proxy(cert, key, issuer_host, provider_port, {}, gateway):
+        with (private_dns(install, issuer_host) if external else nullcontext()), proxy(
+                cert, key, issuer_host, provider_port, {}, gateway, pending=True) as (connected, wrong_probe):
             opened = []
+            saved_bootstrap = None
+            installing = install/'deployment-state/installing'
+            direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+            secure_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(cert))), NoRedirect())
+
             def query(sql):
+                compose_file = install / 'current/services/sync/compose.yml'
+                if not compose_file.is_file():
+                    candidates = list(install.glob('releases/*/services/sync/compose.yml'))
+                    assert len(candidates) == 1
+                    compose_file = candidates[0]
                 return command('docker', 'compose', '--env-file', str(install / 'config.env'), '-f',
-                    str(install / 'current/services/sync/compose.yml'), 'exec', '-T', 'db', 'psql', '-U', 'zapime',
+                    str(compose_file), 'exec', '-T', 'db', 'psql', '-U', 'zapime',
                     '-Atc', sql, capture=True).strip()
+
+            def frozen_state(markers, quitting=False):
+                nonlocal saved_bootstrap
+                assert {'storage-ready', 'local-ready', 'local-address'} <= markers
+                assert not {'https', 'admin-page', 'admin-session'} & markers
+                values = read_local_config(install)
+                assert values['ZAPIME_HOST'] == '' and values['ZAPIME_HTTPS_MODE'] == 'existing'
+                assert not values.get('ZAPIME_CONSOLE_ORIGIN') and not (install/'builtin/admin.json').exists()
+                assert installing.is_file() and not (install/'deployment-state/frozen').exists()
+                assert query('SELECT count(*) FROM zapime_local_accounts') == '0'
+                volume = command('docker', 'volume', 'inspect', '--format',
+                                 '{{.CreatedAt}}', 'zapime_zapime-db', capture=True).strip()
+                identity = (values['ZAPIME_INSTALLATION_ID'], values['POSTGRES_PASSWORD'], volume)
+                if saved_bootstrap is None:
+                    saved_bootstrap = identity
+                else:
+                    assert identity == saved_bootstrap, 'resume changed initial database identity'
+                origin_local = 'http://127.0.0.1:8787'
+                status, _, body = browser_request(direct, origin_local+'/healthz')
+                assert status == 200 and json.loads(body)['protocol'] == 1 and json.loads(body)['status'] == 'ready'
+                path = '/.well-known/zapime-deploy/' + values['ZAPIME_INSTALLATION_ID']
+                assert browser_request(direct, origin_local+path)[0] == 204
+                assert browser_request(secure_direct, origin+path)[0] == 502
+                assert browser_request(secure_direct, 'https://127.0.0.2/healthz')[0] == 200
+                if quitting:
+                    return 'q'
+                connected.set()
+                assert browser_request(secure_direct, origin+path)[0] == 204
+                for target in (origin_local, origin):
+                    opener = direct if target == origin_local else secure_direct
+                    for route, body in (('/console/', None), ('/v1/changes?after=0', None),
+                        ('/console/api/local/native-login', b'{"username":"synthetic-admin","password":"test"}')):
+                        status, _, result = browser_request(opener, target+route, body,
+                                                            {'Content-Type': 'application/json', 'Origin': origin})
+                        assert status == 503 and json.loads(result) == {'error': 'maintenance'}
+                return ''
+
+            def retry_domain(markers):
+                assert 'domain-rejected' in markers and wrong_probe.is_set()
+                assert 'https' not in markers and 'admin-page' not in markers
+                values = read_local_config(install)
+                assert values['ZAPIME_HOST'] == '' and installing.is_file()
+                assert query('SELECT count(*) FROM zapime_local_accounts') == '0'
+                return '127.0.0.1'
+
+            def username_after_domain(markers):
+                assert 'https' in markers and installing.is_file()
+                assert read_local_config(install)['ZAPIME_HOST'] == '127.0.0.1'
+                return LOCAL_USERNAME
+
+            def connection_prompts(tunnel_answer):
+                return [
+                    ('HTTPS 接入方式 [tunnel/caddy]（默认 tunnel）：', ''),
+                    ('隧道配置完成后按回车继续（输入 q 退出）：', tunnel_answer),
+                ]
+
+            if not external and delivery is None:
+                # Exercise interruption on the exact raw entry. The next
+                # invocation must resume this protected database and service.
+                verify_source_archive(root)
+                injected = download_failures(shim, test_env)
+                def interrupted_download(mode, expected_exit, prompts, events):
+                    trace = work / ('trace-' + mode)
+                    invocation = one_line + (' --cn' if mode == 'cn' else '')
+                    result = run_pty(invocation, dict(injected, DOWNLOAD_CASE=mode, TRACE=str(trace)),
+                                     prompts, lambda: None, expected_exit=expected_exit,
+                                     hidden_values=(LOCAL_PASSWORD,))
+                    assert trace.read_text().splitlines() == events
+                    assert not list((install/'releases').glob('incoming.*'))
+                    assert installing.is_file() and not (install/'current').exists()
+                    return result
+                interrupted_download('exhausted', 1, [], ['fetch'] * 3 + ['archive'] * 3)
+                initial_config = (install/'config.env').read_bytes()
+                interrupted_download('corrupt', 1, [], ['fetch', 'archive'])
+                assert (install/'config.env').read_bytes() == initial_config
+                assert not list((install/'releases').iterdir())
+                interrupted = interrupted_download('dumb', 2,
+                    connection_prompts(lambda markers: frozen_state(markers, quitting=True)),
+                    ['fetch', 'archive', 'archive'])
+                assert (install/'config.env').read_bytes() == initial_config
+                assert (install/'releases'/source/'source-revision').read_text().strip() == source
+                interrupted_download('cn', 2,
+                    connection_prompts(lambda markers: frozen_state(markers, quitting=True)),
+                    ['proxy', 'proxy', 'archive'])
+                assert (install/'config.env').read_bytes() == initial_config
+                print('PASS --cn skips Git, retries proxy, verifies direct archive and preserves identity', flush=True)
+                # The following real checkout succeeds on retry. The installed
+                # fallback directory remains immutable for the same source ID.
+                retry_trace = work/'trace-retry'
+                test_env = dict(injected, DOWNLOAD_CASE='retry', TRACE=str(retry_trace))
+                print('PASS wizard fallback: bounded retries, corrupted archive rejected, dumb HTTP and partial transfer recovered', flush=True)
+                assert interrupted == {0, 1} and installing.is_file()
+                assert browser_request(direct, 'http://127.0.0.1:8787/console/')[0] == 503
+                print('PASS wizard interrupted after local port, existing protected database and service retained', flush=True)
+            prompts = connection_prompts(frozen_state) + [
+                ('请输入 HTTPS 访问域名（仅主机名）：', '127.0.0.2'),
+                ('请输入 HTTPS 访问域名（仅主机名）：', retry_domain),
+            ] + [('管理员用户名：', username_after_domain)] + admin_prompts[1:]
             def ready():
+                assert not installing.exists() and not (install/'deployment-state/frozen').exists()
                 local = query('SELECT bootstrap_account FROM zapime_local_settings WHERE id=1')
                 assert re.fullmatch(r'[0-9a-f-]{36}', local)
                 accounts = {local}
@@ -677,13 +853,19 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
                     assert not (install / 'oidc/binding.json').exists()
                 opened.append(local_admin_login(cert, origin, local, accounts, external))
                 status, _, body = browser_request(browser(cert), origin+'/.well-known/assetlinks.json')
-                links = json.loads(body)
-                fingerprint = ':'.join(APK_SIGNER[i:i+2].upper() for i in range(0,64,2))
-                assert status == 200 and len(links) == 1 and links[0]['target']['package_name'] == 'org.zapime.android'
-                assert links[0]['target']['sha256_cert_fingerprints'] == [fingerprint]
+                if external:
+                    links = json.loads(body)
+                    fingerprint = ':'.join(APK_SIGNER[i:i+2].upper() for i in range(0,64,2))
+                    assert status == 200 and len(links) == 1 and links[0]['target']['package_name'] == 'org.zapime.android'
+                    assert links[0]['target']['sha256_cert_fingerprints'] == [fingerprint]
+                else:
+                    assert status in (401, 404) and not (install/'public-app-link.verified').exists()
             observed = run_pty(one_line, test_env, prompts, ready, hidden_values=(LOCAL_PASSWORD,))
             assert all(index in observed for index in range(len(prompts)))
-            assert (work / 'storage-adapter.json').is_file() and opened
+            assert opened and not installing.exists()
+            final_values = read_local_config(install)
+            assert final_values['ZAPIME_HOST'] == '127.0.0.1'
+            assert (final_values['ZAPIME_INSTALLATION_ID'], final_values['POSTGRES_PASSWORD']) == saved_bootstrap[:2]
             preserved = [install / name for name in ('config.env', 'builtin/android.json', 'builtin/windows.json', 'builtin/admin.json',
                                                     'console-key.json', 'external-login.choice')]
             if external:
@@ -704,8 +886,14 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
             assert all(LOCAL_PASSWORD.encode() not in path.read_bytes() for path in preserved)
             if delivery is not None:
                 installed_source = json.loads((install/'current/manifest.json').read_text())['source']
+            elif not external:
+                assert retry_trace.read_text().splitlines() == ['fetch', 'fetch']
+                installed_source = (install/'current/source-revision').read_text().strip()
+                print('PASS wizard: interrupted partial fetch retried with protected state intact', flush=True)
             else:
                 installed_source = command('git', '-C', str(install / 'current'), 'rev-parse', 'HEAD', capture=True).strip()
+                assert command('git', '-C', str(install / 'current'), 'config', '--local',
+                               'remote.origin.partialclonefilter', capture=True).strip() == 'blob:none'
             assert installed_source == source
             def database_identity():
                 return query('SELECT (SELECT count(*) FROM zapime_accounts),'
@@ -733,10 +921,11 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
             if external:
                 print('PASS wizard: optional external OAuth S256/code/token/callback/admin HTTP alongside independent local accounts', flush=True)
             elif delivery is not None:
-                print('PASS signed package INSTALL.txt: local password admin HTTP, no external OIDC, stable key/config/account/password on repeat, exact App Link', flush=True)
+                print('PASS signed package INSTALL.txt: default local PostgreSQL, local-password admin HTTPS, stable config/account/password on repeat, optional signer omitted', flush=True)
             else:
-                print('PASS wizard: empty configuration, one actual raw.githubusercontent.com digest-checked source command in PTY, local password admin HTTP without configured OIDC, stable key/config/account/password on repeat, exact App Link', flush=True)
-            print('SCOPE wizard fixture: synthetic R2 inputs verified before protected MinIO adapter; local CA and private Docker-gateway HTTPS only; no Cloudflare R2/Tunnel account tested', flush=True)
+                print('PASS wizard: empty configuration, Chinese raw.githubusercontent.com digest-checked PTY, local-password admin HTTPS without configured OIDC, stable config/account/password on resume and repeat', flush=True)
+            print('PASS wizard local-first: real service and protected routes before domain, wrong HTTPS instance rejected, administrator only after correct public route, PostgreSQL without R2 credentials', flush=True)
+            print('SCOPE wizard fixture: isolated local CA and private Docker-gateway HTTPS; legacy S3 and signed upgrade are independently exercised by server_install_smoke.py', flush=True)
             if delivery is not None:
                 staged = stage_local_restore(install, work, command, query, opened[-1], origin)
         if delivery is not None:
