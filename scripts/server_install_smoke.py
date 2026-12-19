@@ -259,7 +259,7 @@ def main():
                 installed = command(*args, capture=True)
                 print(installed.rstrip(), flush=True)
                 assert 'HTTPS [PASS]' in installed and 'App Link [PASS]' in installed
-                assert 'Android App Link [PASS]' in command('/usr/local/bin/zapime', 'doctor', capture=True)
+                assert '安卓应用链接 [通过]' in command('/usr/local/bin/zapime', 'doctor', capture=True)
             current = INSTALL / 'current'
             assert (current / 'manifest.json').is_file() and not (INSTALL / 'owner.json').exists()
             binding_path = INSTALL / 'oidc/binding.json'
@@ -305,11 +305,11 @@ def main():
             before = pending.read_text().splitlines()
             assert before[3] == 'backup_complete' and Path(before[2]).is_file() and Path(before[2] + '.objects.tar').is_file()
             rejected_api('POST', '/v1/changes', device['token'], json.loads(packet.read_text()), 503, 'maintenance')
-            assert 'Upgrade pending' in command('/usr/local/bin/zapime', 'status', capture=True)
+            assert '升级待完成' in command('/usr/local/bin/zapime', 'status', capture=True)
             assert command('/usr/local/bin/zapime', 'start', check=False).returncode != 0
             with local_proxy(tls_cert, tls_key):
                 command(*update)
-                assert 'Android App Link [PASS]' in command('/usr/local/bin/zapime', 'doctor', capture=True)
+                assert '安卓应用链接 [通过]' in command('/usr/local/bin/zapime', 'doctor', capture=True)
             assert current.resolve() != original_release and not pending.exists() and not frozen.exists()
             assert (INSTALL / 'upgrade.last').read_text().splitlines()[2] == before[2]
             restored = api('GET', '/v1/changes?after=0', device['token'])
@@ -344,7 +344,7 @@ def main():
             api('PUT', '/v1/key-descriptor', legacy_owner['token'], json.loads(legacy_descriptor.read_text()))
             legacy_first = api('POST', '/v1/changes', legacy_owner['token'], json.loads(legacy_packet.read_text()))
             command('bash', '-c', upgrade_line, cwd=delivery)
-            assert 'Database schema: 8' in command('/usr/local/bin/zapime', 'status', capture=True)
+            assert '数据库版本：9' in command('/usr/local/bin/zapime', 'status', capture=True)
             migrated = api('GET', '/v1/changes?after=0', legacy_owner['token'])
             assert migrated['changes'] == [legacy_first]
             page.write_text(json.dumps(legacy_first))
@@ -354,7 +354,7 @@ def main():
                            'sync', 'verify-objects']
             assert command(*old_command, check=False).returncode != 0
             assert api('GET', '/v1/changes?after=0', legacy_owner['token'])['head'] == 1
-            print('PASS packaged one-line upgrade: launcher digest enforced; schema4 to schema8 migrated original encrypted record; downgrade rejected', flush=True)
+            print('PASS packaged one-line upgrade: launcher digest enforced; schema4 to schema9 migrated original encrypted record; downgrade rejected', flush=True)
             if preview_output is not None:
                 cleanup()
                 save_preview(delivery, {

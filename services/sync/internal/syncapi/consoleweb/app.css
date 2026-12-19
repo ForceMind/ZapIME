@@ -533,6 +533,127 @@ small,.muted {
   flex-wrap:wrap;
 }
 
+.storage-card {
+  padding:24px;
+  margin-bottom:20px;
+}
+
+.storage-heading {
+  display:flex;
+  align-items:center;
+  gap:16px;
+}
+
+.storage-icon {
+  display:grid;
+  place-items:center;
+  flex:none;
+  width:52px;
+  height:52px;
+  border-radius:12px;
+  background:var(--purple-soft);
+  color:var(--purple);
+  font-size:30px;
+}
+
+.storage-heading h2 {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:10px;
+  margin:0;
+  font-size:20px;
+}
+
+.storage-heading p {
+  margin:4px 0 0;
+}
+
+.storage-fields,.storage-summary {
+  margin-top:22px;
+}
+
+.storage-grid {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:4px 24px;
+}
+
+.storage-grid select {
+  width:100%;
+  min-height:44px;
+  margin-top:7px;
+  padding:10px 12px;
+  border:1px solid #ddd5e9;
+  border-radius:8px;
+  background:#fff;
+  color:#30273d;
+  font:inherit;
+}
+
+.storage-grid select:focus-visible {
+  outline:3px solid #ac8ced;
+  outline-offset:3px;
+}
+
+.storage-grid input:disabled,.storage-grid select:disabled {
+  background:#f6f4fa;
+}
+
+.storage-actions {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:12px;
+}
+
+.storage-hint {
+  color:var(--purple-dark);
+  font-size:13px;
+  margin:0;
+}
+
+.storage-actions .form-actions {
+  margin-top:0;
+}
+
+.storage-test {
+  color:var(--purple-dark);
+  border-color:var(--purple);
+}
+
+.storage-confirm {
+  width:min(520px,calc(100% - 32px));
+  padding:24px;
+  border:1px solid #ddd5e9;
+  border-radius:12px;
+  color:inherit;
+  background:white;
+}
+
+.storage-confirm::backdrop {
+  background:#27233470;
+}
+
+.storage-confirm h3 {
+  margin:0 0 12px;
+}
+
+.storage-confirm p {
+  margin:8px 0;
+  overflow-wrap:anywhere;
+}
+
+.storage-confirm .form-actions {
+  justify-content:flex-end;
+}
+
+@media(max-width:720px) {
+  .storage-card { padding:16px; }
+  .storage-grid { grid-template-columns:1fr; gap:0; }
+}
+
 .inline-confirm {
   padding:18px 23px;
   background:#fff8fa;

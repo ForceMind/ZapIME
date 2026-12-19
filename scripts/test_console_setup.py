@@ -149,6 +149,16 @@ class ConsoleWizardPrivateFilesTests(unittest.TestCase):
         self.run_setup(Answers())
         self.assertEqual(key.read_bytes(), before)
 
+    def test_repeat_signed_external_configuration_keeps_exact_env(self):
+        signer = "12" * 32
+        setup.builtin_configure(self.root, signer)
+        self.run_setup(self.first_answers(), signer=signer)
+        env = self.root / "config.env"
+        before = env.read_bytes()
+        setup.builtin_configure(self.root, signer)
+        self.run_setup(Answers(), signer=signer)
+        self.assertEqual(env.read_bytes(), before)
+
     def test_existing_owner_is_confirmed_and_bound_without_bootstrap(self):
         account = "12345678-1234-4234-8234-123456789abc"
         setup.oidc.atomic_write(self.root / "owner.json", setup.oidc.json_bytes({"account_id": account, "token": "synthetic-private"}))
@@ -267,7 +277,7 @@ class ConsoleWizardPrivateFilesTests(unittest.TestCase):
             self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=answers), status)
             self.assertEqual(cli.call_args_list[1].args[-1], {'username': 'synthetic-admin', 'password': password,
                              'registration_open': True, 'oidc_enabled': False})
-        self.assertEqual([secret for prompt, secret in answers.prompts if 'password' in prompt], [True, True])
+        self.assertEqual([secret for prompt, secret in answers.prompts if prompt in ('管理员密码：', '再次输入管理员密码：')], [True, True])
         self.assertEqual(json.loads((self.root/setup.EXTERNAL_CHOICE).read_text()), {'enabled': False})
         self.assertEqual(json.loads((self.root/setup.ADMIN_RECEIPT).read_text()), {'account_id': account})
         for path in self.root.rglob('*'):

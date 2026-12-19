@@ -238,8 +238,8 @@ def selected_account(root, terminal, require_existing):
     owner = root / "owner.json"
     if owner.exists() or owner.is_symlink():
         account = exact_uuid(private_json(owner, 8192)["account_id"])
-        print("Existing server owner account: " + account, flush=True)
-        if terminal.ask("Use the existing server owner account for sign-in? [y/N]: ").lower() != "y":
+        print("已有服务器所有者账号：" + account, flush=True)
+        if terminal.ask("使用已有服务器所有者账号登录？[y/N]：").lower() != "y":
             raise ValueError("existing account binding not confirmed")
         return account, None
     if require_existing or (root / "current").exists() or (root / "current").is_symlink():
@@ -323,11 +323,11 @@ def installation(root):
 def configure(root, signer="", terminal=None, require_existing=False):
     terminal = terminal or Terminal()
     root, origin, values = installation(root)
-    print("Console callback: " + origin + "/console/auth/callback", flush=True)
+    print("后台登录回跳地址：" + origin + "/console/auth/callback", flush=True)
     pending = root / PENDING
     if pending.exists() or pending.is_symlink():
         publish(root, private_json(pending), signer, require_existing)
-        print("Console configuration [READY]", flush=True)
+        print("后台外部身份配置 [就绪]", flush=True)
         return
     # Missing keys never cause a new key to replace previously enabled custody.
     if (any(values.get(key) for key in ("ZAPIME_CONSOLE_ORIGIN", "ZAPIME_CONSOLE_MASTER_KEY_FILE", "ZAPIME_CONSOLE_SECRET_DIR"))
@@ -367,31 +367,31 @@ def configure(root, signer="", terminal=None, require_existing=False):
                     source = Path(folder) / "subject"
                     source.write_text(subject, encoding="utf-8")
                     oidc.prepare(root, android_path, jwks_path, source, signer, account)
-            print("Console configuration [READY]", flush=True)
+            print("后台外部身份配置 [就绪]", flush=True)
             return
     else:
-        print("Provider requires RFC9068 RS256 access tokens, zapime.device_enrollment scope, at most 5-minute validity, and browser Code + PKCE S256.", flush=True)
-        issuer = binding["issuer"] if binding is not None else terminal.ask("OIDC issuer HTTPS URL: ").strip()
+        print("身份服务须支持 RFC9068 RS256 访问令牌、zapime.device_enrollment 授权范围、最长 5 分钟有效期及浏览器 Code + PKCE S256。", flush=True)
+        issuer = binding["issuer"] if binding is not None else terminal.ask("OIDC 签发方 HTTPS 地址：").strip()
         android = {"issuer": issuer,
-                   "authorization": terminal.ask("OIDC authorization HTTPS endpoint: ").strip(),
-                   "token": terminal.ask("OIDC token HTTPS endpoint: ").strip(),
-                   "resource": terminal.ask("OIDC resource/audience HTTPS URL: ").strip(),
-                   "client_id": terminal.ask("OIDC client ID: ").strip(),
+                   "authorization": terminal.ask("OIDC 授权端点 HTTPS 地址：").strip(),
+                   "token": terminal.ask("OIDC 令牌端点 HTTPS 地址：").strip(),
+                   "resource": terminal.ask("OIDC 资源或受众 HTTPS 地址：").strip(),
+                   "client_id": terminal.ask("OIDC 客户端 ID：").strip(),
                    "sync_server": origin, "callback": origin + "/account-login/callback"}
-        public = download_jwks(terminal.ask("Public JWKS HTTPS URL: ").strip())
-        subject = binding["subject"] if binding is not None else terminal.ask("Verified administrator subject: ").strip()
-    client_secret = terminal.ask("OIDC client secret (Enter for public PKCE client): ", secret=True)
+        public = download_jwks(terminal.ask("公开 JWKS HTTPS 地址：").strip())
+        subject = binding["subject"] if binding is not None else terminal.ask("已核验管理员 subject：").strip()
+    client_secret = terminal.ask("OIDC 客户端密钥（公开 PKCE 客户端直接回车）：", secret=True)
     reset_endpoint = reset_token = ""
-    if terminal.ask("Configure password reset adapter? [y/N]: ").lower() == "y":
-        reset_endpoint = terminal.ask("Password reset adapter HTTPS endpoint: ").strip()
-        reset_token = terminal.ask("Password reset adapter bearer token: ", secret=True)
+    if terminal.ask("配置密码重置适配器？[y/N]：").lower() == "y":
+        reset_endpoint = terminal.ask("密码重置适配器 HTTPS 地址：").strip()
+        reset_token = terminal.ask("密码重置适配器访问令牌：", secret=True)
     plan = {"format": 1, "config": android, "subject": subject, "jwks": public.decode(), "account": account,
             "client_secret": client_secret, "reset_endpoint": reset_endpoint, "reset_token": reset_token, "signer": signer}
     with staged_plan(root, plan, signer):
         pass
     create_only(pending, oidc.json_bytes(plan), 0o600)
     publish(root, plan, signer, require_existing)
-    print("Console configuration [READY]", flush=True)
+    print("后台外部身份配置 [就绪]", flush=True)
 
 
 def builtin_configure(root, signer=""):
@@ -473,7 +473,7 @@ def provision_cli(root, compose_file, command, data=None):
     return identity
 
 
-def optional_external(root, signer, terminal):
+def optional_external(root, signer, terminal, external=None):
     marker = root / EXTERNAL_CHOICE
     configured = root / "oidc/binding.json"
     pending = root / PENDING
@@ -487,10 +487,14 @@ def optional_external(root, signer, terminal):
             raise ValueError("selected external identity configuration missing")
         return False
     else:
-        answer = terminal.ask("Enable external sign-in (OIDC)? [y/N]: ").lower()
-        if answer not in {"", "n", "y"}:
-            raise ValueError("select y or n")
-        enabled = answer == "y"
+        if external is None:
+            # Preserve the explicit library setup flow for legacy callers.
+            answer = terminal.ask("启用外部登录（OIDC）？[y/N]：").lower()
+            if answer not in {"", "n", "y"}:
+                raise ValueError("select y or n")
+            enabled = answer == "y"
+        else:
+            enabled = external
         if enabled:
             configure(root, signer, terminal=terminal)
     selection = {"enabled": enabled}
@@ -526,10 +530,10 @@ def bind_external_before_local(root, compose_file):
         raise ValueError("OIDC binding mode invalid")
     if account_cli(root, compose_file, commands[mode], binding).strip():
         raise ValueError("external binding response invalid")
-    print("External identity binding [READY]", flush=True)
+    print("外部身份绑定 [就绪]", flush=True)
 
 
-def bootstrap_builtin(root, compose_file, signer="", terminal=None):
+def bootstrap_builtin(root, compose_file, signer="", terminal=None, *, external=None, prompt_signer=True):
     terminal = terminal or Terminal()
     root, _, values = installation(root)
     if values.get("ZAPIME_BUILTIN_ACCOUNTS") != "1":
@@ -543,23 +547,23 @@ def bootstrap_builtin(root, compose_file, signer="", terminal=None):
         # A successful bootstrap follows the external choice. Subsequent
         # installations leave the administrator, password and settings intact.
         if any(path.exists() or path.is_symlink() for path in (root / "oidc/binding.json", root / PENDING, root / EXTERNAL_CHOICE)):
-            if optional_external(root, signer, terminal):
+            if optional_external(root, signer, terminal, external):
                 bind_external_before_local(root, compose_file)
         if previous is None:
             create_only(receipt, oidc.json_bytes({"account_id": status["account_id"]}), 0o600)
-        print("Local administrator [READY]", flush=True)
+        print("本地管理员 [就绪]", flush=True)
         return status
-    username = terminal.ask("Administrator username: ")
-    password = terminal.ask("Administrator password: ", secret=True)
-    confirmation = terminal.ask("Confirm administrator password: ", secret=True)
+    username = terminal.ask("管理员用户名：")
+    password = terminal.ask("管理员密码：", secret=True)
+    confirmation = terminal.ask("再次输入管理员密码：", secret=True)
     if password != confirmation:
         raise ValueError("administrator password confirmation differs")
-    answer = terminal.ask("Open user registration? [y/N]: ").lower()
+    answer = terminal.ask("开放用户注册？[y/N]：").lower()
     if answer not in {"", "n", "y"}:
         raise ValueError("select y or n")
-    enabled = optional_external(root, signer, terminal)
-    if not signer and not settings(root)[1].get("ZAPIME_ASSETLINKS"):
-        signer = terminal.ask("Android APK certificate SHA-256 (Enter if not signed yet): ").strip()
+    enabled = optional_external(root, signer, terminal, external)
+    if prompt_signer and not signer and not settings(root)[1].get("ZAPIME_ASSETLINKS"):
+        signer = terminal.ask("Android APK 证书 SHA-256（未签名直接回车）：").strip()
         if signer:
             builtin_configure(root, signer)
     if enabled:
@@ -572,7 +576,7 @@ def bootstrap_builtin(root, compose_file, signer="", terminal=None):
     if provision_cli(root, compose_file, "local-admin-status").get("account_id") != status["account_id"]:
         raise ValueError("administrator bootstrap could not be verified")
     create_only(receipt, oidc.json_bytes({"account_id": status["account_id"]}), 0o600)
-    print("Local administrator [READY]", flush=True)
+    print("本地管理员 [就绪]", flush=True)
     return status
 
 
@@ -580,6 +584,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--android-signer", default="")
+    parser.add_argument("--external-oidc", action="store_true")
     parser.add_argument("--require-existing-account", action="store_true")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--builtin-prepare", action="store_true")
@@ -591,11 +596,12 @@ def main():
         if args.builtin_prepare:
             builtin_configure(args.root, args.android_signer)
         elif args.bootstrap_admin:
-            bootstrap_builtin(args.root, args.bootstrap_admin, args.android_signer)
+            bootstrap_builtin(args.root, args.bootstrap_admin, args.android_signer,
+                              external=args.external_oidc, prompt_signer=False)
         else:
             configure(args.root, args.android_signer, require_existing=args.require_existing_account)
     except (OSError, ValueError, TypeError, KeyError, EOFError, KeyboardInterrupt, getpass.GetPassWarning, subprocess.TimeoutExpired) as failure:
-        print("Console configuration rejected (" + type(failure).__name__ + "). Existing key/configuration retained; check inputs or restore the original key.", file=sys.stderr)
+        print("后台配置未通过（" + type(failure).__name__ + "）。已保留原密钥及配置。请核对输入或恢复原密钥后重试。", file=sys.stderr)
         return 1
     return 0
 

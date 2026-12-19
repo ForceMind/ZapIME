@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,6 +40,10 @@ func (api *API) serveConsoleAdmin(ctx context.Context, w http.ResponseWriter, r 
 	}
 	if !actor.Admin {
 		failure(w, ErrForbidden)
+		return true
+	}
+	if r.URL.Path == "/console/api/admin/storage" || strings.HasPrefix(r.URL.Path, "/console/api/admin/storage/") {
+		api.serveConsoleStorage(ctx, w, r, actor)
 		return true
 	}
 	if r.URL.Path == "/console/api/admin/accounts" && r.Method == http.MethodGet {
@@ -106,6 +111,61 @@ func (api *API) serveConsoleAdmin(ctx context.Context, w http.ResponseWriter, r 
 		write(w, 404, map[string]string{"error": "not_found"})
 	}
 	return true
+}
+
+func (api *API) serveConsoleStorage(ctx context.Context, w http.ResponseWriter, r *http.Request, actor ConsoleActor) {
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		failure(w, ErrInvalid)
+		return
+	}
+	if r.URL.Path == "/console/api/admin/storage" && r.Method == http.MethodGet {
+		if !consoleNoBody(r) {
+			failure(w, ErrInvalid)
+			return
+		}
+		tx, _, err := api.consoleLock(ctx, actor, actor.AccountID, false)
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		defer tx.Rollback()
+		status := api.Store.storageStatus(api.ConsoleVault)
+		if err = tx.Commit(); err != nil {
+			failure(w, err)
+		} else {
+			write(w, 200, status)
+		}
+		return
+	}
+	enable := r.URL.Path == "/console/api/admin/storage/enable"
+	if r.Method != http.MethodPost || (!enable && r.URL.Path != "/console/api/admin/storage/test") {
+		write(w, 404, map[string]string{"error": "not_found"})
+		return
+	}
+	if r.Header.Get("Content-Type") != "application/json" {
+		failure(w, ErrInvalid)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 2048)
+	body, err := io.ReadAll(r.Body)
+	defer clear(body)
+	var input r2Settings
+	if err != nil || !consoleRequiredJSON(body, "account_id", "bucket", "jurisdiction", "access_key_id", "secret_access_key") ||
+		consoleStrictJSON(body, &input) != nil {
+		failure(w, ErrInvalid)
+		return
+	}
+	input.AccountID = strings.ToLower(input.AccountID)
+	status, err := api.changeStorage(ctx, actor, input, enable)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	if enable {
+		write(w, 200, status)
+	} else {
+		write(w, 200, map[string]bool{"ok": true})
+	}
 }
 
 func (api *API) consoleAccounts(ctx context.Context, w http.ResponseWriter, r *http.Request, actor ConsoleActor) {
