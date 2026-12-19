@@ -147,12 +147,13 @@ type objectRef struct {
 
 func (r objectRef) key() string { return "zapime/v1/" + r.AccountID + "/" + r.SHA256 + ".json" }
 func (s *Store) encodeChange(ctx context.Context, change Change, body []byte) ([]byte, error) {
-	if s.Objects == nil {
+	objects := s.ObjectBackend()
+	if objects == nil {
 		return body, nil
 	}
 	sum := sha256.Sum256(body)
 	ref := objectRef{2, change.AccountID, hex.EncodeToString(sum[:])}
-	if err := s.Objects.Put(ctx, ref.key(), body); err != nil {
+	if err := objects.Put(ctx, ref.key(), body); err != nil {
 		return nil, errObject
 	}
 	return json.Marshal(ref)
@@ -163,11 +164,12 @@ func (s *Store) decodeChange(ctx context.Context, account string, body []byte) (
 		return Change{}, errObject
 	}
 	if ref.Version != 0 {
-		if ref.Version != 2 || ref.AccountID != account || s.Objects == nil || !objectPattern.MatchString(ref.key()) {
+		objects := s.ObjectBackend()
+		if ref.Version != 2 || ref.AccountID != account || objects == nil || !objectPattern.MatchString(ref.key()) {
 			return Change{}, errObject
 		}
 		var err error
-		body, err = s.Objects.Get(ctx, ref.key())
+		body, err = objects.Get(ctx, ref.key())
 		if err != nil || !validObject(ref.key(), body) {
 			return Change{}, errObject
 		}
@@ -182,6 +184,7 @@ func (s *Store) decodeChange(ctx context.Context, account string, body []byte) (
 // pg_dump must finish BEFORE this append-only object export. Objects have no GC;
 // therefore this later superset contains every reference in that DB snapshot.
 func (s *Store) ExportObjects(ctx context.Context, out io.Writer) error {
+	objects := s.ObjectBackend()
 	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT change FROM zapime_operations WHERE change->>'storage_version'='2'`)
 	if err != nil {
 		return err
@@ -194,10 +197,10 @@ func (s *Store) ExportObjects(ctx context.Context, out io.Writer) error {
 			return err
 		}
 		var ref objectRef
-		if err = json.Unmarshal(raw, &ref); err != nil || ref.Version != 2 || s.Objects == nil {
+		if err = json.Unmarshal(raw, &ref); err != nil || ref.Version != 2 || objects == nil {
 			return errObject
 		}
-		body, err := s.Objects.Get(ctx, ref.key())
+		body, err := objects.Get(ctx, ref.key())
 		if err != nil || !validObject(ref.key(), body) {
 			return errObject
 		}
@@ -291,7 +294,7 @@ dispatch:
 	return changes, nil
 }
 func (s *Store) CheckConfiguration(ctx context.Context) error {
-	if s.Objects != nil {
+	if s.ObjectBackend() != nil {
 		return nil
 	}
 	var external bool

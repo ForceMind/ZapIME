@@ -12,61 +12,63 @@ oidc_config= oidc_jwks= oidc_subject= oidc_account= android_signer=
 proxy=caddy
 proxy_explicit=0
 wizard=0
+external_oidc=0
 while (( $# )); do
   case "$1" in
-    --ref) ref=${2:?Missing ref}; shift 2 ;;
-    --restore) restore=${2:?Missing absolute backup path}; shift 2 ;;
-    --verified-runtime) verified_runtime=${2:?Missing verified runtime directory}; shift 2 ;;
-    --image-archive) image_archive=${2:?Missing image archive}; shift 2 ;;
+    --ref) ref=${2:?缺少版本提交标识}; shift 2 ;;
+    --restore) restore=${2:?缺少备份绝对路径}; shift 2 ;;
+    --verified-runtime) verified_runtime=${2:?缺少已验证的运行包路径}; shift 2 ;;
+    --image-archive) image_archive=${2:?缺少容器镜像归档}; shift 2 ;;
     --existing-proxy) proxy=existing; proxy_explicit=1; shift ;;
     --wizard) wizard=1; shift ;;
-    --oidc-config) oidc_config=${2:?Missing public Android OIDC JSON}; shift 2 ;;
-    --oidc-jwks) oidc_jwks=${2:?Missing public JWKS}; shift 2 ;;
-    --oidc-subject-file) oidc_subject=${2:?Missing issuer subject file}; shift 2 ;;
-    --oidc-account) oidc_account=${2:?Missing existing account UUID}; shift 2 ;;
-    --android-signer) android_signer=${2:?Missing Android certificate SHA-256}; shift 2 ;;
+    --external-oidc) external_oidc=1; shift ;;
+    --oidc-config) oidc_config=${2:?缺少 Android OIDC 公开配置 JSON}; shift 2 ;;
+    --oidc-jwks) oidc_jwks=${2:?缺少公开 JWKS}; shift 2 ;;
+    --oidc-subject-file) oidc_subject=${2:?缺少身份服务主体文件}; shift 2 ;;
+    --oidc-account) oidc_account=${2:?缺少已有账号 UUID}; shift 2 ;;
+    --android-signer) android_signer=${2:?缺少 Android 证书 SHA-256}; shift 2 ;;
     --help)
-      echo 'ZapIME: [--wizard] [--ref main|40-hex-sha] [--restore /absolute/file.dump] [--existing-proxy]'
+      echo 'ZapIME: [--wizard] [--ref main|40-hex-sha] [--restore /absolute/file.dump] [--existing-proxy] [--external-oidc]'
       echo 'OIDC: --oidc-config JSON --oidc-jwks JSON --oidc-subject-file FILE [--oidc-account UUID] [--android-signer SHA256]'
       exit ;;
-    *) echo "Unknown option: $1" >&2; exit 1 ;;
+    *) echo "无法识别的参数：$1" >&2; exit 1 ;;
   esac
 done
-[[ $EUID == 0 && $(uname -s) == Linux ]] || { echo 'Run on your Linux server with sudo bash' >&2; exit 1; }
-[[ $ref == main || $ref =~ ^[0-9a-f]{40}$ ]] || { echo 'Ref must be main or an exact commit SHA' >&2; exit 1; }
+[[ $EUID == 0 && $(uname -s) == Linux ]] || { echo '请在 Linux 服务器使用 sudo bash 执行此命令。' >&2; exit 1; }
+[[ $ref == main || $ref =~ ^[0-9a-f]{40}$ ]] || { echo '版本必须为 main 或完整提交 SHA。' >&2; exit 1; }
 if (( wizard )); then
-  [[ -n $verified_runtime || $ref != main ]] || { echo 'The setup command must name an exact release commit.' >&2; exit 1; }
-  [[ -z $restore ]] || { echo 'Restore uses the separate recoverable backup entry.' >&2; exit 1; }
-  [[ -z $verified_runtime || -f $verified_runtime/deploy/console_setup.py ]] || { echo 'This release predates the console setup wizard.' >&2; exit 1; }
-  exec 3<>/dev/tty || { echo 'Please run this command in an interactive SSH terminal.' >&2; exit 1; }
-  printf '\nZapIME 部署向导\n[1/5] 检查系统和 Docker Compose\n' >&3
+  [[ -n $verified_runtime || $ref != main ]] || { echo '安装向导必须指定完整发布提交。' >&2; exit 1; }
+  [[ -z $restore ]] || { echo '请使用独立的可恢复备份入口执行恢复。' >&2; exit 1; }
+  [[ -z $verified_runtime || -f $verified_runtime/deploy/console_setup.py ]] || { echo '此版本早于后台安装向导。' >&2; exit 1; }
+  exec 3<>/dev/tty || { echo '请在交互式 SSH 终端运行此命令。' >&2; exit 1; }
+  printf '\n闪电输入法 · 服务端安装向导\n[1/5] 检查系统和 Docker Compose\n' >&3
 fi
 if [[ -n $verified_runtime ]]; then
   [[ $verified_runtime =~ ^/tmp/zapime-install\.[A-Za-z0-9]+$ && -d $verified_runtime && ! -L $verified_runtime &&
      $(stat -c '%u %a' "$verified_runtime") == '0 700' && -f $verified_runtime/manifest.json &&
-     -f $verified_runtime/zapime-runtime.zip ]] || { echo 'Use the verified runtime bootstrap entry' >&2; exit 1; }
+     -f $verified_runtime/zapime-runtime.zip ]] || { echo '请使用已验证的运行包入口。' >&2; exit 1; }
 elif [[ -n $image_archive ]]; then
-  echo 'An image archive requires the signed runtime entry.' >&2; exit 1
+  echo '容器镜像归档要求签名运行包入口。' >&2; exit 1
 fi
 if [[ -f $root/upgrade.pending && -z $verified_runtime ]]; then
-  echo 'A signed upgrade is pending. Retry it with the same verified release.' >&2; exit 1
+  echo '签名升级尚未完成，请使用同一已验证版本继续。' >&2; exit 1
 fi
-[[ -z $restore || ( $restore == /* && -f $restore && -f $restore.objects.tar ) ]] || { echo 'Restore requires both backup files at an absolute path' >&2; exit 1; }
+[[ -z $restore || ( $restore == /* && -f $restore && -f $restore.objects.tar ) ]] || { echo '恢复需要使用绝对路径并同时提供两个备份文件。' >&2; exit 1; }
 if [[ -n $oidc_config || -n $oidc_jwks || -n $oidc_subject || -n $oidc_account || ( $wizard == 0 && -n $android_signer ) ]]; then
-  [[ -f $oidc_config && -f $oidc_jwks && -f $oidc_subject ]] || { echo 'OIDC requires configuration, public JWKS, and verified issuer subject files' >&2; exit 1; }
+  [[ -f $oidc_config && -f $oidc_jwks && -f $oidc_subject ]] || { echo 'OIDC 需要配置文件、公开 JWKS 与已验证的身份主体文件。' >&2; exit 1; }
   if [[ ( -e $root/current || -n $restore ) && ! -f $root/oidc/binding.json && -z $oidc_account ]]; then
-    echo 'Select the existing ZapIME account UUID when enabling OIDC for an existing database.' >&2; exit 1
+    echo '为已有数据库启用 OIDC 时，请选择原 ZapIME 账号 UUID。' >&2; exit 1
   fi
 fi
 if [[ -n $android_signer && ! ${android_signer//:/} =~ ^[0-9a-fA-F]{64}$ ]]; then
-  echo 'Android APK signing fingerprint is invalid.' >&2; exit 1
+  echo 'Android APK 签名指纹无效。' >&2; exit 1
 fi
 # Never silently adopt an unrelated directory, symlink, or existing database.
-[[ ! -L $root ]] || { echo 'Install directory cannot be a symlink' >&2; exit 1; }
-if [[ -e $root && ! -f $root/installation-v1 ]]; then echo "$root already exists and is not managed by this installer" >&2; exit 1; fi
+[[ ! -L $root ]] || { echo '安装目录不可使用符号链接。' >&2; exit 1; }
+if [[ -e $root && ! -f $root/installation-v1 ]]; then echo "$root 已存在且由其他程序管理。" >&2; exit 1; fi
 ID= VERSION_CODENAME=
 if [[ -r /etc/os-release ]]; then source /etc/os-release; fi
-case $(uname -m) in x86_64|aarch64|arm64) ;; *) echo 'Use x86_64 or arm64' >&2; exit 1 ;; esac
+case $(uname -m) in x86_64|aarch64|arm64) ;; *) echo '请使用 x86_64 或 arm64 架构。' >&2; exit 1 ;; esac
 install_dependencies() {
   local missing=() tools=(curl openssl python3 flock) tool
   [[ -n $verified_runtime ]] || tools+=(git)
@@ -88,12 +90,12 @@ install_dependencies() {
     elif command -v zypper >/dev/null; then
       zypper --non-interactive install ca-certificates curl git openssl python3 util-linux
     else
-      printf 'Install missing dependencies: %s\n' "${missing[*]}" >&2
+      printf '请安装缺少的依赖：%s\n' "${missing[*]}" >&2
       return 1
     fi
   fi
   for tool in "${tools[@]}"; do
-    command -v "$tool" >/dev/null || { echo "Missing dependency: $tool" >&2; return 1; }
+    command -v "$tool" >/dev/null || { echo "缺少依赖：$tool" >&2; return 1; }
   done
 }
 export DEBIAN_FRONTEND=noninteractive
@@ -101,15 +103,15 @@ install_dependencies
 # Re-running preserves the protected configuration and database; no down -v.
 install -d -m 700 "$root" "$root/releases" "$root/backups"
 exec 9>"$root/install.lock"
-flock -n 9 || { echo 'Another ZapIME install/upgrade is running' >&2; exit 1; }
+flock -n 9 || { echo '已有 ZapIME 安装或升级正在执行。' >&2; exit 1; }
 printf 'zapime-installer-v1\n' > "$root/installation-v1"
-trap 'echo "Installation stopped. Existing data/configuration were kept. Correct the reported error and run the same command again." >&2' ERR
+trap 'echo "安装已停止。原数据和配置已保留，请检查错误后重跑同一命令。" >&2' ERR
 if ! command -v docker >/dev/null; then
   case "$ID" in
     ubuntu|debian)
-      [[ $VERSION_CODENAME =~ ^[a-z0-9]+$ ]] || { echo 'Install Docker Engine and Compose v2 first' >&2; exit 1; }
+      [[ $VERSION_CODENAME =~ ^[a-z0-9]+$ ]] || { echo '请先安装 Docker Engine 和 Compose v2。' >&2; exit 1; }
       if dpkg-query -W -f='${db:Status-Status}' containerd runc docker.io podman-docker 2>/dev/null | grep -q installed; then
-        echo 'Existing container packages detected. Install Docker Engine and Compose v2 using your normal package source.' >&2; exit 1
+        echo '检测到已有容器软件包，请通过系统软件源安装 Docker Engine 和 Compose v2。' >&2; exit 1
       fi
       install -d -m 755 /etc/apt/keyrings
       curl -fsSL "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/zapime-docker.asc
@@ -134,11 +136,11 @@ APT
       elif [[ $ID == fedora ]]; then
         "$rpm_manager" install -y moby-engine docker-compose
       else
-        echo 'Enable your Docker package repository (Engine and Compose v2), then rerun.' >&2; exit 1
+        echo '请启用 Docker Engine 和 Compose v2 软件源后重试。' >&2; exit 1
       fi ;;
     opensuse*|sles) zypper --non-interactive install docker docker-compose ;;
     *)
-      echo 'Install Docker Engine and Compose v2 from your configured distribution repositories, then rerun.' >&2
+      echo '请使用本发行版的软件源安装 Docker Engine 和 Compose v2 后重试。' >&2
       exit 1 ;;
   esac
   if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
@@ -149,7 +151,7 @@ APT
   fi
 fi
 docker info >/dev/null
-docker compose version >/dev/null || { echo 'Docker Compose v2 is required' >&2; exit 1; }
+docker compose version >/dev/null || { echo '需要 Docker Compose v2。' >&2; exit 1; }
 prepare_runtime_images() {
   local metadata architecture expected reference candidate
   python3 -I - "$verified_runtime" "$image_archive" <<'PY'
@@ -165,21 +167,21 @@ manifest = json.loads((work / "manifest.json").read_bytes())
 archive_hash = manifest["archive_sha256"]
 archive_input = sys.argv[2]
 if archive_hash and not archive_input:
-    raise SystemExit("Provide the signed release's offline image archive")
+    raise SystemExit("请提供签名发布版本的离线镜像归档。")
 if archive_input:
     if not archive_hash:
-        raise SystemExit("The signed release does not describe an offline archive")
+        raise SystemExit("此签名版本未声明离线镜像归档。")
     fd = os.open(archive_input, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise SystemExit("Use a regular image archive")
+            raise SystemExit("请使用普通镜像归档文件。")
         digest = hashlib.sha256()
         with (work / "images.tar").open("xb") as target:
             for data in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(data)
                 target.write(data)
     if digest.hexdigest() != archive_hash:
-        raise SystemExit("Image archive digest mismatch")
+        raise SystemExit("镜像归档摘要不匹配。")
 lines = [manifest["architecture"]]
 for image in manifest["images"].values():
     lines.append(image["reference"] + " " + image["id"])
@@ -191,7 +193,7 @@ PY
       while read -r reference expected; do
         metadata=$(docker image inspect --format '{{.Id}}' "$reference" 2>/dev/null) || metadata=
         [[ -z $metadata || $metadata == "$expected" ]] ||
-          { echo 'Offline image tag belongs to a different image. Use distinct release tags.' >&2; return 1; }
+          { echo '离线镜像标签已用于其他镜像，请使用不同发布标签。' >&2; return 1; }
       done
     } < "$verified_runtime/images.txt"
     docker image load --input "$verified_runtime/images.tar" >/dev/null
@@ -207,7 +209,7 @@ PY
         metadata=$(docker image inspect --format '{{.Id}} {{.Architecture}} {{.Os}}' "$reference")
       fi
       [[ $metadata == "$candidate" ]] || {
-        printf 'Container image verification failed for %s\nExpected %s\nObserved %s\n' "$reference" "$candidate" "${metadata:-unavailable}" >&2
+        printf '容器镜像 %s 校验失败\n预期 %s\n实际 %s\n' "$reference" "$candidate" "${metadata:-unavailable}" >&2
         return 1
       }
     done
@@ -218,7 +220,7 @@ if [[ -n $verified_runtime ]]; then
   trust=${trust%% *}
   if [[ -f $root/release-trust.sha256 ]]; then
     [[ $(cat "$root/release-trust.sha256") == "$trust" ]] ||
-      { echo 'Release signer differs from the existing trusted signer.' >&2; exit 1; }
+      { echo '发布签名者与现有信任的签名者不符。' >&2; exit 1; }
   fi
   prepare_runtime_images
   if [[ ! -f $root/release-trust.sha256 ]]; then
@@ -233,30 +235,52 @@ for port in (80, 443):
         try:
             listener.bind(("0.0.0.0", port))
         except OSError:
-            raise SystemExit(f"Port {port} is occupied. Use an existing HTTPS proxy; no service was stopped.")
+            raise SystemExit(f"端口 {port} 已被占用。请选择已有 HTTPS 代理。")
 PY
 }
-if [[ ! -f $root/config.env ]]; then
+# A fresh wizard starts with an independent marker and no public origin.
+# Publish the marker before creating the config, so an interrupted install has
+# one durable way to resume and cannot be opened by the ordinary installer.
+install -d -m 755 "$root/deployment-state"
+installing="$root/deployment-state/installing"
+# Synchronize pending installation state and directory entries before publishing
+# the public origin or allowing the initial service to be reached.
+flush_state() {
+  python3 -I - "$@" <<'PY'
+import os
+import sys
+for path in sys.argv[1:]:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+PY
+}
+if [[ -e $installing || -L $installing ]]; then
+  (( wizard )) || { echo '首次安装尚未完成，请使用相同安装向导继续。' >&2; exit 1; }
+  [[ -f $installing && ! -L $installing ]] || { echo '首次安装状态文件无效。' >&2; exit 1; }
+fi
+if [[ ! -f $root/config.env && $wizard == 1 ]]; then
+  [[ ! -e $root/current && ! -L $root/current ]] || { echo '原配置缺失，请恢复原配置后重试。' >&2; exit 1; }
+  [[ ! -e $root/deployment-state/frozen && ! -L $root/deployment-state/frozen ]] ||
+    { echo '检测到升级冻结状态，请先完成原升级流程。' >&2; exit 1; }
+  install -m 0644 /dev/null "$installing"
+  flush_state "$installing" "$root/deployment-state" "$root"
+  installation_id=$(openssl rand -hex 16)
+  password=$(openssl rand -hex 32)
+  config=$(mktemp "$root/config.env.incoming.XXXXXX")
+  printf 'ZAPIME_INSTALLATION_ID=%s\nPOSTGRES_PASSWORD=%s\nZAPIME_HOST=\nZAPIME_OBJECT_BACKEND=postgres\nZAPIME_HTTPS_MODE=existing\n' \
+    "$installation_id" "$password" > "$config"
+  flush_state "$config"
+  ln "$config" "$root/config.env"; rm -f "$config"
+  flush_state "$root"
+  unset password
+elif [[ ! -f $root/config.env ]]; then
   exec 3<>/dev/tty || { echo 'First run needs a terminal to enter your R2 settings' >&2; exit 1; }
-  if (( wizard )); then
-    printf '\n[2/5] 设置访问域名和私有 R2\n使用 Tunnel 时，公开域名由 Cloudflare 处理，稍后向导会显示回源地址。\n' >&3
-  fi
   printf '\nZapIME · private R2 storage\nCreate an R2 Standard PRIVATE bucket and bucket-scoped Object Read & Write credentials first.\nFree tier is metered, not an unlimited free plan.\n' >&3
-  if (( wizard )); then
-    read -r -p 'HTTPS domain (hostname only): ' domain <&3
-  else
-    read -r -p 'HTTPS domain (DNS must point to this server): ' domain <&3
-  fi
-  if (( wizard && !proxy_explicit )); then
-    while :; do
-      read -r -p 'HTTPS mode [caddy/tunnel] (tunnel): ' selected_proxy <&3 || exit 1
-      case ${selected_proxy:-tunnel} in
-        tunnel) proxy=existing; break ;;
-        caddy) if check_caddy_ports; then proxy=caddy; break; fi ;;
-        *) echo '请选择 caddy 或 tunnel。' >&2 ;;
-      esac
-    done
-  elif [[ -n $verified_runtime && $proxy_explicit != 1 ]]; then
+  read -r -p 'HTTPS domain (DNS must point to this server): ' domain <&3
+  if [[ -n $verified_runtime && $proxy_explicit != 1 ]]; then
     read -r -p 'HTTPS mode [caddy/existing] (caddy): ' selected_proxy <&3
     proxy=${selected_proxy:-caddy}
     [[ $proxy == caddy || $proxy == existing ]] || { echo 'Select caddy or existing.' >&2; exit 1; }
@@ -294,30 +318,43 @@ fi
 if [[ $proxy_explicit == 1 ]]; then
   if [[ -e $root/current && ( -n $verified_runtime || $wizard == 1 ) ]] &&
     [[ $(sed -n 's/^ZAPIME_HTTPS_MODE=//p' "$root/config.env") != existing ]]; then
-    echo 'Change the HTTPS mode separately from a signed release update.' >&2; exit 1
+    echo '请先完成签名版本更新，再单独更改 HTTPS 接入方式。' >&2; exit 1
   fi
-  sed -i '/^ZAPIME_HTTPS_MODE=/d' "$root/config.env"
-  printf 'ZAPIME_HTTPS_MODE=existing\n' >> "$root/config.env"
+  if ! grep -Fxq 'ZAPIME_HTTPS_MODE=existing' "$root/config.env"; then
+    config=$(mktemp "$root/config.env.incoming.XXXXXX")
+    sed '/^ZAPIME_HTTPS_MODE=/d' "$root/config.env" > "$config"
+    printf 'ZAPIME_HTTPS_MODE=existing\n' >> "$config"
+    flush_state "$config"
+    mv -Tf -- "$config" "$root/config.env"
+    flush_state "$root"
+  fi
 else
   proxy=$(sed -n 's/^ZAPIME_HTTPS_MODE=//p' "$root/config.env")
   proxy=${proxy:-caddy}
 fi
-[[ $proxy == caddy || $proxy == existing ]] || { echo 'Invalid HTTPS mode in protected configuration' >&2; exit 1; }
-install -d -m 755 "$root/deployment-state"
+[[ $proxy == caddy || $proxy == existing ]] || { echo '受保护配置中的 HTTPS 接入方式无效。' >&2; exit 1; }
+local_first=0
+if [[ -e $installing ]]; then
+  local_first=1
+  [[ ! -e $root/deployment-state/frozen && ! -L $root/deployment-state/frozen ]] ||
+    { echo '检测到升级冻结状态，请先完成原升级流程。' >&2; exit 1; }
+  [[ $(sed -n 's/^ZAPIME_OBJECT_BACKEND=//p' "$root/config.env") == postgres ]] ||
+    { echo '首次安装状态与原存储配置不符。' >&2; exit 1; }
+fi
 if ! grep -Fxq "ZAPIME_DEPLOYMENT_STATE=$root/deployment-state" "$root/config.env"; then
   printf 'ZAPIME_DEPLOYMENT_STATE=%s/deployment-state\n' "$root" >> "$root/config.env"
 fi
 # Refuse a pre-existing Compose project/volume belonging to another installation.
 installation_id=$(sed -n 's/^ZAPIME_INSTALLATION_ID=//p' "$root/config.env")
-[[ $installation_id =~ ^[0-9a-f]{32}$ ]] || { echo 'Invalid installation ID in protected configuration' >&2; exit 1; }
+[[ $installation_id =~ ^[0-9a-f]{32}$ ]] || { echo '受保护配置中的安装 ID 无效。' >&2; exit 1; }
 for container in $(docker ps -aq --filter label=com.docker.compose.project=zapime); do
   owner=$(docker inspect --format '{{index .Config.Labels "io.zapime.installation"}}' "$container")
-  [[ $owner == "$installation_id" ]] || { echo 'Existing zapime Compose project belongs to another installation; no data was adopted' >&2; exit 1; }
+  [[ $owner == "$installation_id" ]] || { echo '检测到其他实例的 zapime Compose 项目，已保留其原数据。' >&2; exit 1; }
 done
 for volume in zapime_zapime-db zapime_zapime-caddy; do
   if docker volume inspect "$volume" >/dev/null 2>&1; then
     owner=$(docker volume inspect --format '{{index .Labels "io.zapime.installation"}}' "$volume")
-    [[ $owner == "$installation_id" ]] || { echo 'Existing ZapIME volume belongs to another installation; no data was adopted' >&2; exit 1; }
+    [[ $owner == "$installation_id" ]] || { echo '检测到其他实例的 ZapIME 数据卷，已保留其原数据。' >&2; exit 1; }
   fi
 done
 # Clone only the server and deployment tools; never download input-method models.
@@ -341,7 +378,7 @@ if [[ -d $release ]]; then rm -rf "$staging"; else mv "$staging" "$release"; fi
 export COMPOSE_PROJECT_NAME=zapime ZAPIME_ENV_FILE="$root/config.env"
 compose=(docker compose --env-file "$root/config.env" -f "$release/services/sync/compose.yml")
 if [[ -e $root/current ]]; then
-  [[ -z $restore ]] || { echo 'Restore is only accepted on a fresh installation' >&2; exit 1; }
+  [[ -z $restore ]] || { echo '恢复仅支持全新安装。' >&2; exit 1; }
   current_release=$(readlink -f "$root/current")
   if (( wizard )) && [[ $current_release != "$release" ]]; then
     echo '检测到另一个已安装版本。请用现有升级入口升级，完成后再运行向导。' >&2
@@ -352,61 +389,8 @@ if [[ -e $root/current ]]; then
     COMPOSE_FILE="$root/current/services/sync/compose.yml" bash "$root/current/services/sync/backup.sh" \
       "$root/backups/legacy-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4).dump"
   elif [[ -n $oidc_config && $(readlink -f "$root/current") != "$release" ]]; then
-    echo 'Apply OIDC configuration on the current release before changing its version.' >&2; exit 1
+    echo '请先在当前版本配置 OIDC，再更新版本。' >&2; exit 1
   fi
-fi
-if [[ -n $oidc_config ]]; then
-  oidc_args=()
-  [[ -z $android_signer ]] || oidc_args+=(--signer "$android_signer")
-  [[ -z $oidc_account ]] || oidc_args+=(--account "$oidc_account")
-  python3 "$release/deploy/oidc_setup.py" "$root" "$oidc_config" "$oidc_jwks" "$oidc_subject" "${oidc_args[@]}"
-fi
-if (( wizard )); then
-  printf '\n[3/5] 配置内置账号与后台托管密钥\n' >&3
-  console_args=()
-  [[ -z $android_signer ]] || console_args+=(--android-signer "$android_signer")
-  python3 -I "$release/deploy/console_setup.py" "$root" --builtin-prepare "${console_args[@]}" <&3 >&3
-  printf '\n[4/5] 安装并启动同步服务\n' >&3
-fi
-if [[ $proxy == caddy && ! -e $root/current && -z $("${compose[@]}" ps --status running -q https) ]]; then
-  check_caddy_ports
-fi
-if [[ -z $verified_runtime ]]; then "${compose[@]}" build sync; fi
-"${compose[@]}" run --rm --no-deps -T sync check-storage
-echo 'Storage [PASS] S3 write, read and delete checked.'
-if [[ -n $verified_runtime ]]; then
-  source "$release/deploy/upgrade.sh"
-  begin_upgrade
-fi
-"${compose[@]}" up -d --wait db
-if [[ -n $restore ]]; then bash "$release/services/sync/restore.sh" "$restore"; fi
-if (( wizard )); then
-  printf '\n创建首位本地管理员。外部 OIDC 可选。\n' >&3
-  python3 -I "$release/deploy/console_setup.py" "$root" --bootstrap-admin "$release/services/sync/compose.yml" "${console_args[@]}" <&3 >&3
-elif [[ -f $root/oidc/binding.json ]]; then
-  case $(cat "$root/oidc/binding-mode") in
-    bootstrap) bind=bootstrap-oidc-account ;;
-    bind) bind=bind-oidc-account ;;
-    *) echo 'OIDC binding mode invalid' >&2; exit 1 ;;
-  esac
-  "${compose[@]}" run --rm --no-deps -T sync "$bind" < "$root/oidc/binding.json"
-fi
-if [[ $proxy == existing ]]; then "${compose[@]}" stop https; fi
-"${compose[@]}" up -d --wait sync
-local_sync_ready=0
-for attempt in {1..20}; do
-  if curl --noproxy 127.0.0.1 --connect-timeout 1 --max-time 2 --fail --silent \
-      http://127.0.0.1:8787/healthz >/dev/null; then
-    local_sync_ready=1
-    break
-  fi
-  sleep 1
-done
-[[ $local_sync_ready == 1 ]] || { echo 'The sync container is running but its HTTP health check never became ready.' >&2; exit 1; }
-if [[ ! -f $root/owner.json && ! -f $root/oidc/binding.json && -z $restore ]] && ! grep -Fxq 'ZAPIME_BUILTIN_ACCOUNTS=1' "$root/config.env"; then
-  owner=$(mktemp "$root/owner.json.incoming.XXXXXX")
-  "${compose[@]}" exec -T sync zapime-sync provision 'Server owner' > "$owner"
-  ln "$owner" "$root/owner.json"; rm -f "$owner"
 fi
 https_verified=0
 domain=$(sed -n 's/^ZAPIME_HOST=//p' "$root/config.env")
@@ -418,6 +402,157 @@ verify_public_https() {
   curl --connect-timeout 3 --max-time 5 --fail --silent --max-filesize 8192 -w '\n%{http_code}' "https://$domain/healthz" | \
     python3 -c 'import json,sys; body, status = sys.stdin.read(8200).rsplit("\n", 1); v=json.loads(body); sys.exit(not (status == "200" and v.get("status")=="ready" and v.get("protocol")==1))' 2>/dev/null
 }
+wait_local_sync() {
+  local_sync_ready=0
+  for attempt in {1..20}; do
+    if curl --noproxy 127.0.0.1 --connect-timeout 1 --max-time 2 --fail --silent \
+        http://127.0.0.1:8787/healthz >/dev/null; then
+      local_sync_ready=1
+      break
+    fi
+    sleep 1
+  done
+  [[ $local_sync_ready == 1 ]] || { echo '同步容器已启动，但 HTTP 健康检查未通过。' >&2; exit 1; }
+}
+if (( wizard )); then
+  printf '\n[2/5] 安装并启动服务（默认使用本机数据库）\n' >&3
+fi
+if [[ $proxy == caddy && $local_first == 0 && ! -e $root/current && -z $("${compose[@]}" ps --status running -q https) ]]; then
+  check_caddy_ports
+fi
+if [[ -z $verified_runtime ]]; then "${compose[@]}" build sync; fi
+storage_backend=$(sed -n 's/^ZAPIME_OBJECT_BACKEND=//p' "$root/config.env")
+if [[ $storage_backend == s3 ]]; then
+  "${compose[@]}" run --rm --no-deps -T sync check-storage
+  if (( wizard )); then echo '外部存储读写检查 [通过]'; else echo 'Storage [PASS] S3 write, read and delete checked.'; fi
+fi
+if [[ -n $verified_runtime ]]; then
+  source "$release/deploy/upgrade.sh"
+  begin_upgrade
+fi
+"${compose[@]}" up -d --wait db
+if [[ $storage_backend != s3 ]]; then
+  "${compose[@]}" run --rm --no-deps -T sync check-storage
+  if (( local_first )); then
+    echo '本地存储检查 [通过]'
+  elif (( wizard )); then
+    echo '资料存储检查 [通过]'
+  else
+    echo 'Storage [PASS] PostgreSQL configuration checked.'
+  fi
+fi
+if (( local_first )); then
+  if [[ $proxy == existing ]]; then "${compose[@]}" stop https; fi
+  "${compose[@]}" up -d --wait sync
+  wait_local_sync
+  # Confirm that this running instance is still protected during the handoff.
+  [[ $(curl --noproxy 127.0.0.1 --connect-timeout 2 --max-time 5 --silent -o /dev/null -w '%{http_code}' \
+    http://127.0.0.1:8787/console/) == 503 ]] || { echo '首装保护尚未生效，请检查服务后重试。' >&2; exit 1; }
+  printf '\n本地服务已启动，服务端口：8787\n本地地址：http://127.0.0.1:8787\n' >&3
+  printf '\n[3/5] 配置公开 HTTPS\n' >&3
+  if [[ -z $domain ]]; then
+    if (( ! proxy_explicit )); then
+      while :; do
+        read -r -p 'HTTPS 接入方式 [tunnel/caddy]（默认 tunnel）：' selected_proxy <&3 || exit 2
+        case ${selected_proxy:-tunnel} in
+          tunnel) proxy=existing; break ;;
+          caddy)
+            if [[ -n $("${compose[@]}" ps --status running -q https) ]] || check_caddy_ports; then
+              proxy=caddy; break
+            fi ;;
+          *) echo '请选择 tunnel 或 caddy。' >&2 ;;
+        esac
+      done
+    fi
+    if [[ $proxy == existing ]]; then
+      # Discard only a Caddy container started by this pending installation.
+      "${compose[@]}" stop https
+      printf '请在 Cloudflare 创建或复用隧道，公开主机名的服务类型选择 HTTP。\n服务地址填写 http://127.0.0.1:8787。\n' >&3
+      read -r -p '隧道配置完成后按回车继续（输入 q 退出）：' again <&3 || again=q
+      [[ $again != q ]] || { echo '首次安装待继续，请再次执行同一条安装命令。' >&2; exit 2; }
+    else
+      printf '请先让域名解析到本服务器，并开放入站 80 和 443 端口。\n' >&3
+    fi
+    while :; do
+      read -r -p '请输入 HTTPS 访问域名（仅主机名）：' domain <&3 || domain=q
+      [[ $domain != q ]] || { echo '首次安装待继续，请再次执行同一条安装命令。' >&2; exit 2; }
+      if [[ ${#domain} -gt 253 || $domain != *.* || ! $domain =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ || $domain == *..* ]]; then
+        echo '请输入有效域名，不含协议、端口或路径。' >&2
+        continue
+      fi
+      domain=${domain,,}
+      if [[ $proxy == caddy ]]; then
+        # Start Caddy with this tentative hostname without persisting it.
+        ZAPIME_HOST="$domain" "${compose[@]}" --profile https up -d --wait
+      fi
+      count=3
+      [[ $proxy != caddy ]] || count=30
+      for (( attempt=1; attempt<=count; attempt++ )); do
+        if verify_public_https; then https_verified=1; break; fi
+        [[ $attempt == "$count" ]] || sleep 2
+      done
+      if [[ $https_verified == 1 ]]; then
+        # This origin is now the account identity. Save it before creating any
+        # administrator or key material, and never change it during retries.
+        config=$(mktemp "$root/config.env.incoming.XXXXXX")
+        sed '/^ZAPIME_HOST=/d; /^ZAPIME_HTTPS_MODE=/d' "$root/config.env" > "$config"
+        printf 'ZAPIME_HOST=%s\nZAPIME_HTTPS_MODE=%s\n' "$domain" "$proxy" >> "$config"
+        flush_state "$config"
+        mv -Tf -- "$config" "$root/config.env"
+        flush_state "$root"
+        break
+      fi
+      echo 'HTTPS 校验失败，请检查隧道、DNS 和证书，或重新填写域名。' >&2
+    done
+  else
+    # The saved origin can already have an account bound to it. A retry must
+    # use this identity and re-verify its actual instance route.
+    printf '继续已核验的服务器域名 https://%s\n' "$domain" >&3
+    if [[ $proxy == caddy ]]; then "${compose[@]}" --profile https up -d --wait; fi
+    until verify_public_https; do
+      read -r -p 'HTTPS 尚未就绪，检查配置后按回车重试（输入 q 退出）：' again <&3 || again=q
+      [[ $again != q ]] || exit 2
+    done
+    https_verified=1
+  fi
+  printf 'HTTPS [通过] https://%s\n' "$domain" >&3
+fi
+if [[ -n $oidc_config ]]; then
+  oidc_args=()
+  [[ -z $android_signer ]] || oidc_args+=(--signer "$android_signer")
+  [[ -z $oidc_account ]] || oidc_args+=(--account "$oidc_account")
+  python3 "$release/deploy/oidc_setup.py" "$root" "$oidc_config" "$oidc_jwks" "$oidc_subject" "${oidc_args[@]}"
+fi
+if (( wizard )); then
+  printf '\n[4/5] 初始化管理员和后台托管密钥\n' >&3
+  console_args=()
+  [[ -z $android_signer ]] || console_args+=(--android-signer "$android_signer")
+  python3 -I "$release/deploy/console_setup.py" "$root" --builtin-prepare "${console_args[@]}" <&3 >&3
+fi
+if [[ -n $restore ]]; then bash "$release/services/sync/restore.sh" "$restore"; fi
+if (( wizard )); then
+  printf '\n创建首位本地管理员。\n' >&3
+  bootstrap_args=()
+  (( ! external_oidc )) || bootstrap_args+=(--external-oidc)
+  python3 -I "$release/deploy/console_setup.py" "$root" --bootstrap-admin "$release/services/sync/compose.yml" "${console_args[@]}" "${bootstrap_args[@]}" <&3 >&3
+elif [[ -f $root/oidc/binding.json ]]; then
+  case $(cat "$root/oidc/binding-mode") in
+    bootstrap) bind=bootstrap-oidc-account ;;
+    bind) bind=bind-oidc-account ;;
+    *) echo 'OIDC 绑定方式无效。' >&2; exit 1 ;;
+  esac
+  "${compose[@]}" run --rm --no-deps -T sync "$bind" < "$root/oidc/binding.json"
+fi
+if [[ $proxy == existing ]]; then "${compose[@]}" stop https; fi
+"${compose[@]}" up -d --wait sync
+wait_local_sync
+if [[ ! -f $root/owner.json && ! -f $root/oidc/binding.json && -z $restore ]] && ! grep -Fxq 'ZAPIME_BUILTIN_ACCOUNTS=1' "$root/config.env"; then
+  owner=$(mktemp "$root/owner.json.incoming.XXXXXX")
+  "${compose[@]}" exec -T sync zapime-sync provision 'Server owner' > "$owner"
+  ln "$owner" "$root/owner.json"; rm -f "$owner"
+fi
+https_verified=0
+domain=$(sed -n 's/^ZAPIME_HOST=//p' "$root/config.env")
 verify_public_app_link() {
   local assetlinks
   [[ $https_verified == 1 ]] || return 1
@@ -436,7 +571,7 @@ if [[ $proxy == caddy ]]; then
     if verify_public_https; then https_verified=1; break; fi
     sleep 2
   done
-  [[ $https_verified == 1 || $wizard == 1 ]] || { echo 'Local service is ready, but public HTTPS did not reach this instance. Check DNS, ports and Caddy logs, then rerun.' >&2; exit 1; }
+  [[ $https_verified == 1 || $wizard == 1 ]] || { echo '本地服务已就绪，公开 HTTPS 未连接到本实例。请检查 DNS、端口和 Caddy 日志后重试。' >&2; exit 1; }
 else
   for attempt in {1..3}; do
     if verify_public_https; then https_verified=1; break; fi
@@ -445,19 +580,25 @@ else
 fi
 if [[ -n $verified_runtime ]]; then
   if [[ ${upgrading:-0} == 1 && -f $root/public-https.verified && $https_verified != 1 ]]; then
-    echo 'The previously verified public route is unavailable. The new release remains frozen.' >&2; exit 1
+    echo '此前核验的公开路由目前不可用，新版本保持冻结。' >&2; exit 1
   fi
   if [[ ${upgrading:-0} == 1 && -f $root/public-app-link.verified ]] && ! verify_public_app_link; then
-    echo 'The previously verified Android App Link is unavailable. The new release remains frozen.' >&2; exit 1
+    echo '此前核验的 Android 应用关联目前不可用，新版本保持冻结。' >&2; exit 1
   fi
   verify_upgrade
 fi
-if [[ $https_verified == 1 ]]; then : > "$root/public-https.verified"; fi
-app_link_verified=0
-if verify_public_app_link; then
-  : > "$root/public-app-link.verified"
-  app_link_verified=1
+if (( local_first )); then
+  until [[ $https_verified == 1 ]]; do
+    read -r -p 'HTTPS 尚未就绪，检查配置后按回车重试（输入 q 退出）：' again <&3 || again=q
+    [[ $again != q ]] || exit 2
+    if verify_public_https; then https_verified=1; fi
+  done
+  # The account status command can also check schema/storage. Finish it while
+  # the HTTP interface is still locked, before the operator opens the backend.
+  admin_account=$("${compose[@]}" run --rm --no-deps -T sync local-admin-status |
+    python3 -I -c 'import json,sys,uuid; data=json.load(sys.stdin); assert data.get("ready") is True; print(uuid.UUID(data["account_id"]))')
 fi
+if [[ $https_verified == 1 ]]; then : > "$root/public-https.verified"; fi
 ln -sfn "$release" "$root/current.next"; mv -Tf "$root/current.next" "$root/current"
 if [[ -n $verified_runtime ]]; then finish_upgrade; fi
 install -m 755 "$release/deploy/manage.sh" /usr/local/bin/zapime
@@ -484,6 +625,24 @@ UNIT
   systemctl daemon-reload
   systemctl enable --now zapime-backup.timer >/dev/null
 fi
+# Only this installation's barrier is removed. The existing upgrade freeze
+# and journal are independent. At this point the verified release is current,
+# the administrator exists, and the public instance has been rechecked.
+if (( local_first )); then
+  flush_state "$root"
+  rm -f -- "$installing"
+  flush_state "$root/deployment-state"
+fi
+app_link_verified=0
+if verify_public_app_link; then
+  : > "$root/public-app-link.verified"
+  app_link_verified=1
+fi
+if (( wizard )); then
+  printf '\n服务已部署，版本 %s\n管理命令：sudo zapime\n' "$sha" >&3
+  if [[ $https_verified == 1 ]]; then printf 'HTTPS [通过] https://%s\n' "$domain" >&3; fi
+  if [[ $app_link_verified == 1 ]]; then echo 'Android 应用关联 [通过]' >&3; fi
+else
 printf '\nZapIME installed: %s\nStatus: sudo zapime status\nStorage check: sudo zapime check-storage\nBackup: sudo zapime backup\n' "$sha"
 if [[ -f $root/owner.json ]]; then echo 'Access credentials: /opt/zapime/owner.json (root only; E2EE keys are client-owned)'; fi
 if [[ $https_verified == 1 ]]; then printf 'HTTPS [PASS] https://%s\n' "$domain"
@@ -505,6 +664,7 @@ elif [[ -f $root/oidc/binding.json ]]; then
     echo 'App Link [PENDING] Publish the association for the candidate APK signer and verify public HTTPS.'
   fi
 else echo 'OIDC [PENDING] Provide the verified identity configuration for Android sign-in.'; fi
+fi
 
 configure_tunnel_connector() {
   local name=zapime-tunnel folder="$root/tunnel" token_file staged token owner
@@ -522,7 +682,7 @@ configure_tunnel_connector() {
   [[ ! -L $folder && ! -L $token_file ]] || { echo 'Tunnel 凭据路径不可使用符号链接。' >&2; return 1; }
   if [[ ! -f $token_file || $replace == 1 ]]; then
     printf '如果这台服务器尚未运行 Tunnel 连接器，可在 Cloudflare 创建 Tunnel 后粘贴连接器 token。已有连接器请直接回车。\n' >&3
-    read -r -s -p 'Cloudflare Tunnel token (Enter to reuse an existing connector): ' token <&3 || return 1
+    read -r -s -p 'Cloudflare Tunnel 连接器令牌（复用已有连接器直接回车）：' token <&3 || return 1
     printf '\n' >&3
     [[ -n $token ]] || return 0
     [[ ${#token} -ge 32 && ${#token} -le 4096 && $token =~ ^[A-Za-z0-9_+/=-]+$ ]] ||
@@ -560,7 +720,7 @@ if (( wizard )); then
   printf '\n[5/5] 验证公开 HTTPS 和首位管理员登录\n' >&3
   if [[ $https_verified == 0 && $proxy == existing ]]; then
     printf '请在 Cloudflare 将公开主机 %s 指向 http://127.0.0.1:8787。\n' "$domain" >&3
-    configure_tunnel_connector || echo 'Tunnel 连接器还未就绪，可重新输入 token 或检查现有连接器。' >&2
+    echo '已有连接器可在 Cloudflare 中自行配置。' >&3
   fi
   until [[ $https_verified == 1 ]]; do
     if [[ $proxy == existing ]]; then
@@ -569,29 +729,31 @@ if (( wizard )); then
     else
       printf '请检查域名 %s 的 DNS 和入站 80/443。\n' "$domain" >&3
     fi
-    read -r -p 'Press Enter to check HTTPS (q to exit): ' again <&3 || again=q
-    [[ $again != q ]] || { echo 'HTTPS [PENDING] 可再次执行同一命令继续检查。' >&2; exit 2; }
+    read -r -p 'HTTPS 配置完成后按回车检查（输入 q 退出）：' again <&3 || again=q
+    [[ $again != q ]] || { echo 'HTTPS [待核验] 可再次执行同一命令继续检查。' >&2; exit 2; }
     if [[ $again == r && $proxy == existing ]]; then
       configure_tunnel_connector 1 || echo 'Tunnel 连接器还未就绪，可重新输入 token 或检查现有连接器。' >&2
     fi
     if verify_public_https; then
       https_verified=1
       : > "$root/public-https.verified"
-      printf 'HTTPS [PASS] https://%s\n' "$domain" >&3
+      printf 'HTTPS [通过] https://%s\n' "$domain" >&3
     fi
   done
   admin_url="https://$domain/console/admin/"
   user_url="https://$domain/console/"
   if [[ $(curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "$admin_url") != 200 ||
         $(curl -sS --connect-timeout 3 --max-time 8 -o /dev/null -w '%{http_code}' "https://$domain/console/api/session") != 401 ]]; then
-    echo 'Console [PENDING] 后台或会话入口未就绪。请检查公开路由后重试。' >&2
+    echo '管理后台 [待就绪] 后台或会话入口未就绪。请检查公开路由后重试。' >&2
     exit 2
   fi
   # Resolve the bootstrap identity before inviting a login. The status command
   # also runs schema checks and must finish before the interactive handoff.
-  admin_account=$("${compose[@]}" run --rm --no-deps -T sync local-admin-status |
-    python3 -I -c 'import json,sys,uuid; data=json.load(sys.stdin); assert data.get("ready") is True; print(uuid.UUID(data["account_id"]))')
-  printf 'Console [READY]\n用户中心 %s\n管理后台 %s\n' "$user_url" "$admin_url" >&3
+  if [[ -z ${admin_account:-} ]]; then
+    admin_account=$("${compose[@]}" run --rm --no-deps -T sync local-admin-status |
+      python3 -I -c 'import json,sys,uuid; data=json.load(sys.stdin); assert data.get("ready") is True; print(uuid.UUID(data["account_id"]))')
+  fi
+  printf '管理后台 [就绪]\n用户中心 %s\n管理后台 %s\n' "$user_url" "$admin_url" >&3
   admin_session_ready() {
     local result
     result=$("${compose[@]}" exec -T db psql -X -U zapime -d zapime -Atq -v ON_ERROR_STOP=1 -c "
@@ -613,8 +775,8 @@ if (( wizard )); then
   }
   until admin_session_ready; do
     printf '请打开管理后台，用已绑定的首位管理员账号完成一次登录，然后回到此窗口。\n' >&3
-    read -r -p 'Press Enter after administrator login (q to exit): ' again <&3 || again=q
-    [[ $again != q ]] || { echo 'Console login [PENDING] 可再次执行同一命令继续检查。' >&2; exit 2; }
+    read -r -p '管理员登录后按回车继续（输入 q 退出）：' again <&3 || again=q
+    [[ $again != q ]] || { echo '管理员登录 [待核验] 可再次执行同一命令继续检查。' >&2; exit 2; }
   done
-  printf 'Console login [PASS]\n运维入口 sudo zapime status / doctor / backup\n' >&3
+  printf '\n安装成功，管理员登录 [通过]\n管理后台：%s\n用户中心：%s\n运维命令：sudo zapime status / doctor / backup\n' "$admin_url" "$user_url" >&3
 fi

@@ -3,9 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
-file=${1:?Usage: backup.sh /absolute/path/backup.dump}
+file=${1:?用法：backup.sh /备份绝对路径/backup.dump}
 objects="$file.objects.tar"
-[[ $file == /* && ! -e "$file" && ! -L "$file" && ! -e "$objects" && ! -L "$objects" ]] || { echo 'Use a new absolute destination path' >&2; exit 1; }
+[[ $file == /* && ! -e "$file" && ! -L "$file" && ! -e "$objects" && ! -L "$objects" ]] || { echo '请输入未使用的备份绝对路径' >&2; exit 1; }
 compose=(docker compose)
 if [[ -n ${ZAPIME_ENV_FILE:-} ]]; then compose+=(--env-file "$ZAPIME_ENV_FILE"); fi
 temp=$(mktemp "$file.incoming.XXXXXX")
@@ -17,4 +17,4 @@ trap 'rm -f "$temp" "$object_temp"' EXIT
 # Publish the DB dump last as the completion marker. Refuse any overwrite.
 ln "$object_temp" "$objects"
 ln "$temp" "$file"
-echo "Backup complete: $file and $objects; keep BOTH files. The external console master key and client recovery materials are NOT included."
+echo "备份完成，请一并保留 $file 和 $objects。控制台主密钥与客户端恢复资料须另行保管。"

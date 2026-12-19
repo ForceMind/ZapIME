@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -20,6 +21,67 @@ import (
 	"github.com/ForceMind/ZapIME/services/sync/internal/syncapi"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
+
+func storageTool(command string, objects syncapi.ObjectStore, db *sql.DB) error {
+	if command == "import-objects" {
+		if objects == nil {
+			return errors.New("object_storage_not_configured")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		if err := syncapi.ImportObjects(ctx, objects, os.Stdin); err != nil {
+			return errors.New("object_import_failed")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if objects != nil {
+		if err := objects.Probe(ctx); err != nil {
+			return errors.New("object_storage_check_failed")
+		}
+		return nil
+	}
+	// Before migrations, verify local read/write access without changing the schema.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.New("local_storage_unavailable")
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "CREATE TEMP TABLE zapime_write_probe (n integer) ON COMMIT DROP; INSERT INTO zapime_write_probe VALUES (1)"); err != nil {
+		return errors.New("local_storage_check_failed")
+	}
+	var n int
+	if err = tx.QueryRowContext(ctx, "SELECT n FROM zapime_write_probe").Scan(&n); err != nil || n != 1 {
+		return errors.New("local_storage_check_failed")
+	}
+	return nil
+}
+
+func deploymentHandler(next http.Handler, route, maintenance string) http.Handler {
+	if route != "" || maintenance != "" {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if route != "" && r.Method == http.MethodGet && r.URL.EscapedPath() == route && r.URL.RawQuery == "" && !r.URL.ForceQuery {
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if maintenance != "" && (r.Method != http.MethodGet || r.URL.EscapedPath() != "/healthz") {
+				for _, flag := range []string{maintenance, filepath.Join(filepath.Dir(maintenance), "installing")} {
+					if _, err := os.Lstat(flag); err == nil || !errors.Is(err, os.ErrNotExist) {
+						w.Header().Set("Content-Type", "application/json")
+						w.Header().Set("Cache-Control", "no-store")
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = io.WriteString(w, "{\"error\":\"maintenance\"}\n")
+						return
+					}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	return next
+}
 
 func run() error {
 	if len(os.Args) == 2 && os.Args[1] == "health" {
@@ -38,22 +100,10 @@ func run() error {
 	if objectErr != nil {
 		return errors.New("object_storage_configuration_invalid")
 	}
-	if len(os.Args) == 2 && (os.Args[1] == "check-storage" || os.Args[1] == "import-objects") {
-		if objects == nil {
-			return errors.New("object_storage_not_configured")
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-		if os.Args[1] == "import-objects" {
-			if err := syncapi.ImportObjects(ctx, objects, os.Stdin); err != nil {
-				return errors.New("object_import_failed")
-			}
-			return nil
-		}
-		if err := objects.Probe(ctx); err != nil {
-			return errors.New("object_storage_check_failed")
-		}
-		return nil
+	storageCommand := len(os.Args) == 2 && (os.Args[1] == "check-storage" || os.Args[1] == "import-objects")
+	// Preserve the environment-configured S3 preflight before the database starts.
+	if storageCommand && objects != nil && os.Args[1] == "check-storage" {
+		return storageTool(os.Args[1], objects, nil)
 	}
 	if os.Getenv("DATABASE_URL") == "" {
 		return errors.New("DATABASE_URL is required")
@@ -69,6 +119,22 @@ func run() error {
 	// The schema7 upgrade can reconstruct old object-backed history metadata.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	store := &syncapi.Store{DB: db, Objects: objects}
+	var vault *syncapi.ConsoleKeyVault
+	if os.Getenv("ZAPIME_CONSOLE_MASTER_KEY_FILE") != "" {
+		vault, err = loadConsoleVault()
+		if err != nil {
+			cancel()
+			return err
+		}
+	}
+	if err = store.LoadObjectSettings(ctx, vault, len(os.Args) == 1); err != nil {
+		cancel()
+		return errors.New("object_storage_configuration_invalid")
+	}
+	if storageCommand {
+		cancel()
+		return storageTool(os.Args[1], store.ObjectBackend(), db)
+	}
 	err = store.Migrate(ctx)
 	cancel()
 	if err == nil {
@@ -184,25 +250,7 @@ func run() error {
 		}
 		route = "/.well-known/zapime-deploy/" + installation
 	}
-	if route != "" || maintenance != "" {
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if route != "" && r.Method == http.MethodGet && r.URL.EscapedPath() == route && r.URL.RawQuery == "" {
-				w.Header().Set("Cache-Control", "no-store")
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			if maintenance != "" && r.URL.EscapedPath() != "/healthz" {
-				if _, err := os.Stat(maintenance); err == nil || !errors.Is(err, os.ErrNotExist) {
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("Cache-Control", "no-store")
-					w.WriteHeader(http.StatusServiceUnavailable)
-					_, _ = io.WriteString(w, "{\"error\":\"maintenance\"}\n")
-					return
-				}
-			}
-			api.ServeHTTP(w, r)
-		})
-	}
+	handler = deploymentHandler(handler, route, maintenance)
 	server := &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024}
 	stopped := make(chan os.Signal, 1)
 	signal.Notify(stopped, syscall.SIGINT, syscall.SIGTERM)

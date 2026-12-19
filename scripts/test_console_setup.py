@@ -267,7 +267,7 @@ class ConsoleWizardPrivateFilesTests(unittest.TestCase):
             self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=answers), status)
             self.assertEqual(cli.call_args_list[1].args[-1], {'username': 'synthetic-admin', 'password': password,
                              'registration_open': True, 'oidc_enabled': False})
-        self.assertEqual([secret for prompt, secret in answers.prompts if 'password' in prompt], [True, True])
+        self.assertEqual([secret for prompt, secret in answers.prompts if prompt in ('管理员密码：', '再次输入管理员密码：')], [True, True])
         self.assertEqual(json.loads((self.root/setup.EXTERNAL_CHOICE).read_text()), {'enabled': False})
         self.assertEqual(json.loads((self.root/setup.ADMIN_RECEIPT).read_text()), {'account_id': account})
         for path in self.root.rglob('*'):
