@@ -552,6 +552,58 @@ os.execv(settings['docker'],[settings['docker'],*arguments])
 '''
 
 
+def verify_source_archive(root):
+    import tarfile
+    inputs = 'LICENSE services/sync deploy/bootstrap.sh deploy/manage.sh deploy/oidc_setup.py deploy/preflight.py deploy/upgrade.sh deploy/console_setup.py scripts/android_account_login_config.py'.split()
+    tree = subprocess.check_output(['git', 'ls-tree', '-r', 'HEAD', '--', *inputs], cwd=root)
+    expected = {line.split('\t')[1]: line.split()[2] for line in tree.decode().splitlines()}
+    with tarfile.open(root / 'deploy/server-source.tar.gz', 'r:gz') as package:
+        for item in package:
+            if item.isdir():
+                continue
+            assert item.isfile() and item.name in expected
+            data = package.extractfile(item).read()
+            blob = subprocess.check_output(['git', 'hash-object', '--stdin'], cwd=root, input=data)
+            assert blob.decode().strip() == expected.pop(item.name), item.name
+    assert not expected, 'refresh the server source archive and its installer digest'
+
+
+def download_failures(shim, env):
+    # Only the first, isolated wizard scenario receives this PATH. Keep all
+    # successful transfers real and inject failures only at the network calls.
+    for name in ('git', 'curl'):
+        path = shim / name
+        path.write_text("""#!/usr/bin/env bash
+set -eu
+mode=$DOWNLOAD_CASE
+if [[ ${0##*/} == git ]]; then
+    if [[ " $* " == *" fetch "* ]]; then
+        [[ " $* " == *" --filter=blob:none "* && " $* " == *" http.version=HTTP/1.1 "* ]]
+        echo fetch >> "$TRACE"
+        if [[ $mode == dumb || $mode == corrupt ]]; then
+            echo 'fatal: dumb http transport does not support shallow capabilities' >&2
+            exit 128
+        fi
+        if [[ $mode == exhausted || ! -f $TRACE.first ]]; then
+            touch "$TRACE.first"
+            echo 'error: RPC failed; curl 18' >&2
+            exit 128
+        fi
+    fi
+    exec "$REAL_GIT" "$@"
+fi
+if [[ " $* " == *"/deploy/server-source.tar.gz "* ]]; then
+    echo archive >> "$TRACE"
+    if [[ $mode == exhausted ]]; then exit 18; fi
+    if [[ $mode == corrupt ]]; then echo damaged > "${!#}"; exit 0; fi
+    if [[ ! -f $TRACE.partial ]]; then touch "$TRACE.partial"; exit 18; fi
+fi
+exec "$REAL_CURL" "$@"
+""")
+        path.chmod(0o700)
+    return dict(env, REAL_GIT=shutil.which('git'), REAL_CURL=shutil.which('curl'))
+
+
 def _exercise(root, install, parent_work, env, command, cleanup, external, delivery=None):
     require_ci(install)
     assert not install.exists() and not Path('/usr/local/bin/zapime').exists()
@@ -743,9 +795,32 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
             if not external and delivery is None:
                 # Exercise interruption on the exact raw entry. The next
                 # invocation must resume this protected database and service.
-                interrupted = run_pty(one_line, test_env,
+                verify_source_archive(root)
+                injected = download_failures(shim, test_env)
+                def interrupted_download(mode, expected_exit, prompts, events):
+                    trace = work / ('trace-' + mode)
+                    result = run_pty(one_line, dict(injected, DOWNLOAD_CASE=mode, TRACE=str(trace)),
+                                     prompts, lambda: None, expected_exit=expected_exit,
+                                     hidden_values=(LOCAL_PASSWORD,))
+                    assert trace.read_text().splitlines() == events
+                    assert not list((install/'releases').glob('incoming.*'))
+                    assert installing.is_file() and not (install/'current').exists()
+                    return result
+                interrupted_download('exhausted', 1, [], ['fetch'] * 3 + ['archive'] * 3)
+                initial_config = (install/'config.env').read_bytes()
+                interrupted_download('corrupt', 1, [], ['fetch', 'archive'])
+                assert (install/'config.env').read_bytes() == initial_config
+                assert not list((install/'releases').iterdir())
+                interrupted = interrupted_download('dumb', 2,
                     connection_prompts(lambda markers: frozen_state(markers, quitting=True)),
-                    lambda: None, expected_exit=2, hidden_values=(LOCAL_PASSWORD,))
+                    ['fetch', 'archive', 'archive'])
+                assert (install/'config.env').read_bytes() == initial_config
+                assert (install/'releases'/source/'source-revision').read_text().strip() == source
+                # The following real checkout succeeds on retry. The installed
+                # fallback directory remains immutable for the same source ID.
+                retry_trace = work/'trace-retry'
+                test_env = dict(injected, DOWNLOAD_CASE='retry', TRACE=str(retry_trace))
+                print('PASS wizard fallback: bounded retries, corrupted archive rejected, dumb HTTP and partial transfer recovered', flush=True)
                 assert interrupted == {0, 1} and installing.is_file()
                 assert browser_request(direct, 'http://127.0.0.1:8787/console/')[0] == 503
                 print('PASS wizard interrupted after local port, existing protected database and service retained', flush=True)
@@ -800,8 +875,14 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
             assert all(LOCAL_PASSWORD.encode() not in path.read_bytes() for path in preserved)
             if delivery is not None:
                 installed_source = json.loads((install/'current/manifest.json').read_text())['source']
+            elif not external:
+                assert retry_trace.read_text().splitlines() == ['fetch', 'fetch']
+                installed_source = (install/'current/source-revision').read_text().strip()
+                print('PASS wizard: interrupted partial fetch retried with protected state intact', flush=True)
             else:
                 installed_source = command('git', '-C', str(install / 'current'), 'rev-parse', 'HEAD', capture=True).strip()
+                assert command('git', '-C', str(install / 'current'), 'config', '--local',
+                               'remote.origin.partialclonefilter', capture=True).strip() == 'blob:none'
             assert installed_source == source
             def database_identity():
                 return query('SELECT (SELECT count(*) FROM zapime_accounts),'

@@ -365,13 +365,88 @@ if [[ -n $verified_runtime ]]; then
   bundle_id=$(sha256sum "$verified_runtime/zapime-runtime.zip")
   release="$root/releases/$sha-${bundle_id%% *}"
 else
-  git -C "$staging" init -q
-  git -C "$staging" remote add origin https://github.com/ForceMind/ZapIME.git
-  git -C "$staging" sparse-checkout init --cone
-  git -C "$staging" sparse-checkout set services/sync deploy scripts
-  git -C "$staging" fetch -q --depth 1 origin "$ref"
-  git -C "$staging" checkout -q --detach FETCH_HEAD
-  sha=$(git -C "$staging" rev-parse HEAD)
+  # Each attempt owns a fresh directory under the locked installation.
+  # Checkout also accesses the network for the selected blobs.
+  sha=
+  for attempt in 1 2 3; do
+    printf '正在精简下载服务端源码（第 %s/3 次）…\n' "$attempt"
+    client=(git -C "$staging" -c http.version=HTTP/1.1 -c http.lowSpeedLimit=128 -c http.lowSpeedTime=30)
+    "${client[@]}" init -q
+    "${client[@]}" remote add origin https://github.com/ForceMind/ZapIME.git
+    "${client[@]}" config --local remote.origin.promisor true
+    "${client[@]}" config --local remote.origin.partialclonefilter blob:none
+    "${client[@]}" sparse-checkout init --cone
+    "${client[@]}" sparse-checkout set services/sync deploy scripts
+    if LC_ALL=C GIT_TERMINAL_PROMPT=0 "${client[@]}" fetch -q --depth 1 --no-tags --filter=blob:none origin "$ref" 2>"$staging/.git/download-error" &&
+       LC_ALL=C GIT_TERMINAL_PROMPT=0 "${client[@]}" checkout -q --detach FETCH_HEAD 2>>"$staging/.git/download-error"; then
+      sha=$("${client[@]}" rev-parse HEAD)
+      [[ $ref == main || $sha == "$ref" ]] || { echo '下载版本不匹配，已停止。' >&2; exit 1; }
+      rm -f -- "$staging/.git/download-error"
+      break
+    fi
+    unsupported=0
+    if grep -Fq 'dumb http transport does not support' "$staging/.git/download-error"; then
+      unsupported=1
+      echo '当前网络不支持 Git 浅拉取。' >&2
+    fi
+    [[ $staging == "$root/releases/incoming."?????? ]] || exit 1
+    rm -rf -- "$staging"
+    if (( unsupported || attempt == 3 )); then break; fi
+    echo "Git 下载中断，$((attempt * 2)) 秒后自动重试。" >&2
+    sleep "$((attempt * 2))"
+    staging=$(mktemp -d "$root/releases/incoming.XXXXXX")
+  done
+  if [[ -z $sha ]]; then
+    (( wizard )) || { echo 'Git 下载失败，请检查网络后重试。' >&2; exit 1; }
+    echo '切换到 HTTPS 精简源码包。'
+    staging=$(mktemp -d "$root/releases/incoming.XXXXXX")
+    archive="$staging/server-source.tar.gz"
+    for attempt in 1 2 3; do
+      if curl -fsSL --proto '=https' --proto-redir '=https' --http1.1 --connect-timeout 12 --max-time 90 --max-filesize 2097152 \
+          "https://raw.githubusercontent.com/ForceMind/ZapIME/$ref/deploy/server-source.tar.gz" -o "$archive"; then
+        break
+      fi
+      if (( attempt == 3 )); then
+        rm -f -- "$archive"
+        rmdir "$staging"
+        echo '源码包下载失败，配置已保留。请检查网络后重跑同一命令。' >&2
+        exit 1
+      fi
+      echo "源码包下载中断，$((attempt * 2)) 秒后自动重试。" >&2
+      sleep "$((attempt * 2))"
+    done
+    # Generated from the runtime inputs listed in the install smoke test.
+    expected=6fbc9a258c0a8a95d148fd4f9db5a8211c45353e3a14e98013aafd88f4f7db55
+    if ! printf '%s  %s\n' "$expected" "$archive" | sha256sum -c - >/dev/null; then
+      rm -f -- "$archive"
+      rmdir "$staging"
+      echo '源码包摘要不匹配，已停止。' >&2
+      exit 1
+    fi
+    python3 -I - "$archive" <<'PY'
+from pathlib import Path
+import sys
+import tarfile
+
+archive = Path(sys.argv[1])
+with tarfile.open(archive, 'r:gz') as package:
+    for item in package:
+        if item.isdir():
+            continue
+        path = Path(item.name)
+        if not item.isfile() or path.is_absolute() or '..' in path.parts:
+            raise SystemExit('源码包包含无效文件。')
+        dest = archive.parent / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open('xb') as output:
+            output.write(package.extractfile(item).read())
+        dest.chmod(0o755 if item.mode & 0o111 else 0o644)
+PY
+    rm -f -- "$archive"
+    sha=$ref
+    printf '%s\n' "$sha" > "$staging/source-revision"
+    echo 'HTTPS 精简源码包校验通过。'
+  fi
   release="$root/releases/$sha"
 fi
 # Only this public empty association list is mounted into the unprivileged
