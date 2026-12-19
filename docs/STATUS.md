@@ -1,6 +1,6 @@
 # ZapIME 项目执行状态
 
-**本地存储优先** 从 S7 `fe2b1e2` 接续，独立分支 `local-first-install`。安装流程、R2 视觉和交互均已确认。进度见[安装计划](DEVELOPMENT_PLAN.md#本地存储优先的中文安装向导)。现有 S7 固定命令仍属于旧流程。
+**2026-12-19 · 本地存储优先** [草稿 PR #148](https://github.com/ForceMind/ZapIME/pull/148) 从 S7 `fe2b1e2` 接续。产品 `ce5e4df` 的[标准验收](https://github.com/ForceMind/ZapIME/actions/runs/50434773240)和[双架构验收](https://github.com/ForceMind/ZapIME/actions/runs/50434790986)通过。预装 Docker 的 Ubuntu amd64、arm64 从空目录验证中文向导、先端口后域名、错误实例拒绝、续装、首位管理员登录、可选 OIDC、重复安装、签名包与词库解密恢复。存储页用 DOM 测试、Go race、真实 PostgreSQL 与隔离 MinIO 验证，浏览器验收覆盖内置登录。入口 `5270865` 固定安装脚本 SHA-256 `a68ce558d88e5c722940cc3496e53a07030dde9d35d0ce621d222ff61347ba6a`。下一步由用户按[部署文档](SERVER_DEPLOY.md)操作。未部署上海，未实测 Cloudflare 边缘及真实 R2。
 
 **2026-12-18 · S7** 视觉稿 `5dca528` 已确认。[14 页双端交互线稿](design/s7-server-flow.pdf) 已导出并回读渲染，见[流程索引](DEVELOPMENT_PLAN.md#s7--自定义服务器)。交互稿 `e97bdac` 已确认。内置原生登录、匿名能力检测、改密后身份失效、仅登录零登记与剪贴板分类隔离已通过本地 PostgreSQL 17.12 专项。服务端以 `c144779` 为产品基线，Windows 从 `1e19926` 接续。双端设置、原生登录、按站点和账号分区及切换已接入，Android 共享层 4 项测试和 Windows 8 项资料测试通过，含升级后回执及冻结请求。Windows 真实客户端工作线程与两套 Go HTTPS 服务在临时证书隔离测试中通过登录、三类资料、切换无串传及切回。Android `385eac6` x86_64 产品与签名测试包已编译，首次普通和异步重启测试提取的 Java 片段缺少资料区条件。已同步夹具并增加不同资料区不保留组字的断言，`b125e58` 两项重启检查通过。桌面 JVM 的回环登录测试在原生 POST 失败，单独允许该测试进程发送 Origin，仍严格断言值。Windows `f321d2a` 已更新本地候选归属测试，待系统验收。
 
