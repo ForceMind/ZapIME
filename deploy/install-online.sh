@@ -3,8 +3,8 @@
 # Online entry for the installer and configuration wizard verified in CI.
 
 zapime_install_online() {
-  local revision=ce5e4df4f1b3ef9262d7fa76b9374c35647b64cd
-  local digest=a68ce558d88e5c722940cc3496e53a07030dde9d35d0ce621d222ff61347ba6a
+  local revision=3e6d330df0bf2af0bbefeb04c2f68e810ef74925
+  local digest=c023e52d0659de4ea74527460f3769710233876f8b8b953cf573ffaee532dda0
   local -a elevate=() options=()
   # Limit optional wizard arguments. A fixed release entry never accepts an
   # override of its pinned commit or the signed-runtime/restore inputs.
@@ -27,9 +27,15 @@ zapime_install_online() {
     umask 077
     installer=$(mktemp)
     trap '\''rm -f -- "$installer"'\'' EXIT
-    curl -fsSL --proto "=https" --proto-redir "=https" \
-      "https://raw.githubusercontent.com/ForceMind/ZapIME/$1/deploy/install.sh" -o "$installer" ||
-      { echo "下载安装脚本失败，请检查网络后重试。" >&2; exit 1; }
+    for attempt in 1 2 3; do
+      if curl -fsSL --proto "=https" --proto-redir "=https" --http1.1 --connect-timeout 12 --max-time 60 \
+          "https://raw.githubusercontent.com/ForceMind/ZapIME/$1/deploy/install.sh" -o "$installer"; then
+        break
+      fi
+      (( attempt < 3 )) || { echo "下载安装脚本失败，请检查网络后重试。" >&2; exit 1; }
+      echo "安装脚本下载中断，$((attempt * 2)) 秒后自动重试。" >&2
+      sleep "$((attempt * 2))"
+    done
     printf "%s  %s\n" "$2" "$installer" | sha256sum -c - >/dev/null ||
       { echo "安装脚本摘要不匹配，已停止。" >&2; exit 1; }
     revision="$1"
