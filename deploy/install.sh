@@ -12,6 +12,7 @@ oidc_config= oidc_jwks= oidc_subject= oidc_account= android_signer=
 proxy=caddy
 proxy_explicit=0
 wizard=0
+cn_download=0
 external_oidc=0
 while (( $# )); do
   case "$1" in
@@ -21,6 +22,7 @@ while (( $# )); do
     --image-archive) image_archive=${2:?缺少容器镜像归档}; shift 2 ;;
     --existing-proxy) proxy=existing; proxy_explicit=1; shift ;;
     --wizard) wizard=1; shift ;;
+    --cn) cn_download=1; shift ;;
     --external-oidc) external_oidc=1; shift ;;
     --oidc-config) oidc_config=${2:?缺少 Android OIDC 公开配置 JSON}; shift 2 ;;
     --oidc-jwks) oidc_jwks=${2:?缺少公开 JWKS}; shift 2 ;;
@@ -28,7 +30,7 @@ while (( $# )); do
     --oidc-account) oidc_account=${2:?缺少已有账号 UUID}; shift 2 ;;
     --android-signer) android_signer=${2:?缺少 Android 证书 SHA-256}; shift 2 ;;
     --help)
-      echo 'ZapIME: [--wizard] [--ref main|40-hex-sha] [--restore /absolute/file.dump] [--existing-proxy] [--external-oidc]'
+      echo 'ZapIME: [--wizard] [--cn] [--ref main|40-hex-sha] [--restore /absolute/file.dump] [--existing-proxy] [--external-oidc]'
       echo 'OIDC: --oidc-config JSON --oidc-jwks JSON --oidc-subject-file FILE [--oidc-account UUID] [--android-signer SHA256]'
       exit ;;
     *) echo "无法识别的参数：$1" >&2; exit 1 ;;
@@ -36,6 +38,10 @@ while (( $# )); do
 done
 [[ $EUID == 0 && $(uname -s) == Linux ]] || { echo '请在 Linux 服务器使用 sudo bash 执行此命令。' >&2; exit 1; }
 [[ $ref == main || $ref =~ ^[0-9a-f]{40}$ ]] || { echo '版本必须为 main 或完整提交 SHA。' >&2; exit 1; }
+if (( cn_download )) && [[ $wizard != 1 || -n $verified_runtime ]]; then
+  echo '国内加速仅用于固定版本在线安装向导。' >&2
+  exit 1
+fi
 if (( wizard )); then
   [[ -n $verified_runtime || $ref != main ]] || { echo '安装向导必须指定完整发布提交。' >&2; exit 1; }
   [[ -z $restore ]] || { echo '请使用独立的可恢复备份入口执行恢复。' >&2; exit 1; }
@@ -71,7 +77,7 @@ if [[ -r /etc/os-release ]]; then source /etc/os-release; fi
 case $(uname -m) in x86_64|aarch64|arm64) ;; *) echo '请使用 x86_64 或 arm64 架构。' >&2; exit 1 ;; esac
 install_dependencies() {
   local missing=() tools=(curl openssl python3 flock) tool
-  [[ -n $verified_runtime ]] || tools+=(git)
+  [[ -n $verified_runtime || $cn_download == 1 ]] || tools+=(git)
   for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || missing+=("$tool")
   done
@@ -368,7 +374,12 @@ else
   # Each attempt owns a fresh directory under the locked installation.
   # Checkout also accesses the network for the selected blobs.
   sha=
-  for attempt in 1 2 3; do
+  git_attempts=(1 2 3)
+  if (( cn_download )); then
+    echo '国内下载加速已启用，跳过 Git 拉取。'
+    git_attempts=()
+  fi
+  for attempt in "${git_attempts[@]}"; do
     printf '正在精简下载服务端源码（第 %s/3 次）…\n' "$attempt"
     client=(git -C "$staging" -c http.version=HTTP/1.1 -c http.lowSpeedLimit=128 -c http.lowSpeedTime=30)
     "${client[@]}" init -q
@@ -398,12 +409,15 @@ else
   done
   if [[ -z $sha ]]; then
     (( wizard )) || { echo 'Git 下载失败，请检查网络后重试。' >&2; exit 1; }
-    echo '切换到 HTTPS 精简源码包。'
-    staging=$(mktemp -d "$root/releases/incoming.XXXXXX")
+    echo '下载 HTTPS 精简源码包。'
+    if (( ! cn_download )); then staging=$(mktemp -d "$root/releases/incoming.XXXXXX"); fi
     archive="$staging/server-source.tar.gz"
     for attempt in 1 2 3; do
+      prefix=
+      if (( cn_download && attempt < 3 )); then prefix=https://gh-proxy.com/; fi
+      if (( cn_download && attempt == 3 )); then echo '加速线路不可用，正在尝试 GitHub 直连。'; fi
       if curl -fsSL --proto '=https' --proto-redir '=https' --http1.1 --connect-timeout 12 --max-time 90 --max-filesize 2097152 \
-          "https://raw.githubusercontent.com/ForceMind/ZapIME/$ref/deploy/server-source.tar.gz" -o "$archive"; then
+          "${prefix}https://raw.githubusercontent.com/ForceMind/ZapIME/$ref/deploy/server-source.tar.gz" -o "$archive"; then
         break
       fi
       if (( attempt == 3 )); then

@@ -593,7 +593,12 @@ if [[ ${0##*/} == git ]]; then
     exec "$REAL_GIT" "$@"
 fi
 if [[ " $* " == *"/deploy/server-source.tar.gz "* ]]; then
+    if [[ $mode == cn && " $* " == *" https://gh-proxy.com/https://raw.githubusercontent.com/"* ]]; then
+        echo proxy >> "$TRACE"
+        exit 22
+    fi
     echo archive >> "$TRACE"
+    if [[ $mode == cn ]]; then exec "$REAL_CURL" "$@"; fi
     if [[ $mode == exhausted ]]; then exit 18; fi
     if [[ $mode == corrupt ]]; then echo damaged > "${!#}"; exit 0; fi
     if [[ ! -f $TRACE.partial ]]; then touch "$TRACE.partial"; exit 18; fi
@@ -799,7 +804,8 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
                 injected = download_failures(shim, test_env)
                 def interrupted_download(mode, expected_exit, prompts, events):
                     trace = work / ('trace-' + mode)
-                    result = run_pty(one_line, dict(injected, DOWNLOAD_CASE=mode, TRACE=str(trace)),
+                    invocation = one_line + (' --cn' if mode == 'cn' else '')
+                    result = run_pty(invocation, dict(injected, DOWNLOAD_CASE=mode, TRACE=str(trace)),
                                      prompts, lambda: None, expected_exit=expected_exit,
                                      hidden_values=(LOCAL_PASSWORD,))
                     assert trace.read_text().splitlines() == events
@@ -816,6 +822,11 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
                     ['fetch', 'archive', 'archive'])
                 assert (install/'config.env').read_bytes() == initial_config
                 assert (install/'releases'/source/'source-revision').read_text().strip() == source
+                interrupted_download('cn', 2,
+                    connection_prompts(lambda markers: frozen_state(markers, quitting=True)),
+                    ['proxy', 'proxy', 'archive'])
+                assert (install/'config.env').read_bytes() == initial_config
+                print('PASS --cn skips Git, retries proxy, verifies direct archive and preserves identity', flush=True)
                 # The following real checkout succeeds on retry. The installed
                 # fallback directory remains immutable for the same source ID.
                 retry_trace = work/'trace-retry'
