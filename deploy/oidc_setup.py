@@ -140,6 +140,11 @@ def prepare(root, config, jwks, subject_file, signer, existing_account):
     atomic_write(state / "android.json", json_bytes(config))
     if links is not None:
         atomic_write(assets, json_bytes(links), 0o444)
+    # Revalidating the same signer must not move the OIDC block past the
+    # console settings published after it on first installation.
+    configured = [line for line in lines if line.split("=", 1)[0] in updates]
+    if len(configured) == len(updates) and all(values.get(k) == v for k, v in updates.items()):
+        return
     new_lines = [line for line in lines if line.split("=", 1)[0] not in updates]
     new_lines.extend(f"{name}={value}" for name, value in updates.items())
     atomic_write(settings, ("\n".join(new_lines) + "\n").encode())
