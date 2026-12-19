@@ -105,7 +105,7 @@ install -d -m 700 "$root" "$root/releases" "$root/backups"
 exec 9>"$root/install.lock"
 flock -n 9 || { echo '已有 ZapIME 安装或升级正在执行。' >&2; exit 1; }
 printf 'zapime-installer-v1\n' > "$root/installation-v1"
-trap 'echo "安装已停止。原数据和配置已保留，请检查错误后重跑同一命令。" >&2' ERR
+trap 'echo "安装已停止（第 $LINENO 行）。原数据和配置已保留，请检查错误后重跑同一命令。" >&2' ERR
 if ! command -v docker >/dev/null; then
   case "$ID" in
     ubuntu|debian)
@@ -373,6 +373,14 @@ else
   git -C "$staging" checkout -q --detach FETCH_HEAD
   sha=$(git -C "$staging" rev-parse HEAD)
   release="$root/releases/$sha"
+fi
+# Only this public empty association list is mounted into the unprivileged
+# service before an optional APK signer exists. Archives unpack under umask 077.
+empty_links="$staging/services/sync/assetlinks-disabled.json"
+if [[ -e $empty_links || -L $empty_links ]]; then
+  [[ -f $empty_links && ! -L $empty_links && $(cat "$empty_links") == '[]' ]] ||
+    { echo '默认 Android 应用关联文件异常。' >&2; exit 1; }
+  chmod 0444 "$empty_links"
 fi
 if [[ -d $release ]]; then rm -rf "$staging"; else mv "$staging" "$release"; fi
 export COMPOSE_PROJECT_NAME=zapime ZAPIME_ENV_FILE="$root/config.env"

@@ -315,9 +315,11 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expecte
     ))
     markers = set()
     def diagnosis(exit_code):
+        failed_lines = re.findall('安装已停止（第 ([0-9]{1,5}) 行）'.encode(), buffer)
+        line = failed_lines[-1].decode("ascii") if failed_lines else "unknown"
         return ('wizard process failed; transcript withheld; exit=%s; prompts=%s; phases=%s' % (
             exit_code, ','.join(str(index) for index in sorted(item for item in observed if isinstance(item, int))),
-            ','.join(name for name, _ in stage_markers if name in markers)))
+            ','.join(name for name, _ in stage_markers if name in markers))) + '; installer line=' + line
     def read_output(wait):
         nonlocal buffer, search_from
         if not select.select([descriptor], [], [], wait)[0]:
