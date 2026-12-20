@@ -134,6 +134,8 @@ try:
         entries = package.infolist()
         if kind == "zapime-runtime" and any(item.filename == "deploy/console_setup.py" for item in entries):
             limits["deploy/console_setup.py"] = 262144
+        if kind == "zapime-runtime" and any(item.filename == "deploy/release.sh" for item in entries):
+            limits["deploy/release.sh"] = 262144
         if len(entries) != len(limits) or {item.filename for item in entries} != set(limits):
             raise ValueError()
         for item in entries:

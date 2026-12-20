@@ -609,6 +609,96 @@ test("local login failure clears the password and retains the username; closed r
   assert.equal(h.document.getElementById("local-login").value, "linzhou");
   assert.equal(h.document.getElementById("local-password").value, "");
 });
+
+async function initialAdmin() {
+  const h = harness(true);
+  await h.respond("/session", { error: "unauthorized" }, 401);
+  await h.respond("/local/config", config());
+  h.input("local-login", "fixtureadmin");
+  h.input("local-password", localPassword);
+  await h.submit();
+  await h.respond("/local/login", { ok: true, initial_password: true, username: "fixtureadmin" });
+  return h;
+}
+function fillAdmin(h, username, current, replacement, repeat = replacement) {
+  h.input("admin-username", username);
+  h.input("admin-current-password", current);
+  h.input("admin-new-password", replacement);
+  h.input("admin-repeat-password", repeat);
+}
+test("initial administrator login never reads account data and requires a changed password", async () => {
+  const h = await initialAdmin();
+  assert.match(h.text(), /首次登录/);
+  assert.equal(h.button("用户管理").disabled, true);
+  assert.equal(h.button("存储设置").disabled, true);
+  assert.equal(h.document.getElementById("admin-current-password").value, "");
+  assert.equal(h.document.getElementById("admin-username").value, "fixtureadmin");
+  assert.equal(h.pending.some((r) => r.url.includes("/admin/accounts")), false);
+  fillAdmin(h, "renamed-admin", localPassword, localPassword);
+  await h.submit();
+  assert.match(h.text(), /不同的 12–128/);
+  assert.equal(h.pending.some((r) => r.url.endsWith("/complete-initial")), false);
+  fillAdmin(h, "renamed-admin", localPassword, "new-synthetic-password", "different-password");
+  await h.submit();
+  assert.match(h.text(), /两次输入的新密码不一致/);
+  fillAdmin(h, "renamed-admin", localPassword, "new-synthetic-password");
+  await h.submit();
+  assert.deepEqual(latestBody(h, "/complete-initial"), { login: "fixtureadmin", username: "renamed-admin", password: localPassword, new_password: "new-synthetic-password" });
+  const req = await h.respond("/complete-initial", { error: "username_taken" }, 409);
+  assert.equal(req.options.headers["X-CSRF-Token"], undefined);
+  assert.equal(h.document.getElementById("admin-username").value, "renamed-admin");
+  assert.equal(h.document.getElementById("admin-username").attrs["aria-invalid"], "true");
+  assert.equal(h.document.getElementById("admin-current-password").value, "");
+  fillAdmin(h, "renamed-admin", localPassword, "new-synthetic-password");
+  await h.submit();
+  await h.respond("/complete-initial", { ok: true });
+  assert.match(h.text(), /保存成功，请重新登录/);
+  assert.equal(h.document.getElementById("local-login").value, "renamed-admin");
+  assert.equal(h.document.getElementById("local-password").value, "");
+  assert.equal(h.document.getElementById("admin-current-password"), undefined);
+  assert.equal(h.pending.some((r) => /\/admin\/accounts/.test(r.url)), false);
+});
+test("initial administrator interrupted submit requires manually checking the login result and help reveals only the server command", async () => {
+  const h = await initialAdmin();
+  fillAdmin(h, "renamed-admin", localPassword, "new-synthetic-password");
+  await h.submit();
+  await h.fail("/complete-initial");
+  assert.match(h.text(), /保存结果待核实/);
+  assert.equal(h.document.getElementById("admin-current-password").disabled, true);
+  await h.click("返回登录核对");
+  assert.equal(h.document.getElementById("local-login").value, "renamed-admin");
+  await h.click("找不到初始密码？");
+  assert.match(h.text(), /sudo zapime reissue-admin/);
+  assert.equal(h.pending.filter((r) => r.url.endsWith("/complete-initial")).length, 1);
+});
+test("ordinary local administrator can rename or change password and must login again", async () => {
+  for (const [username, replacement] of [["renamed-admin", ""], ["synthetic-admin", "new-synthetic-password"], ["renamed-admin", "new-synthetic-password"]]) {
+    const h = await localAdmin();
+    await h.click("管理员账号");
+    assert.equal(h.button("保存并重新登录").disabled, true);
+    fillAdmin(h, username, localPassword, replacement);
+    assert.equal(h.button("保存并重新登录").disabled, false);
+    await h.submit();
+    const req = await h.respond("/admin-credentials", { ok: true });
+    assert.equal(req.options.headers["X-Console-Account-ID"], adminID);
+    assert.equal(req.options.headers["X-CSRF-Token"], "synthetic-csrf");
+    assert.deepEqual(JSON.parse(req.options.body), { username, password: localPassword, new_password: replacement });
+    assert.match(h.text(), /保存成功，请重新登录/);
+    assert.equal(h.document.getElementById("local-login").value, username);
+    assert.equal(h.document.getElementById("local-password").value, "");
+  }
+});
+test("daily credentials timeout forbids retries until live session check", async () => {
+  const h = await localAdmin(); await h.click("管理员账号");
+  fillAdmin(h, "renamed-admin", localPassword, "");
+  await h.submit(); await h.fail("/admin-credentials");
+  assert.match(h.text(), /保存结果待核实/);
+  assert.equal(h.document.getElementById("admin-current-password").disabled, true);
+  await h.click("重新核对会话"); await h.respond("/session", localIdentity(true));
+  assert.equal(h.document.getElementById("admin-current-password").disabled, false);
+  assert.match(h.text(), /当前登录仍有效/);
+  assert.equal(h.pending.filter((r) => r.url.endsWith("/admin-credentials")).length, 1);
+});
 test("native login bypasses old web session and allows only the original platform callback", async () => {
   for (const client of ["windows", "android"]) {
     const h = harness(false, { search: "?request=" + localToken });

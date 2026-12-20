@@ -8,6 +8,7 @@ ref=main
 root=/opt/zapime
 restore=
 verified_runtime= image_archive=
+official_release=0
 oidc_config= oidc_jwks= oidc_subject= oidc_account= android_signer=
 proxy=caddy
 proxy_explicit=0
@@ -20,6 +21,7 @@ while (( $# )); do
     --restore) restore=${2:?缺少备份绝对路径}; shift 2 ;;
     --verified-runtime) verified_runtime=${2:?缺少已验证的运行包路径}; shift 2 ;;
     --image-archive) image_archive=${2:?缺少容器镜像归档}; shift 2 ;;
+    --official-release) official_release=1; shift ;;
     --existing-proxy) proxy=existing; proxy_explicit=1; shift ;;
     --wizard) wizard=1; shift ;;
     --cn) cn_download=1; shift ;;
@@ -56,6 +58,10 @@ if [[ -n $verified_runtime ]]; then
 elif [[ -n $image_archive ]]; then
   echo '容器镜像归档要求签名运行包入口。' >&2; exit 1
 fi
+if (( official_release )) && [[ -z $verified_runtime || -z $image_archive ]]; then
+  echo '正式发布必须使用签名运行包及配套镜像归档。' >&2
+  exit 1
+fi
 if [[ -f $root/upgrade.pending && -z $verified_runtime ]]; then
   echo '签名升级尚未完成，请使用同一已验证版本继续。' >&2; exit 1
 fi
@@ -77,24 +83,25 @@ if [[ -r /etc/os-release ]]; then source /etc/os-release; fi
 case $(uname -m) in x86_64|aarch64|arm64) ;; *) echo '请使用 x86_64 或 arm64 架构。' >&2; exit 1 ;; esac
 install_dependencies() {
   local missing=() tools=(curl openssl python3 flock) tool
-  [[ -n $verified_runtime || $cn_download == 1 ]] || tools+=(git)
+  local git_package=()
+  if [[ -z $verified_runtime && $cn_download == 0 ]]; then tools+=(git); git_package+=(git); fi
   for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || missing+=("$tool")
   done
   if (( ${#missing[@]} )); then
     if command -v apt-get >/dev/null; then
       apt-get update -qq
-      apt-get install -y -qq ca-certificates curl git openssl python3 util-linux
+      apt-get install -y -qq ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     elif command -v dnf >/dev/null; then
-      dnf install -y ca-certificates curl git openssl python3 util-linux
+      dnf install -y ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     elif command -v yum >/dev/null; then
-      yum install -y ca-certificates curl git openssl python3 util-linux
+      yum install -y ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     elif command -v apk >/dev/null; then
-      apk add ca-certificates curl git openssl python3 util-linux
+      apk add ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     elif command -v pacman >/dev/null; then
-      pacman -S --needed --noconfirm ca-certificates curl git openssl python util-linux
+      pacman -S --needed --noconfirm ca-certificates curl "${git_package[@]}" openssl python util-linux
     elif command -v zypper >/dev/null; then
-      zypper --non-interactive install ca-certificates curl git openssl python3 util-linux
+      zypper --non-interactive install ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     else
       printf '请安装缺少的依赖：%s\n' "${missing[*]}" >&2
       return 1
@@ -112,6 +119,60 @@ exec 9>"$root/install.lock"
 flock -n 9 || { echo '已有 ZapIME 安装或升级正在执行。' >&2; exit 1; }
 printf 'zapime-installer-v1\n' > "$root/installation-v1"
 trap 'echo "安装已停止（第 $LINENO 行）。原数据和配置已保留，请检查错误后重跑同一命令。" >&2' ERR
+if (( official_release )); then
+  # Recheck against durable state with the installation lock held. Two
+  # downloaders may have selected different versions concurrently.
+  decision=$(python3 -I - "$root" "$verified_runtime" "$wizard" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+root, candidate = map(Path, sys.argv[1:3])
+wizard = sys.argv[3] == "1"
+pattern = re.compile(r"0\.1\.0-server\.([1-9][0-9]{0,18})\.([1-9][0-9]{0,18})")
+def release_version(manifest):
+    match = pattern.fullmatch(manifest["version"])
+    if not match:
+        raise SystemExit("正式发布版本格式无效。")
+    return tuple(map(int, match.groups()))
+
+manifest = json.loads((candidate / "manifest.json").read_bytes())
+requested = release_version(manifest)
+bundle_hash = hashlib.sha256((candidate / "zapime-runtime.zip").read_bytes()).hexdigest()
+target = root / "releases" / (manifest["source"] + "-" + bundle_hash)
+current = root / "current"
+journal = root / "upgrade.pending"
+if journal.exists() or journal.is_symlink():
+    lines = journal.read_text(encoding="ascii").splitlines()
+    if len(lines) != 4 or lines[1] != str(target) or wizard:
+        raise SystemExit("已有待完成升级，请运行 sudo zapime update 继续原版本。")
+elif current.exists() or current.is_symlink():
+    try:
+        installed = release_version(json.loads((current / "manifest.json").read_bytes()))
+    except (OSError, ValueError, KeyError):
+        raise SystemExit("已安装版本不属于正式发布序列，请先检查原安装。")
+    if requested < installed:
+        raise SystemExit("拒绝安装低于当前版本的正式发布。")
+    if requested == installed:
+        if current.resolve() != target:
+            raise SystemExit("当前版本的运行包摘要不一致。")
+        if not wizard:
+            print("current")
+            sys.exit(0)
+    elif wizard:
+        raise SystemExit("已安装服务，请运行 sudo zapime update 升级。")
+elif not wizard:
+    raise SystemExit("当前尚未安装正式发布，请先运行安装命令。")
+print("proceed")
+PY
+)
+  if [[ $decision == current ]]; then
+    echo '当前已是此版本。'
+    exit 0
+  fi
+fi
 if ! command -v docker >/dev/null; then
   case "$ID" in
     ubuntu|debian)
@@ -430,7 +491,7 @@ else
       sleep "$((attempt * 2))"
     done
     # Generated from the runtime inputs listed in the install smoke test.
-    expected=6fbc9a258c0a8a95d148fd4f9db5a8211c45353e3a14e98013aafd88f4f7db55
+    expected=14e1056cb3d66beb79a2aff013250771efec8dd625a7f70093ac1cca3f07d801
     if ! printf '%s  %s\n' "$expected" "$archive" | sha256sum -c - >/dev/null; then
       rm -f -- "$archive"
       rmdir "$staging"
@@ -472,6 +533,14 @@ if [[ -e $empty_links || -L $empty_links ]]; then
   chmod 0444 "$empty_links"
 fi
 if [[ -d $release ]]; then rm -rf "$staging"; else mv "$staging" "$release"; fi
+unset ZAPIME_HOST_PORT
+host_port=$(sed -n 's/^ZAPIME_HOST_PORT=//p' "$root/config.env")
+if ! grep -q '^ZAPIME_HOST_PORT=' "$root/config.env"; then
+  host_port=8787
+fi
+[[ $host_port =~ ^[1-9][0-9]{0,4}$ && $host_port -le 65535 ]] ||
+  { echo '服务端口配置无效，请检查 config.env。' >&2; exit 1; }
+export ZAPIME_HOST_PORT="$host_port"
 export COMPOSE_PROJECT_NAME=zapime ZAPIME_ENV_FILE="$root/config.env"
 compose=(docker compose --env-file "$root/config.env" -f "$release/services/sync/compose.yml")
 if [[ -e $root/current ]]; then
@@ -491,6 +560,78 @@ if [[ -e $root/current ]]; then
 fi
 https_verified=0
 domain=$(sed -n 's/^ZAPIME_HOST=//p' "$root/config.env")
+# Never change an installed endpoint, including upgrades from the implicit 8787.
+choose_host_port() {
+  local running suggested choice= config published
+  running=$("${compose[@]}" ps --status running -q sync)
+  if [[ -n $running ]]; then
+    [[ $(docker port "$running" 8787/tcp) == "127.0.0.1:$host_port" ]] ||
+      { echo '已运行服务的端口与配置不一致，请先检查。' >&2; exit 1; }
+    return
+  fi
+  while true; do
+    published=$(docker ps --format '{{.Ports}}')
+    suggested=$(python3 -I - "$host_port" "${choice:-}" "$published" <<'PY'
+import errno, re, socket, sys
+start = int(sys.argv[1])
+used = {int(p) for p in re.findall(r'(?:127\.0\.0\.1|0\.0\.0\.0|\[::\]):(\d+)->\d+/tcp', sys.argv[3])}
+def available(port):
+    if port in used:
+        return False
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(('127.0.0.1', port))
+            probe.listen(1)
+        except OSError as error:
+            if error.errno in (errno.EADDRINUSE, errno.EACCES):
+                return False
+            raise
+        return True
+if sys.argv[2]:
+    print('ok' if available(int(sys.argv[2])) else 'busy')
+else:
+    for offset in range(65535):
+        port = (start - 1 + offset) % 65535 + 1
+        if available(port):
+            print(port)
+            break
+    else:
+        sys.exit('没有可用的服务端口。')
+PY
+)
+    if [[ $suggested == ok ]]; then break; fi
+    if [[ $suggested == busy ]]; then
+      printf '端口 %s 已被占用或不可用，请重新选择。\n' "$choice" >&3
+      choice=
+      continue
+    fi
+    if [[ $suggested != "$host_port" ]]; then
+      printf '端口 %s 已被占用或不可用。\n' "$host_port" >&3
+    elif grep -q '^ZAPIME_HOST_PORT=' "$root/config.env"; then
+      return
+    fi
+    printf '推荐端口：%s\n' "$suggested" >&3
+    IFS= read -r -p '服务端口（回车接受推荐，输入 q 退出）：' choice <&3 || choice=q
+    [[ $choice != q ]] || exit 2
+    choice=${choice:-$suggested}
+    if ! [[ $choice =~ ^[1-9][0-9]{0,4}$ && $choice -le 65535 ]]; then
+      echo '请输入 1 到 65535 之间的端口号。' >&3
+      choice=
+    fi
+  done
+  config=$(mktemp "$root/config.env.incoming.XXXXXX")
+  sed '/^ZAPIME_HOST_PORT=/d' "$root/config.env" > "$config"
+  printf 'ZAPIME_HOST_PORT=%s\n' "$choice" >> "$config"
+  flush_state "$config"
+  mv -Tf -- "$config" "$root/config.env"
+  flush_state "$root"
+  host_port=$choice
+  export ZAPIME_HOST_PORT="$host_port"
+}
+if (( local_first )) && [[ -z $domain && ! -e $root/current ]]; then
+  choose_host_port
+fi
 verify_public_https() {
   local code
   code=$(curl --connect-timeout 3 --max-time 5 --fail --silent -o /dev/null -w '%{http_code}' \
@@ -503,7 +644,7 @@ wait_local_sync() {
   local_sync_ready=0
   for attempt in {1..20}; do
     if curl --noproxy 127.0.0.1 --connect-timeout 1 --max-time 2 --fail --silent \
-        http://127.0.0.1:8787/healthz >/dev/null; then
+        "http://127.0.0.1:$host_port/healthz" >/dev/null; then
       local_sync_ready=1
       break
     fi
@@ -544,8 +685,8 @@ if (( local_first )); then
   wait_local_sync
   # Confirm that this running instance is still protected during the handoff.
   [[ $(curl --noproxy 127.0.0.1 --connect-timeout 2 --max-time 5 --silent -o /dev/null -w '%{http_code}' \
-    http://127.0.0.1:8787/console/) == 503 ]] || { echo '首装保护尚未生效，请检查服务后重试。' >&2; exit 1; }
-  printf '\n本地服务已启动，服务端口：8787\n本地地址：http://127.0.0.1:8787\n' >&3
+    "http://127.0.0.1:$host_port/console/") == 503 ]] || { echo '首装保护尚未生效，请检查服务后重试。' >&2; exit 1; }
+  printf '\n本地服务已启动，服务端口：%s\n本地地址：http://127.0.0.1:%s\n' "$host_port" "$host_port" >&3
   printf '\n[3/5] 配置公开 HTTPS\n' >&3
   if [[ -z $domain ]]; then
     if (( ! proxy_explicit )); then
@@ -564,7 +705,7 @@ if (( local_first )); then
     if [[ $proxy == existing ]]; then
       # Discard only a Caddy container started by this pending installation.
       "${compose[@]}" stop https
-      printf '请在 Cloudflare 创建或复用隧道，公开主机名的服务类型选择 HTTP。\n服务地址填写 http://127.0.0.1:8787。\n' >&3
+      printf '请在 Cloudflare 创建或复用隧道，公开主机名的服务类型选择 HTTP。\n服务地址填写 http://127.0.0.1:%s。\n' "$host_port" >&3
       read -r -p '隧道配置完成后按回车继续（输入 q 退出）：' again <&3 || again=q
       [[ $again != q ]] || { echo '首次安装待继续，请再次执行同一条安装命令。' >&2; exit 2; }
     else
@@ -628,10 +769,14 @@ if (( wizard )); then
 fi
 if [[ -n $restore ]]; then bash "$release/services/sync/restore.sh" "$restore"; fi
 if (( wizard )); then
-  printf '\n创建首位本地管理员。\n' >&3
+  printf '\n检查首位本地管理员，首次创建时将自动生成登录信息。\n' >&3
   bootstrap_args=()
   (( ! external_oidc )) || bootstrap_args+=(--external-oidc)
-  python3 -I "$release/deploy/console_setup.py" "$root" --bootstrap-admin "$release/services/sync/compose.yml" "${console_args[@]}" "${bootstrap_args[@]}" <&3 >&3
+  python3 -I "$release/deploy/console_setup.py" "$root" --bootstrap-admin "$release/services/sync/compose.yml" "${console_args[@]}" "${bootstrap_args[@]}" <&3 >&3 || {
+    result=$?
+    if [[ $result == 2 ]]; then echo "已暂停，重跑同一命令可继续。" >&3; fi
+    exit "$result"
+  }
 elif [[ -f $root/oidc/binding.json ]]; then
   case $(cat "$root/oidc/binding-mode") in
     bootstrap) bind=bootstrap-oidc-account ;;
@@ -743,7 +888,7 @@ else
 printf '\nZapIME installed: %s\nStatus: sudo zapime status\nStorage check: sudo zapime check-storage\nBackup: sudo zapime backup\n' "$sha"
 if [[ -f $root/owner.json ]]; then echo 'Access credentials: /opt/zapime/owner.json (root only; E2EE keys are client-owned)'; fi
 if [[ $https_verified == 1 ]]; then printf 'HTTPS [PASS] https://%s\n' "$domain"
-else echo 'HTTPS [PENDING] Configure existing reverse proxy upstream 127.0.0.1:8787.'; fi
+else echo "HTTPS [待配置] 请将现有反向代理指向 127.0.0.1:$host_port。"; fi
 if grep -Fxq 'ZAPIME_BUILTIN_ACCOUNTS=1' "$root/config.env"; then
   echo 'Local accounts [CONFIGURED] Public client configuration: /opt/zapime/builtin/android.json and /opt/zapime/builtin/windows.json'
   if [[ $app_link_verified == 1 ]]; then
@@ -816,12 +961,12 @@ configure_tunnel_connector() {
 if (( wizard )); then
   printf '\n[5/5] 验证公开 HTTPS 和首位管理员登录\n' >&3
   if [[ $https_verified == 0 && $proxy == existing ]]; then
-    printf '请在 Cloudflare 将公开主机 %s 指向 http://127.0.0.1:8787。\n' "$domain" >&3
+    printf '请在 Cloudflare 将公开主机 %s 指向 http://127.0.0.1:%s。\n' "$domain" "$host_port" >&3
     echo '已有连接器可在 Cloudflare 中自行配置。' >&3
   fi
   until [[ $https_verified == 1 ]]; do
     if [[ $proxy == existing ]]; then
-      printf '请将宿主机 Cloudflare Tunnel 的公开主机 %s 指向 http://127.0.0.1:8787。\n' "$domain" >&3
+      printf '请将宿主机 Cloudflare Tunnel 的公开主机 %s 指向 http://127.0.0.1:%s。\n' "$domain" "$host_port" >&3
       echo '输入 r 可重新输入由本安装管理的连接器 token。' >&3
     else
       printf '请检查域名 %s 的 DNS 和入站 80/443。\n' "$domain" >&3
@@ -859,7 +1004,9 @@ if (( wizard )); then
         JOIN zapime_devices d ON d.id=s.device_id AND d.account_id=s.account_id AND d.token_hash=s.device_token_hash
         JOIN zapime_accounts a ON a.id=s.account_id
         JOIN zapime_oidc_subjects b ON b.account_id=s.account_id AND b.issuer=s.issuer AND b.subject=s.subject
+        JOIN zapime_local_accounts u ON u.account_id=s.account_id
         WHERE s.account_id='$admin_account' AND s.expires_at>clock_timestamp()
+          AND NOT u.initial_password AND u.is_admin
           AND a.disabled_at IS NULL AND d.revoked_at IS NULL AND d.expires_at>clock_timestamp()
           AND EXISTS(
             SELECT 1 FROM zapime_console_audit l
@@ -870,10 +1017,15 @@ if (( wizard )); then
       )" ) || return 1
     [[ $result == t ]]
   }
+  printf '请打开管理后台。首次登录请修改初始密码，再登录进入用户管理。验证完成后自动结束。\n' >&3
+  printf '输入 q 回车可退出等待。若遗失初始密码，退出后执行 sudo zapime reissue-admin。\n' >&3
+  deadline=$((SECONDS+900))
   until admin_session_ready; do
-    printf '请打开管理后台，用已绑定的首位管理员账号完成一次登录，然后回到此窗口。\n' >&3
-    read -r -p '管理员登录后按回车继续（输入 q 退出）：' again <&3 || again=q
-    [[ $again != q ]] || { echo '管理员登录 [待核验] 可再次执行同一命令继续检查。' >&2; exit 2; }
+    if (( SECONDS >= deadline )); then again=q
+    elif read -r -t 3 again <&3; then :
+    elif (( $? <= 128 )); then again=q
+    else continue; fi
+    [[ $again != q ]] || { echo '管理员登录 [待核验] 服务已运行，可重跑同一命令继续检查。' >&3; exit 2; }
   done
   printf '\n安装成功，管理员登录 [通过]\n管理后台：%s\n用户中心：%s\n运维命令：sudo zapime status / doctor / backup\n' "$admin_url" "$user_url" >&3
 fi

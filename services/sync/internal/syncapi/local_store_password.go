@@ -188,6 +188,19 @@ func (s *Store) lookupLocalLogin(ctx context.Context, issuer, login string, emai
 }
 
 func (s *Store) AuthenticateLocal(ctx context.Context, issuer, login, password, source string) (LocalAccount, error) {
+	a, err := s.authenticateLocal(ctx, issuer, login, password, source)
+	if err != nil {
+		return LocalAccount{}, err
+	}
+	if a.InitialPassword {
+		return LocalAccount{}, ErrUnauthorized
+	}
+	return a, nil
+}
+
+// authenticateLocal verifies credentials, including the initial password.
+// Only the first-login and initial-password-completion endpoints can use this.
+func (s *Store) authenticateLocal(ctx context.Context, issuer, login, password, source string) (LocalAccount, error) {
 	if err := s.LimitLocalOperation(ctx, "login", source); err != nil {
 		return LocalAccount{}, err
 	}
@@ -227,7 +240,7 @@ func (s *Store) AuthenticateLocal(ctx context.Context, issuer, login, password, 
 	// A password reset may race the derivation. Check the exact epoch again
 	// before returning a usable identity. Each consumer must do likewise in
 	// its own locked transaction.
-	if err = s.CheckLocalEpoch(ctx, a.Issuer, a.Subject, a.Epoch); err != nil {
+	if err = queryLocalCredentialEpoch(ctx, s.DB, a.Issuer, a.Subject, a.Epoch, a.InitialPassword); err != nil {
 		return LocalAccount{}, err
 	}
 	if err = s.refundLocalLimit(ctx, "login:account", bucket, window); err != nil {

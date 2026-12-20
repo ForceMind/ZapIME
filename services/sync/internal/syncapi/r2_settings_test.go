@@ -297,7 +297,7 @@ func TestPostgresR2Schema8Upgrade(t *testing.T) {
 	if err := s.DB.QueryRow(`SELECT count(*) FROM zapime_r2_settings`).Scan(&count); err != nil || count != 0 {
 		t.Fatal("migration implicitly configured object storage", err)
 	}
-	if err := s.DB.QueryRow(`SELECT version FROM zapime_schema`).Scan(&version); err != nil || version != 9 {
+	if err := s.DB.QueryRow(`SELECT version FROM zapime_schema`).Scan(&version); err != nil || version != 10 {
 		t.Fatal("schema8 not upgraded", err)
 	}
 	page, err := restart.Pull(ctx, device, 0, 10)

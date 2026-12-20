@@ -1,8 +1,28 @@
 # ZapIME（闪电输入法）产品目标与持续交付计划
 
-## 国内下载加速
+## 首装自动生成管理员账号
 
-通过可选 `--cn` 跳过 Git，安装器及源码包使用 gh-proxy.com，连接失败回退 GitHub 直连。保留固定版本和 SHA-256 校验。待隔离续装、代理文件回读通过后交付。
+[管理员账号效果图](design/admin-first-login.png)已确认。首次部署随机生成用户名及密码，终端不要求手填，不写入普通日志。首登前中断可续装，已有账号不重置。保留开放注册选择。后台可修改本人的登录名及密码，不更换账号 ID。图中账号为示例。
+
+[四页交互线稿](design/admin-first-login-flow.pdf)交互已确认。流程为[自动生成](design/admin-first-login-01.png) → [首次登录](design/admin-first-login-02.png) → [设置新密码及可选改名](design/admin-first-login-03.png) → [重新登录与日常修改](design/admin-first-login-04.png)。首次必须改密，凭据丢失时仅允许服务器管理员在首次改密前明确确认重发。已审查首登权限、续装和升级边界。已接入终端自动生成、首登前重发和中断续装测试。服务已接入管理员首登限制、原账号升级保护和改名改密，后台页面及浏览器测试已接入。标准及双架构 Actions 均已通过，已签名发布 [0.1.0-server.50645154283.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50645154283.1)，公开安装脚本与签名清单已核验。
+
+## 服务端端口冲突修复
+
+1. 已实现首装及未填域名的中断续装检测、推荐和手动选端口。管理和升级沿用保存值，旧版未设置时沿用 8787。
+2. Actions 双架构已通过占用、手动输入、隧道、升级和中断恢复验收。[0.1.0-server.50616950326.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50616950326.1) 已签名发布并核验入口。上海服务器仍由用户部署。
+
+## 预编译服务端发布
+
+本轮从 `1526b18` 独立分支 `server-releases` 接续。替代源码首装路线，上海服务器由用户部署。
+
+1. 已审查签名隔离、验收包与发布包一致性、升级中断恢复。正式密钥与临时验收密钥已分离，发布环境限 server-releases 分支。
+2. [双架构隔离验收](https://github.com/ForceMind/ZapIME/actions/runs/50570530411)已通过。Actions 在 amd64、arm64 构建并导出服务端、PostgreSQL 和 Caddy，空机安装、旧首装状态续装、备份和升级验收。安装时不编译、不访问 Go 代理。
+3. 已签名发布 [0.1.0-server.50570530411.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50570530411.1)。下载支持国内加速和直连，`sudo zapime update` 核验版本后复用原升级保护。
+4. 已回读签名、入口和两个完整镜像包。[部署与升级命令](SERVER_DEPLOY.md)由用户在上海服务器执行。
+
+## 国内下载加速（旧源码安装路线）
+
+旧版 `--cn` 由预编译发布流程取代。正式版默认通过 gh-proxy.com 下载并验签，不再使用源码构建。
 
 ## 安装下载中断修复
 

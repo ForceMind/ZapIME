@@ -402,7 +402,7 @@ func (api *API) consoleActor(ctx context.Context, _ http.ResponseWriter, r *http
 	actor.Admin = api.Console.Admins[actor.Issuer+"\x00"+actor.Subject]
 	if api.local != nil && actor.Issuer == api.local.issuer {
 		a, e := api.Store.LocalAccountByID(ctx, actor.AccountID)
-		if e != nil || a.Subject != actor.Subject {
+		if e != nil || a.Subject != actor.Subject || a.InitialPassword {
 			return ConsoleActor{}, ErrUnauthorized
 		}
 		actor.Admin = a.Admin

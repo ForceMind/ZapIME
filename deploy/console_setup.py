@@ -3,7 +3,7 @@
 """Configure local account login and the optional external identity provider.
 
 The calling installer holds its installation lock. Initial administrator
-credentials are read with terminal echo disabled and sent to the service CLI
+credentials are generated locally and sent to the service CLI
 over stdin. External providers use the existing public Code + PKCE policy.
 """
 
@@ -36,6 +36,12 @@ ADMIN_RECEIPT = "builtin/admin.json"
 
 
 class Terminal:
+    def show_initial(self, origin, username, password):
+        # Never pass the initial secret to stdout, redirected logs or subprocess args.
+        with open("/dev/tty", "w", encoding="utf-8") as tty:
+            print(f"\n管理后台：{origin}/console/admin/\n管理员用户名：{username}\n初始密码：{password}\n"
+                  "初始密码仅显示一次，请存入密码管理器。首次登录后请设置新密码。", file=tty, flush=True)
+
     def ask(self, prompt, *, secret=False):
         if secret:
             if not sys.stdin.isatty():
@@ -533,9 +539,33 @@ def bind_external_before_local(root, compose_file):
     print("外部身份绑定 [就绪]", flush=True)
 
 
+def reissue_admin(root, compose_file, terminal=None):
+    terminal = terminal or Terminal()
+    root, origin, _ = installation(root)
+    status = provision_cli(root, compose_file, "local-admin-status")
+    if not status.get("initial_password"):
+        print("未找到待首次改密的管理员，未修改任何账号。", flush=True)
+        return False
+    account = status["account_id"]
+    if private_json(root / ADMIN_RECEIPT, 1024) != {"account_id": account}:
+        raise ValueError("administrator receipt differs")
+    if terminal.ask("重发会立即停用旧初始密码。输入「确认重发」继续：") != "确认重发":
+        print("已取消，原密码保持有效。", flush=True)
+        return False
+    password = secrets.token_urlsafe(24)
+    updated = provision_cli(root, compose_file, "reissue-local-admin", {
+        "account_id": account, "credential_epoch": status["credential_epoch"], "password": password})
+    if not (updated.get("initial_password") and updated["account_id"] == account
+            and updated["username"] == status["username"]
+            and updated["credential_epoch"] == status["credential_epoch"] + 1):
+        raise ValueError("administrator reissue not confirmed")
+    terminal.show_initial(origin, updated["username"], password)
+    return True
+
+
 def bootstrap_builtin(root, compose_file, signer="", terminal=None, *, external=None, prompt_signer=True):
     terminal = terminal or Terminal()
-    root, _, values = installation(root)
+    root, origin, values = installation(root)
     if values.get("ZAPIME_BUILTIN_ACCOUNTS") != "1":
         raise ValueError("local account configuration is incomplete")
     status = provision_cli(root, compose_file, "local-admin-status")
@@ -551,16 +581,19 @@ def bootstrap_builtin(root, compose_file, signer="", terminal=None, *, external=
                 bind_external_before_local(root, compose_file)
         if previous is None:
             create_only(receipt, oidc.json_bytes({"account_id": status["account_id"]}), 0o600)
+        if status.get("initial_password"):
+            print("已保留初始账号。若遗失密码，请在管理后台就绪后按 q 退出，再执行 sudo zapime reissue-admin。", flush=True)
         print("本地管理员 [就绪]", flush=True)
         return status
-    username = terminal.ask("管理员用户名：")
-    password = terminal.ask("管理员密码：", secret=True)
-    confirmation = terminal.ask("再次输入管理员密码：", secret=True)
-    if password != confirmation:
-        raise ValueError("administrator password confirmation differs")
-    answer = terminal.ask("开放用户注册？[y/N]：").lower()
-    if answer not in {"", "n", "y"}:
-        raise ValueError("select y or n")
+    while True:
+        answer = terminal.ask("开放用户注册？[y/N]：").strip().lower()
+        if answer == "q":
+            raise SystemExit(2)
+        if answer in {"", "n", "y"}:
+            break
+        print("请输入 y 或 n，直接回车关闭注册，输入 q 暂停安装。", flush=True)
+    username = "admin_" + secrets.token_hex(5)
+    password = secrets.token_urlsafe(24)
     enabled = optional_external(root, signer, terminal, external)
     if prompt_signer and not signer and not settings(root)[1].get("ZAPIME_ASSETLINKS"):
         signer = terminal.ask("Android APK 证书 SHA-256（未签名直接回车）：").strip()
@@ -570,12 +603,15 @@ def bootstrap_builtin(root, compose_file, signer="", terminal=None, *, external=
         bind_external_before_local(root, compose_file)
     status = provision_cli(root, compose_file, "bootstrap-local-admin", {
         "username": username, "password": password, "registration_open": answer == "y",
-        "oidc_enabled": enabled})
-    if not status["ready"]:
+        "oidc_enabled": enabled, "initial_password": True})
+    if not status["ready"] or status.get("created") is not True:
         raise ValueError("administrator bootstrap did not complete")
-    if provision_cli(root, compose_file, "local-admin-status").get("account_id") != status["account_id"]:
+    verified = provision_cli(root, compose_file, "local-admin-status")
+    if (verified.get("account_id") != status["account_id"] or verified.get("username") != username
+            or verified.get("initial_password") is not True):
         raise ValueError("administrator bootstrap could not be verified")
     create_only(receipt, oidc.json_bytes({"account_id": status["account_id"]}), 0o600)
+    terminal.show_initial(origin, username, password)
     print("本地管理员 [就绪]", flush=True)
     return status
 
@@ -589,12 +625,16 @@ def main():
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--builtin-prepare", action="store_true")
     action.add_argument("--bootstrap-admin", type=Path, metavar="COMPOSE_FILE")
+    action.add_argument("--reissue-admin", type=Path, metavar="COMPOSE_FILE")
     args = parser.parse_args()
     try:
         if sys.platform != "linux" or os.geteuid() != 0:
             raise ValueError("root Linux installer required")
         if args.builtin_prepare:
             builtin_configure(args.root, args.android_signer)
+        elif args.reissue_admin:
+            if not reissue_admin(args.root, args.reissue_admin):
+                return 2
         elif args.bootstrap_admin:
             bootstrap_builtin(args.root, args.bootstrap_admin, args.android_signer,
                               external=args.external_oidc, prompt_signer=False)

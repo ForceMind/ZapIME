@@ -218,6 +218,9 @@ func (api *API) writeNativeIdentity(w http.ResponseWriter, subject string, epoch
 	write(w, 200, map[string]any{"access_token": token, "token_type": "Bearer", "expires_in": 240, "scope": "openid zapime.device_enrollment"})
 }
 func (api *API) finishLocal(ctx context.Context, w http.ResponseWriter, r *http.Request, id string, a LocalAccount) error {
+	if a.InitialPassword {
+		return ErrUnauthorized
+	}
 	now := time.Now()
 	if id != "" {
 		f, ok := api.local.browserFlow(r, id, true)

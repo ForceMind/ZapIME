@@ -4,6 +4,14 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo '请使用 sudo 运行' >&2; exit 1; }
 root=${ZAPIME_INSTALL_DIR:-/opt/zapime}
 [[ -f $root/config.env && -d $root/current/services/sync ]] || { echo '未找到闪电输入法服务' >&2; exit 1; }
+unset ZAPIME_HOST_PORT
+host_port=$(sed -n 's/^ZAPIME_HOST_PORT=//p' "$root/config.env")
+if ! grep -q '^ZAPIME_HOST_PORT=' "$root/config.env"; then
+  host_port=8787
+fi
+[[ $host_port =~ ^[1-9][0-9]{0,4}$ && $host_port -le 65535 ]] ||
+  { echo '服务端口配置无效，请检查 config.env。' >&2; exit 1; }
+export ZAPIME_HOST_PORT="$host_port"
 export COMPOSE_PROJECT_NAME=zapime ZAPIME_ENV_FILE="$root/config.env"
 cd "$root/current/services/sync"
 export COMPOSE_FILE="$PWD/compose.yml"
@@ -19,11 +27,12 @@ case "$action" in
 esac
 
 local_health() {
-  curl --connect-timeout 3 --max-time 5 --fail --silent --show-error http://127.0.0.1:8787/healthz
+  curl --connect-timeout 3 --max-time 5 --fail --silent --show-error "http://127.0.0.1:$host_port/healthz"
   echo
 }
 
 show_status() {
+  printf '本地地址：http://127.0.0.1:%s\n' "$host_port"
   printf '当前版本：%s\n' "$(basename "$(readlink -f "$root/current")")"
   "${compose[@]}" ps
   local container
@@ -74,9 +83,18 @@ doctor() {
 }
 
 case "$action" in
+  reissue-admin)
+    [[ $# == 1 ]] || exit 2
+    python3 -I "$root/current/deploy/console_setup.py" "$root" --reissue-admin "$COMPOSE_FILE" </dev/tty >/dev/tty ;;
   status) show_status ;;
   doctor) doctor ;;
   update)
+    if [[ $# == 1 || ( $# == 2 && $2 == --direct ) ]]; then
+      [[ -f $root/release-trust.sha256 && -f $root/current/deploy/release.sh ]] ||
+        { echo '当前安装缺少正式发布更新器，请使用匹配原签名的发布包。' >&2; exit 1; }
+      shift
+      exec bash "$root/current/deploy/release.sh" --update "$@"
+    fi
     [[ $# == 3 || $# == 4 ]] || { echo '用法：zapime update <HTTPS发布目录或安装包绝对目录> 版本号 [镜像包]' >&2; exit 1; }
     [[ -f $root/release-trust.sha256 && -f $root/current/deploy/bootstrap.sh ]] ||
       { echo '此更新方式需要已配置的可信发布签名。' >&2; exit 1; }
@@ -107,5 +125,5 @@ case "$action" in
   recover-device)
     [[ $# == 2 ]] || { echo '用法：zapime recover-device device-uuid' >&2; exit 1; }
     "${compose[@]}" run --rm --no-deps -T sync recover-device "$2" ;;
-  *) echo '用法：zapime {status|doctor|logs|update SOURCE VERSION [IMAGE_ARCHIVE]|start|stop|backup [file]|restore file|restore-objects file|verify-objects|check-storage|recover-device uuid}' >&2; exit 1 ;;
+  *) echo '用法：zapime {status|doctor|logs|reissue-admin|update [--direct]|start|stop|backup [file]|restore file|restore-objects file|verify-objects|check-storage|recover-device uuid}' >&2; exit 1 ;;
 esac

@@ -29,6 +29,10 @@ class Answers:
     def __init__(self, values=()):
         self.values = iter(values)
         self.prompts = []
+        self.delivered = []
+
+    def show_initial(self, origin, username, password):
+        self.delivered.append((origin, username, password))
 
     def ask(self, prompt, *, secret=False):
         self.prompts.append((prompt, secret))
@@ -267,17 +271,21 @@ class ConsoleWizardPrivateFilesTests(unittest.TestCase):
         setup.builtin_configure(self.root, signer)
         self.assertEqual({path: path.read_bytes() for path in files}, snapshot)
 
-    def test_bootstrap_only_when_absent_and_private_password_confirmation(self):
+    def test_bootstrap_generated_once_only_when_absent(self):
         setup.builtin_configure(self.root)
         account = "12345678-1234-4234-8234-123456789abc"
-        status = {"ready": True, "account_id": account}
-        password = "Synthetic-password$123"
-        answers = Answers(['synthetic-admin', password, password, 'y', '', ''])
-        with patch.object(setup, 'provision_cli', side_effect=[{'ready': False}, status, status]) as cli:
+        status = {"ready": True, "account_id": account, "initial_password": True, "created": True,
+                  "username": "admin_0123456789", "credential_epoch": 1}
+        answers = Answers(['invalid', 'y', '', ''])
+        with patch.object(setup.secrets, 'token_hex', return_value='0123456789'), \
+                patch.object(setup, 'provision_cli', side_effect=[{'ready': False}, status, status]) as cli:
             self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=answers), status)
-            self.assertEqual(cli.call_args_list[1].args[-1], {'username': 'synthetic-admin', 'password': password,
-                             'registration_open': True, 'oidc_enabled': False})
-        self.assertEqual([secret for prompt, secret in answers.prompts if prompt in ('管理员密码：', '再次输入管理员密码：')], [True, True])
+            ((origin, username, password),) = answers.delivered
+            self.assertEqual(origin, 'https://sync.example.test')
+            self.assertRegex(password, r'^[A-Za-z0-9_-]{32}$')
+            self.assertEqual(cli.call_args_list[1].args[-1], {'username': username, 'password': password,
+                             'registration_open': True, 'oidc_enabled': False, 'initial_password': True})
+        self.assertFalse(any('密码' in prompt or '用户名' in prompt for prompt, _ in answers.prompts))
         self.assertEqual(json.loads((self.root/setup.EXTERNAL_CHOICE).read_text()), {'enabled': False})
         self.assertEqual(json.loads((self.root/setup.ADMIN_RECEIPT).read_text()), {'account_id': account})
         for path in self.root.rglob('*'):
@@ -290,20 +298,31 @@ class ConsoleWizardPrivateFilesTests(unittest.TestCase):
             setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=Answers())
         self.assertEqual(cli.call_count, 1)
 
-    def test_bootstrap_password_mismatch_never_reaches_service_command(self):
+        reissued = Answers(['确认重发'])
+        with patch.object(setup, 'provision_cli', side_effect=[status, dict(status, credential_epoch=2)]) as cli:
+            self.assertTrue(setup.reissue_admin(self.root, self.root/'compose.yml', reissued))
+            self.assertEqual(cli.call_args_list[1].args[-1]['credential_epoch'], 1)
+            self.assertNotEqual(reissued.delivered[0][2], password)
+        for info, inputs in [(status, ['n']), (dict(status, initial_password=False), [])]:
+            terminal = Answers(inputs)
+            with patch.object(setup, 'provision_cli', return_value=info) as cli:
+                self.assertFalse(setup.reissue_admin(self.root, self.root/'compose.yml', terminal))
+                self.assertFalse(terminal.delivered)
+                self.assertEqual(cli.call_count, 1)
+
+    def test_registration_cancel_does_not_create_credentials(self):
         setup.builtin_configure(self.root)
-        with patch.object(setup, 'provision_cli', return_value={'ready': False}) as cli, self.assertRaises(ValueError):
-            setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=Answers(['synthetic-admin', 'a'*12, 'b'*12]))
+        with patch.object(setup, 'provision_cli', return_value={'ready': False}) as cli, self.assertRaises(SystemExit):
+            setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=Answers(['q']))
         self.assertEqual(cli.call_count, 1)
         self.assertFalse((self.root/setup.EXTERNAL_CHOICE).exists())
 
     def test_external_bootstrap_precedes_local_account_and_retries_exact_binding(self):
         setup.builtin_configure(self.root)
         account = "12345678-1234-4234-8234-123456789abc"
-        password = "Synthetic-password$123"
         external_answers = list(self.first_answers().values)
-        answers = Answers(['synthetic-admin', password, password, 'y', 'y', *external_answers, ''])
-        status = {'ready': True, 'account_id': account}
+        answers = Answers(['y', 'y', *external_answers, ''])
+        status = {'ready': True, 'account_id': account, 'created': True, 'initial_password': True}
         commands = []
         def cli(root, compose_file, operation, data):
             commands.append(operation)
@@ -317,6 +336,7 @@ class ConsoleWizardPrivateFilesTests(unittest.TestCase):
                 return b''
             self.assertEqual(commands[-2], 'bootstrap-oidc-account')
             self.assertTrue(data['oidc_enabled'])
+            status['username'] = data['username']
             return setup.oidc.json_bytes(status)
         with patch.object(setup, 'account_cli', side_effect=cli):
             self.assertEqual(setup.bootstrap_builtin(self.root, self.root/'compose.yml', terminal=answers), status)
