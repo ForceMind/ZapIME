@@ -217,6 +217,7 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
 
     with socket.socket() as occupied, fixture_network() as gateway, wizard.proxy(
             cert, key, 'unused.example.test', None, {}, gateway, pending=True, host_port=8788):
+        occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         occupied.bind(('127.0.0.1', 8787))
         occupied.listen()
         quit_result = run_entry([(prompt, '')] + select_tunnel(stopped_before_domain),
@@ -232,6 +233,7 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
     # before its first Docker build completed. Keep the protected SQL secret
     # and installation ID, then finish the public signed release.
     with socket.socket() as occupied, fixture_network() as gateway:
+        occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         occupied.bind(('0.0.0.0', 8787))
         occupied.listen()
         install.mkdir(mode=0o700)
