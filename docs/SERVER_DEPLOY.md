@@ -8,12 +8,12 @@
 bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/server-releases/deploy/install-online.sh)
 ```
 
-[正式版 0.1.0-server.50570530411.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50570530411.1) · [原生双架构空机安装与升级验收](https://github.com/ForceMind/ZapIME/actions/runs/50570530411)。上方入口与正式版 `install.sh` 相同，SHA-256 为 `fc2d79d822888377d91dd63ddb712f5f4693e9d12f9f8568f12744cc129d35d7`。初始脚本来自官方 GitHub，公共下载默认通过 gh-proxy.com 加速。下载失败自动重试并回源，签名或摘要不匹配就停止。需要直接从 GitHub 下载时在命令末尾加 ` --direct`。请勿从第三方代理直接执行未经独立核对的入口。
+[正式版 0.1.0-server.50616950326.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50616950326.1) · [原生双架构空机安装与升级验收](https://github.com/ForceMind/ZapIME/actions/runs/50616950326)。上方入口与正式版 `install.sh` 相同，SHA-256 为 `6f62264a42a5a93050dfd1a9dc90b258f0b6efd691a4335b3309a522cf74e6cf`。初始脚本来自官方 GitHub，公共下载默认通过 gh-proxy.com 加速。下载失败自动重试并回源，签名或摘要不匹配就停止。需要直接从 GitHub 下载时在命令末尾加 ` --direct`。请勿从第三方代理直接执行未经独立核对的入口。
 
-如果之前在 Git 拉取或 `go mod download` 阶段停止，保留 `/opt/zapime` 并直接执行上方命令。缺少 `current` 且仍有 `deployment-state/installing` 的受管首装会复用原有配置。已经运行的其他版本、临时签名版本不能当成空机覆盖。请不要删除旧目录或签名标记。
+如果之前在 Git 拉取、`go mod download` 或绑定 8787 端口时停止，保留 `/opt/zapime` 并直接执行上方命令。缺少 `current` 且仍有 `deployment-state/installing` 的受管首装会复用原有配置。已经运行的其他版本、临时签名版本不能当成空机覆盖。请不要删除旧目录或签名标记。
 
-1. 等待出现「本地服务已启动」。默认使用服务器上的 PostgreSQL。看到端口后，在 HTTPS 接入方式一栏按回车选择 tunnel。此时业务接口暂不可用。
-2. 在 Cloudflare Tunnel 中配置公开主机名。连接器与服务在同一宿主机网络时，选择 HTTP，服务地址填 `127.0.0.1:8787`。容器独立网络的 127.0.0.1 指向容器自身，请使用宿主机上的连接器或宿主机网络。保留整站路径，尤其是 `/healthz`、`/.well-known/`、`/console/` 和 `/v1/`。不用向公网开放 8787。
+1. 端口默认 8787，遇到占用会推荐下一个可用端口。按回车接受，或输入 1 到 65535 的空闲端口。若启动前端口被抢占，保留现场重跑。等待出现「本地服务已启动」。默认使用服务器上的 PostgreSQL。看到端口后，在 HTTPS 接入方式一栏按回车选择 tunnel。此时业务接口暂不可用。
+2. 在 Cloudflare Tunnel 中配置公开主机名。连接器与服务在同一宿主机网络时，选择 HTTP，服务地址按向导实际输出填写，例如 `127.0.0.1:8788`。容器独立网络的 127.0.0.1 指向容器自身，请使用宿主机上的连接器或宿主机网络。保留整站路径，尤其是 `/healthz`、`/.well-known/`、`/console/` 和 `/v1/`。不用向公网开放该端口。安装后可运行 `sudo zapime status` 查看地址，升级自动沿用。
 3. 配好隧道后回到 SSH 按回车，输入域名，例如 `sync.example.com`，省略协议、端口和路径。向导核对 HTTPS 与本机标识。失败时可检查路由后重填。提示可退出时输入 q，再运行同一命令续装。域名核验通过后会固定为账号服务地址。
 4. 设置内置管理员用户名和两次密码，选择是否开放注册。用户名为 3–64 个英文字母、数字或 `._-`，首位为字母或数字。密码为 12–128 个字符。默认关闭注册。S7 通用客户端无需 OIDC 或签名指纹。外部身份提供方和旧版 App Link 可分别用入口参数 `--external-oidc` 和 `--android-signer` 配置。
 5. 在 `https://你的域名/console/admin/` 登录管理员，看到用户目录后回到 SSH 按回车，确认「管理员登录 [通过]」。用户中心在 `/console/`。关闭注册时可由管理员创建用户并单独交付一次性设密链接。同版本重跑保留原管理员和密钥。
@@ -56,7 +56,7 @@ sudo zapime update
 操作者在自己的 Cloudflare 和身份服务中准备域名、私有 R2 桶、读写凭据和兼容的 OIDC 客户端。向导计算回调地址，读取公开身份配置，引导绑定首位管理员。终端只需要运行安装命令，敏感值按提示输入。
 
 - 选择 Caddy 时，由安装器启动本机反代，使用域名和入站 80/443。
-- 选择 Tunnel 时，在 Cloudflare 将同步主机名映射到宿主机 `http://127.0.0.1:8787`。已有连接器可以复用。空白机可在向导中隐藏输入远程托管的连接器 token，安装器用固定摘要的官方镜像启动 `zapime-tunnel`。token 由 root 和连接器读取，位于 `/opt/zapime/tunnel/token`，更换服务器时使用 Cloudflare 提供的正式凭据。[Cloudflare 连接器凭据说明](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/#token-file)
+- 选择 Tunnel 时，在 Cloudflare 将同步主机名映射到向导显示的宿主机地址，例如 `http://127.0.0.1:8788`。已有连接器可以复用。空白机可在向导中隐藏输入远程托管的连接器 token，安装器用固定摘要的官方镜像启动 `zapime-tunnel`。token 由 root 和连接器读取，位于 `/opt/zapime/tunnel/token`，更换服务器时使用 Cloudflare 提供的正式凭据。[Cloudflare 连接器凭据说明](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/#token-file)
 - 向导会给出用户中心和管理后台的 HTTPS 地址。首次从后台登录并看到用户目录后，回到同一 SSH 窗口继续。向导同时检查有效会话和用户目录审计，再显示 `Console login [PASS]`。从提示处按 `q` 可退出并保留已装服务，执行同一命令继续核对。
 
 2026-11-27，Ubuntu amd64 runner 从空安装目录验证了安装器 `bd29e73` 的下载、SHA-256 校验、首装和重复执行。隔离容器使用真实 PostgreSQL 和 MinIO。测试先核对向导写入合成 R2 参数，再在 CI 专用适配器中接入 MinIO。HTTPS 走仅监听回环和 Docker 私有接口的代理。合成 OIDC 完成 PKCE 回调并返回真实后台会话，管理员目录返回 200 且写入审计。复跑验证配置、主密钥、账号及设备数量一致。CI 预装 Docker。实际 R2、Cloudflare Tunnel 边缘连接、上海域名和正式 OIDC 由部署现场核对。 [通过的服务器 CI](https://github.com/ForceMind/ZapIME/actions/runs/46042769879/job/140654531351) · [草稿 PR #131](https://github.com/ForceMind/ZapIME/pull/131)
