@@ -8,7 +8,7 @@
 bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/server-releases/deploy/install-online.sh)
 ```
 
-[正式版 0.1.0-server.50616950326.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50616950326.1) · [原生双架构空机安装与升级验收](https://github.com/ForceMind/ZapIME/actions/runs/50616950326)。上方入口与正式版 `install.sh` 相同，SHA-256 为 `6f62264a42a5a93050dfd1a9dc90b258f0b6efd691a4335b3309a522cf74e6cf`。初始脚本来自官方 GitHub，公共下载默认通过 gh-proxy.com 加速。下载失败自动重试并回源，签名或摘要不匹配就停止。需要直接从 GitHub 下载时在命令末尾加 ` --direct`。请勿从第三方代理直接执行未经独立核对的入口。
+[正式版 0.1.0-server.50645154283.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50645154283.1) · [原生双架构空机安装与升级验收](https://github.com/ForceMind/ZapIME/actions/runs/50645154283)。上方入口与正式版 `install.sh` 相同，SHA-256 为 `3994f3a9fd5ac6c59290115cd8159b14c4971598892a8f0c9a22077b6022ff92`。初始脚本来自官方 GitHub，公共下载默认通过 gh-proxy.com 加速。下载失败自动重试并回源，签名或摘要不匹配就停止。需要直接从 GitHub 下载时在命令末尾加 ` --direct`。请勿从第三方代理直接执行未经独立核对的入口。
 
 如果之前在 Git 拉取、`go mod download` 或绑定 8787 端口时停止，保留 `/opt/zapime` 并直接执行上方命令。缺少 `current` 且仍有 `deployment-state/installing` 的受管首装会复用原有配置。已经运行的其他版本、临时签名版本不能当成空机覆盖。请不要删除旧目录或签名标记。
 

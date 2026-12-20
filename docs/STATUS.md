@@ -1,5 +1,7 @@
 # ZapIME 项目执行状态
 
+**2026-12-20 · 管理员自动生成** `4318751` 已通过[标准验收](https://github.com/ForceMind/ZapIME/actions/runs/50645136917)与[双架构验收及签名发布](https://github.com/ForceMind/ZapIME/actions/runs/50645154283)。真实浏览器覆盖首次改名改密、冲突、重新登录及日常修改。PostgreSQL 验证重发与改密互斥及旧账号 9 → 10 迁移。隔离安装验证填域名后在注册选项中断，保留配置、主密钥、原数据卷、域名和端口继续，自动核验登录。正式版 0.1.0-server.50645154283.1 已核对公开入口、签名和双架构摘要。[安装及重发说明](SERVER_DEPLOY.md)。未操作上海服务器。
+
 **2026-12-20 · 端口冲突续装** `ee15863` 实现宿主机选端口。前两轮分别遇到测试代理 443 和测试监听 8787 绑定失败，未发布。`93bb9cf` 调整测试套接字复用后，[标准验收](https://github.com/ForceMind/ZapIME/actions/runs/50616932550)与[双架构发布](https://github.com/ForceMind/ZapIME/actions/runs/50616950326)通过。实际监听 8787 后推荐 8788，拒绝非法和占用端口，手动 18787 在升级及中断恢复后保留。正式版 0.1.0-server.50616950326.1 已回读公开签名和入口。[原安装命令](SERVER_DEPLOY.md)可继续使用，上海服务器待用户执行。
 
 **2026-12-20 · 服务端正式发布** [PR #149](https://github.com/ForceMind/ZapIME/pull/149) 的 `66fa1a3` 已通过[标准验收](https://github.com/ForceMind/ZapIME/actions/runs/50570556311)及[原生双架构安装、升级与发布验收](https://github.com/ForceMind/ZapIME/actions/runs/50570530411)。[正式包 0.1.0-server.50570530411.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50570530411.1) 已公开，六个资产与签名清单均已核对。国内加速下载 amd64 195728160 字节、arm64 188043770 字节，重试后两份 SHA-256 均匹配。正式公钥 SHA-256 为 `fbf362685a57980367f82121cfc98a4537472f0748ba011980aeeb4e5de37536`。两架构在隔离 Docker 环境使用合成密钥、临时下载替身和真实镜像验证空机、源码安装中断现场续装、受损包拒绝、同版不重装、升级中断后恢复和词库解密。正式版本使用同一运行包与镜像重新签名。正式入口已按资产原字节保存到 `deploy/install-online.sh`。上海主机、真实隧道和 R2 未操作，见[安装步骤](SERVER_DEPLOY.md)。

@@ -6,7 +6,7 @@
 release_main() {
   set -Eeuo pipefail
   umask 077
-  local version='0.1.0-server.50616950326.1' key_hash='fbf362685a57980367f82121cfc98a4537472f0748ba011980aeeb4e5de37536'
+  local version='0.1.0-server.50645154283.1' key_hash='fbf362685a57980367f82121cfc98a4537472f0748ba011980aeeb4e5de37536'
   local root=/opt/zapime update=0 direct=0
   local -a wizard_args=()
   while (( $# )); do
