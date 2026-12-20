@@ -533,6 +533,74 @@ small,.muted {
   flex-wrap:wrap;
 }
 
+.initial-account-banner {
+  padding:18px 24px;
+  border-radius:12px;
+  margin-bottom:24px;
+  color:var(--purple-dark);
+  background:var(--purple-soft);
+}
+
+.initial-account-banner p {
+  margin:5px 0 0;
+}
+
+.admin-credentials-card {
+  padding:28px 32px;
+}
+
+.admin-credentials-heading {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:16px;
+  margin-bottom:24px;
+}
+
+.admin-local-badge {
+  color:var(--green);
+  background:#e9f6ef;
+  border-radius:20px;
+  padding:4px 14px;
+  white-space:nowrap;
+  font-size:13px;
+}
+
+.admin-credentials-grid {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:18px 28px;
+}
+
+.admin-credentials-grid input[aria-invalid="true"] {
+  border-color:var(--danger);
+}
+
+.admin-credentials-actions {
+  border-top:1px solid var(--line);
+  padding-top:24px;
+  justify-content:flex-end;
+}
+
+.initial-password-command {
+  padding:14px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--purple-soft);
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+
+@media(max-width:650px) {
+  .admin-credentials-card {
+    padding:20px;
+  }
+  .admin-credentials-grid {
+    grid-template-columns:minmax(0,1fr);
+    gap:5px;
+  }
+}
+
 .storage-card {
   padding:24px;
   margin-bottom:20px;

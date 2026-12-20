@@ -32,7 +32,7 @@ func TestBuiltinBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	pw, _ := randomConsoleSecret()
-	if _, err := s.BootstrapLocalAdmin(context.Background(), api.local.issuer, "fixtureadmin", pw, true, false); err != nil {
+	if _, created, err := s.BootstrapInitialLocalAdmin(context.Background(), api.local.issuer, "fixtureadmin", pw, true, false); err != nil || !created {
 		t.Fatal(err)
 	}
 	pin := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
@@ -54,7 +54,9 @@ func TestBuiltinBrowser(t *testing.T) {
 	defer receiver.Close()
 	callback := receiver.URL + "/callback"
 	q := url.Values{"response_type": {"code"}, "client_id": {nativeClient}, "redirect_uri": {callback}, "scope": {"openid zapime.device_enrollment"}, "resource": {srv.URL}, "state": {state}, "code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(consoleHash(verifier))}}
-	input, _ := json.Marshal(map[string]string{"origin": srv.URL, "start": srv.URL + "/console/auth/authorize?" + q.Encode(), "pin": base64.StdEncoding.EncodeToString(pin[:]), "pw": pw})
+	newAdminPassword, _ := randomConsoleSecret()
+	laterAdminPassword, _ := randomConsoleSecret()
+	input, _ := json.Marshal(map[string]string{"origin": srv.URL, "start": srv.URL + "/console/auth/authorize?" + q.Encode(), "pin": base64.StdEncoding.EncodeToString(pin[:]), "pw": pw, "newAdminPassword": newAdminPassword, "laterAdminPassword": laterAdminPassword})
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "consoleweb/browser.cjs")

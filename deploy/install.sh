@@ -491,7 +491,7 @@ else
       sleep "$((attempt * 2))"
     done
     # Generated from the runtime inputs listed in the install smoke test.
-    expected=bef2633d9653dbc8efb001fff05815cae16f627ffc08ea1b66e0af123e8ebec7
+    expected=14e1056cb3d66beb79a2aff013250771efec8dd625a7f70093ac1cca3f07d801
     if ! printf '%s  %s\n' "$expected" "$archive" | sha256sum -c - >/dev/null; then
       rm -f -- "$archive"
       rmdir "$staging"
@@ -769,10 +769,14 @@ if (( wizard )); then
 fi
 if [[ -n $restore ]]; then bash "$release/services/sync/restore.sh" "$restore"; fi
 if (( wizard )); then
-  printf '\n创建首位本地管理员。\n' >&3
+  printf '\n检查首位本地管理员，首次创建时将自动生成登录信息。\n' >&3
   bootstrap_args=()
   (( ! external_oidc )) || bootstrap_args+=(--external-oidc)
-  python3 -I "$release/deploy/console_setup.py" "$root" --bootstrap-admin "$release/services/sync/compose.yml" "${console_args[@]}" "${bootstrap_args[@]}" <&3 >&3
+  python3 -I "$release/deploy/console_setup.py" "$root" --bootstrap-admin "$release/services/sync/compose.yml" "${console_args[@]}" "${bootstrap_args[@]}" <&3 >&3 || {
+    result=$?
+    if [[ $result == 2 ]]; then echo "已暂停，重跑同一命令可继续。" >&3; fi
+    exit "$result"
+  }
 elif [[ -f $root/oidc/binding.json ]]; then
   case $(cat "$root/oidc/binding-mode") in
     bootstrap) bind=bootstrap-oidc-account ;;
@@ -1000,7 +1004,9 @@ if (( wizard )); then
         JOIN zapime_devices d ON d.id=s.device_id AND d.account_id=s.account_id AND d.token_hash=s.device_token_hash
         JOIN zapime_accounts a ON a.id=s.account_id
         JOIN zapime_oidc_subjects b ON b.account_id=s.account_id AND b.issuer=s.issuer AND b.subject=s.subject
+        JOIN zapime_local_accounts u ON u.account_id=s.account_id
         WHERE s.account_id='$admin_account' AND s.expires_at>clock_timestamp()
+          AND NOT u.initial_password AND u.is_admin
           AND a.disabled_at IS NULL AND d.revoked_at IS NULL AND d.expires_at>clock_timestamp()
           AND EXISTS(
             SELECT 1 FROM zapime_console_audit l
@@ -1011,10 +1017,15 @@ if (( wizard )); then
       )" ) || return 1
     [[ $result == t ]]
   }
+  printf '请打开管理后台。首次登录请修改初始密码，再登录进入用户管理。验证完成后自动结束。\n' >&3
+  printf '输入 q 回车可退出等待。若遗失初始密码，退出后执行 sudo zapime reissue-admin。\n' >&3
+  deadline=$((SECONDS+900))
   until admin_session_ready; do
-    printf '请打开管理后台，用已绑定的首位管理员账号完成一次登录，然后回到此窗口。\n' >&3
-    read -r -p '管理员登录后按回车继续（输入 q 退出）：' again <&3 || again=q
-    [[ $again != q ]] || { echo '管理员登录 [待核验] 可再次执行同一命令继续检查。' >&2; exit 2; }
+    if (( SECONDS >= deadline )); then again=q
+    elif read -r -t 3 again <&3; then :
+    elif (( $? <= 128 )); then again=q
+    else continue; fi
+    [[ $again != q ]] || { echo '管理员登录 [待核验] 服务已运行，可重跑同一命令继续检查。' >&3; exit 2; }
   done
   printf '\n安装成功，管理员登录 [通过]\n管理后台：%s\n用户中心：%s\n运维命令：sudo zapime status / doctor / backup\n' "$admin_url" "$user_url" >&3
 fi

@@ -176,12 +176,23 @@ func (api *API) localRequest(ctx context.Context, w http.ResponseWriter, r *http
 			}
 			a, e = s.RegisterLocalAccount(ctx, l.issuer, in.Username, in.Email, in.Password)
 		} else {
-			a, e = s.AuthenticateLocal(ctx, l.issuer, in.Login, in.Password, source)
+			a, e = s.authenticateLocal(ctx, l.issuer, in.Login, in.Password, source)
 		}
 		if e != nil {
 			return e
 		}
+		if a.InitialPassword {
+			if op != "login" || in.Request != "" {
+				return ErrUnauthorized
+			}
+			// The initial password only proves access to the first-change
+			// screen. It may not create a session or a device login proof.
+			write(w, 200, map[string]any{"ok": true, "initial_password": true, "username": a.Username})
+			return nil
+		}
 		return api.finishLocal(ctx, w, r, in.Request, a)
+	case "complete-initial":
+		e = s.CompleteInitialLocalAdmin(ctx, l.issuer, in.Login, in.Username, in.Password, in.NewPassword, source)
 	case "forgot":
 		if l.mailURL == "" {
 			return ErrForbidden
@@ -208,6 +219,11 @@ func (api *API) localRequest(ctx context.Context, w http.ResponseWriter, r *http
 		switch op {
 		case "change":
 			e = s.ChangeLocalPassword(ctx, actor.AccountID, in.Password, in.NewPassword, source)
+			if e == nil {
+				consoleSetCookie(w, consoleCookie, "", -1)
+			}
+		case "admin-credentials":
+			e = s.ChangeLocalAdminCredentials(ctx, actor, in.Username, in.Password, in.NewPassword, source)
 			if e == nil {
 				consoleSetCookie(w, consoleCookie, "", -1)
 			}

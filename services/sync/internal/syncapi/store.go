@@ -39,7 +39,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err = tx.QueryRowContext(ctx, `SELECT version FROM zapime_schema WHERE id=1`).Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > 9 {
+	if version < 1 || version > 10 {
 		return errors.New("unsupported_database_version")
 	}
 	_, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS zapime_accounts(
@@ -116,7 +116,7 @@ func (s *Store) Migrate(ctx context.Context) error {
         expires_at timestamptz NOT NULL, PRIMARY KEY(issuer,token_id));
         CREATE INDEX IF NOT EXISTS zapime_oidc_token_uses_account ON zapime_oidc_token_uses(account_id,expires_at);
         ALTER TABLE zapime_schema ADD COLUMN IF NOT EXISTS device_revoke_issued_after timestamptz;
-        UPDATE zapime_schema SET version=9,device_revoke_issued_after=CASE WHEN version=6 AND device_revoke_issued_after IS NULL
+        UPDATE zapime_schema SET version=10,device_revoke_issued_after=CASE WHEN version=6 AND device_revoke_issued_after IS NULL
             THEN date_trunc('second',clock_timestamp()) ELSE device_revoke_issued_after END WHERE id=1`); err != nil {
 		return err
 	}

@@ -19,14 +19,15 @@ var (
 )
 
 type LocalAccount struct {
-	AccountID     string
-	Username      string
-	Issuer        string
-	Subject       string
-	Email         string
-	EmailVerified bool
-	Admin         bool
-	Epoch         int64
+	AccountID       string
+	Username        string
+	Issuer          string
+	Subject         string
+	Email           string
+	EmailVerified   bool
+	Admin           bool
+	Epoch           int64
+	InitialPassword bool
 }
 
 // Local identity bindings refer to the existing account UUID. Unverified
@@ -41,6 +42,7 @@ func migrateLocalAccounts(ctx context.Context, tx *sql.Tx) error {
 		is_admin boolean NOT NULL DEFAULT false,
 		password_hash text CHECK(octet_length(password_hash)<=256),
 		credential_epoch bigint NOT NULL DEFAULT 1 CHECK(credential_epoch>0));
+	ALTER TABLE zapime_local_accounts ADD COLUMN IF NOT EXISTS initial_password boolean NOT NULL DEFAULT false;
 	CREATE UNIQUE INDEX IF NOT EXISTS zapime_local_email_verified ON zapime_local_accounts(email) WHERE email_verified;
 	CREATE TABLE IF NOT EXISTS zapime_local_settings(
 		id integer PRIMARY KEY CHECK(id=1),
@@ -113,10 +115,10 @@ func normalizeLocalLogin(value string) (string, bool, error) {
 	return username, false, err
 }
 
-const localAccountFields = `l.account_id::text,l.username,l.issuer,l.email,l.email_verified,l.is_admin,l.credential_epoch`
+const localAccountFields = `l.account_id::text,l.username,l.issuer,l.email,l.email_verified,l.is_admin,l.credential_epoch,l.initial_password`
 
 func localAccountScan(a *LocalAccount) []any {
-	return []any{&a.AccountID, &a.Username, &a.Issuer, &a.Email, &a.EmailVerified, &a.Admin, &a.Epoch}
+	return []any{&a.AccountID, &a.Username, &a.Issuer, &a.Email, &a.EmailVerified, &a.Admin, &a.Epoch, &a.InitialPassword}
 }
 
 func (s *Store) LocalAccountByID(ctx context.Context, accountID string) (LocalAccount, error) {
@@ -187,57 +189,74 @@ func insertLocalAccount(ctx context.Context, tx *sql.Tx, issuer, username, email
 // internal administrator on an existing OIDC installation, but never attaches
 // a password to an existing account by matching a name or email.
 func (s *Store) BootstrapLocalAdmin(ctx context.Context, issuer, username, password string, registrationOpen, oidcEnabled bool) (LocalAccount, error) {
+	a, _, err := s.bootstrapLocalAdmin(ctx, issuer, username, password, registrationOpen, oidcEnabled, false)
+	return a, err
+}
+
+// BootstrapInitialLocalAdmin reports whether this request actually created the
+// administrator so a concurrent installer cannot display unused credentials.
+func (s *Store) BootstrapInitialLocalAdmin(ctx context.Context, issuer, username, password string, registrationOpen, oidcEnabled bool) (LocalAccount, bool, error) {
+	return s.bootstrapLocalAdmin(ctx, issuer, username, password, registrationOpen, oidcEnabled, true)
+}
+
+func (s *Store) bootstrapLocalAdmin(ctx context.Context, issuer, username, password string, registrationOpen, oidcEnabled, initialPassword bool) (LocalAccount, bool, error) {
 	username, err := normalizeLocalUsername(username)
 	if err != nil || !validLocalPassword(password) {
-		return LocalAccount{}, ErrInvalid
+		return LocalAccount{}, false, ErrInvalid
 	}
 	id, err := s.LocalAdminStatus(ctx)
 	if err != nil {
-		return LocalAccount{}, err
+		return LocalAccount{}, false, err
 	}
 	if id != "" {
 		a, err := s.LocalAccountByID(ctx, id)
 		if err != nil {
-			return LocalAccount{}, err
+			return LocalAccount{}, false, err
 		}
-		if a.Username != username || a.Issuer != issuer || !a.Admin {
-			return LocalAccount{}, ErrForbidden
+		if (!initialPassword && a.Username != username) || a.Issuer != issuer || !a.Admin {
+			return LocalAccount{}, false, ErrForbidden
 		}
-		return a, nil
+		return a, false, nil
 	}
 	hash, err := localPasswordHash(ctx, password)
 	if err != nil {
-		return LocalAccount{}, err
+		return LocalAccount{}, false, err
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return LocalAccount{}, err
+		return LocalAccount{}, false, err
 	}
 	defer tx.Rollback()
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(bootstrap_account::text,'') FROM zapime_local_settings WHERE id=1 FOR UPDATE`).Scan(&id); err != nil {
-		return LocalAccount{}, err
+		return LocalAccount{}, false, err
 	}
 	if id != "" {
 		a, err := readLocalAccount(ctx, tx, id)
 		if err != nil {
-			return LocalAccount{}, err
+			return LocalAccount{}, false, err
 		}
-		if a.Username != username || a.Issuer != issuer || !a.Admin {
-			return LocalAccount{}, ErrForbidden
+		if (!initialPassword && a.Username != username) || a.Issuer != issuer || !a.Admin {
+			return LocalAccount{}, false, ErrForbidden
 		}
-		return a, tx.Commit()
+		return a, false, tx.Commit()
 	}
 	a, err := insertLocalAccount(ctx, tx, issuer, username, "", hash, true)
 	if err != nil {
-		return LocalAccount{}, err
+		return LocalAccount{}, false, err
+	}
+	if initialPassword {
+		if _, err = tx.ExecContext(ctx, `UPDATE zapime_local_accounts SET initial_password=true WHERE account_id=$1`, a.AccountID); err != nil {
+			return LocalAccount{}, false, err
+		}
+		a.InitialPassword = true
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE zapime_local_settings SET bootstrap_account=$1,registration_enabled=$2,oidc_enabled=$3 WHERE id=1`, a.AccountID, registrationOpen, oidcEnabled); err != nil {
-		return LocalAccount{}, err
+		return LocalAccount{}, false, err
 	}
 	if err = auditLocalAccount(ctx, tx, a, "account.bootstrap"); err != nil {
-		return LocalAccount{}, err
+		return LocalAccount{}, false, err
 	}
-	return a, tx.Commit()
+	return a, true, tx.Commit()
 }
 
 func (s *Store) RegisterLocalAccount(ctx context.Context, issuer, username, email, password string) (LocalAccount, error) {
@@ -311,9 +330,13 @@ func checkLocalEpochTx(ctx context.Context, tx *sql.Tx, issuer, subject string, 
 }
 
 func queryLocalEpoch(ctx context.Context, q localQueryRow, issuer, subject string, epoch int64) error {
+	return queryLocalCredentialEpoch(ctx, q, issuer, subject, epoch, false)
+}
+
+func queryLocalCredentialEpoch(ctx context.Context, q localQueryRow, issuer, subject string, epoch int64, initialPassword bool) error {
 	var live bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM zapime_local_accounts l JOIN zapime_accounts a ON a.id=l.account_id
-	WHERE l.issuer=$1 AND l.account_id=$2 AND l.credential_epoch=$3 AND l.password_hash IS NOT NULL AND a.disabled_at IS NULL)`, issuer, subject, epoch).Scan(&live)
+	WHERE l.issuer=$1 AND l.account_id=$2 AND l.credential_epoch=$3 AND l.password_hash IS NOT NULL AND a.disabled_at IS NULL AND l.initial_password=$4)`, issuer, subject, epoch, initialPassword).Scan(&live)
 	if err != nil {
 		return err
 	}
@@ -337,7 +360,7 @@ func requireLocalAdmin(ctx context.Context, tx *sql.Tx, actor ConsoleActor) erro
 	// External administrators have already been authenticated against the
 	// operator's pinned issuer/subject policy by consoleActor.
 	var admin bool
-	err := tx.QueryRowContext(ctx, `SELECT is_admin FROM zapime_local_accounts WHERE account_id=$1 AND issuer=$2`, actor.AccountID, actor.Issuer).Scan(&admin)
+	err := tx.QueryRowContext(ctx, `SELECT is_admin AND NOT initial_password FROM zapime_local_accounts WHERE account_id=$1 AND issuer=$2`, actor.AccountID, actor.Issuer).Scan(&admin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

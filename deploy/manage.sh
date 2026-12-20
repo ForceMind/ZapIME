@@ -83,6 +83,9 @@ doctor() {
 }
 
 case "$action" in
+  reissue-admin)
+    [[ $# == 1 ]] || exit 2
+    python3 -I "$root/current/deploy/console_setup.py" "$root" --reissue-admin "$COMPOSE_FILE" </dev/tty >/dev/tty ;;
   status) show_status ;;
   doctor) doctor ;;
   update)
@@ -122,5 +125,5 @@ case "$action" in
   recover-device)
     [[ $# == 2 ]] || { echo '用法：zapime recover-device device-uuid' >&2; exit 1; }
     "${compose[@]}" run --rm --no-deps -T sync recover-device "$2" ;;
-  *) echo '用法：zapime {status|doctor|logs|update [--direct]|start|stop|backup [file]|restore file|restore-objects file|verify-objects|check-storage|recover-device uuid}' >&2; exit 1 ;;
+  *) echo '用法：zapime {status|doctor|logs|reissue-admin|update [--direct]|start|stop|backup [file]|restore file|restore-objects file|verify-objects|check-storage|recover-device uuid}' >&2; exit 1 ;;
 esac

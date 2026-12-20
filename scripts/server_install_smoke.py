@@ -349,7 +349,7 @@ def main():
             api('PUT', '/v1/key-descriptor', legacy_owner['token'], json.loads(legacy_descriptor.read_text()))
             legacy_first = api('POST', '/v1/changes', legacy_owner['token'], json.loads(legacy_packet.read_text()))
             command('bash', '-c', upgrade_line, cwd=delivery)
-            assert '数据库版本：9' in command('/usr/local/bin/zapime', 'status', capture=True)
+            assert '数据库版本：10' in command('/usr/local/bin/zapime', 'status', capture=True)
             migrated = api('GET', '/v1/changes?after=0', legacy_owner['token'])
             assert migrated['changes'] == [legacy_first]
             page.write_text(json.dumps(legacy_first))
@@ -359,7 +359,7 @@ def main():
                            'sync', 'verify-objects']
             assert command(*old_command, check=False).returncode != 0
             assert api('GET', '/v1/changes?after=0', legacy_owner['token'])['head'] == 1
-            print('PASS packaged one-line upgrade: launcher digest enforced; schema4 to schema9 migrated original encrypted record; downgrade rejected', flush=True)
+            print('PASS packaged one-line upgrade: launcher digest enforced; schema4 to schema10 migrated original encrypted record; downgrade rejected', flush=True)
             if preview_output is not None:
                 cleanup()
                 metadata = {

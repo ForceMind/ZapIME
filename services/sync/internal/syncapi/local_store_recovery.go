@@ -129,6 +129,9 @@ func (s *Store) LocalAdminReset(ctx context.Context, actor ConsoleActor, target 
 	if err != nil {
 		return "", err
 	}
+	if a.InitialPassword {
+		return "", ErrForbidden
+	}
 	token, err := issueLocalTokenTx(ctx, tx, a, localResetToken)
 	if err != nil {
 		return "", err
@@ -166,6 +169,9 @@ func (s *Store) ConsumeLocalPasswordReset(ctx context.Context, token, newPasswor
 	a, err = lockLocalToken(ctx, tx, a, digest, localResetToken)
 	if err != nil {
 		return err
+	}
+	if a.InitialPassword {
+		return ErrForbidden
 	}
 	if err = changeLocalPasswordTx(ctx, tx, a, hash, "account.password-reset"); err != nil {
 		return err

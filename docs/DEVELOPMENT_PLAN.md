@@ -4,7 +4,7 @@
 
 [管理员账号效果图](design/admin-first-login.png)已确认。首次部署随机生成用户名及密码，终端不要求手填，不写入普通日志。首登前中断可续装，已有账号不重置。保留开放注册选择。后台可修改本人的登录名及密码，不更换账号 ID。图中账号为示例。
 
-[四页交互线稿](design/admin-first-login-flow.pdf)待交互确认，已逐页检查导出。拟定流程为[自动生成](design/admin-first-login-01.png) → [首次登录](design/admin-first-login-02.png) → [设置新密码及可选改名](design/admin-first-login-03.png) → [重新登录与日常修改](design/admin-first-login-04.png)。建议首次必须改密，凭据丢失时仅允许服务器管理员在首次改密前明确确认重发。确认后再实施和验收。当前已发布入口仍使用旧流程。
+[四页交互线稿](design/admin-first-login-flow.pdf)交互已确认。流程为[自动生成](design/admin-first-login-01.png) → [首次登录](design/admin-first-login-02.png) → [设置新密码及可选改名](design/admin-first-login-03.png) → [重新登录与日常修改](design/admin-first-login-04.png)。首次必须改密，凭据丢失时仅允许服务器管理员在首次改密前明确确认重发。已审查首登权限、续装和升级边界。已接入终端自动生成、首登前重发和中断续装测试。服务已接入管理员首登限制、原账号升级保护和改名改密，后台页面及浏览器测试已接入。待 Actions 双架构验收，再签名发布并回读入口。
 
 ## 服务端端口冲突修复
 

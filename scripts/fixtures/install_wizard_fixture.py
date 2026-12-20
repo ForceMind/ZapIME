@@ -145,6 +145,35 @@ LOCAL_PASSWORD = 'WizardSynthetic-Password123!'
 APK_SIGNER = '12' * 32
 
 
+def complete_generated_admin(cert, origin, credentials):
+    """Exercise the first login without ever exposing the generated credentials."""
+    username, password = credentials
+    assert re.fullmatch(r'admin_[0-9a-f]{10}', username)
+    assert re.fullmatch(r'[A-Za-z0-9_-]{32}', password)
+    opener = browser(cert)
+    headers = {'Origin': origin, 'Content-Type': 'application/json'}
+    initial = {'login': username, 'password': password}
+    status, response_headers, body = browser_request(
+        opener, origin + '/console/api/local/login', json.dumps(initial).encode(), headers)
+    response = json.loads(body)
+    assert status == 200 and response.get('ok') is True and response.get('initial_password') is True
+    assert response.get('username') == username and not response_headers.get_all('Set-Cookie')
+    assert browser_request(opener, origin + '/console/api/session')[0] == 401
+    assert browser_request(opener, origin + '/console/api/admin/accounts')[0] in (400, 401, 403)
+    status, _, body = browser_request(
+        opener, origin + '/console/api/local/native-login', json.dumps(initial).encode(), headers)
+    assert status in (400, 401, 403, 409), 'initial password must not grant native identity'
+    changed = dict(initial, username=LOCAL_USERNAME, new_password=LOCAL_PASSWORD)
+    status, _, body = browser_request(
+        opener, origin + '/console/api/local/complete-initial', json.dumps(changed).encode(), headers)
+    assert status == 200 and json.loads(body).get('ok') is True
+    assert browser_request(opener, origin + '/console/api/session')[0] == 401
+    # The first login and the setup response may not confer a reusable identity.
+    status, _, _ = browser_request(
+        opener, origin + '/console/api/local/login', json.dumps(initial).encode(), headers)
+    assert status in (400, 401, 403, 409)
+
+
 def local_admin_login(cert, origin, expected_account, expected_accounts, external):
     opener = browser(cert)
     status, _, _ = browser_request(opener, origin + '/console/')
@@ -283,7 +312,8 @@ def restore_local_preview(install, work, delivery, command, cleanup, env, cert, 
     print('PASS signed local account backup/restore: fresh PostgreSQL volume, same account UUID/password/key and decrypted dictionary record, browser cookie revoked and pending reset token unusable', flush=True)
 
 
-def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expected_exit=0, host_port=8787):
+def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expected_exit=0, host_port=8787,
+            expect_generated=False):
     """One controlling terminal; transcript stays bounded/private, never printed."""
     import errno
     import pty
@@ -299,6 +329,13 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expecte
     observed = set()
     prompt_index = 0
     search_from = 0
+    partial_line = b''
+    credentials = {}
+    handoff_seen = False
+    credential_patterns = {
+        'username': ('管理员用户名：'.encode(), re.compile(rb'admin_[0-9a-f]{10}')),
+        'password': ('初始密码：'.encode(), re.compile(rb'[A-Za-z0-9_-]{32}')),
+    }
     # Only fixed stage identifiers and numeric prompt indices leave the PTY.
     # Neither matched values, arbitrary installer output, nor file contents
     # are included in an error diagnostic.
@@ -321,7 +358,7 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expecte
             exit_code, ','.join(str(index) for index in sorted(item for item in observed if isinstance(item, int))),
             ','.join(name for name, _ in stage_markers if name in markers))) + '; installer line=' + line
     def read_output(wait):
-        nonlocal buffer, search_from
+        nonlocal buffer, search_from, partial_line, handoff_seen
         if not select.select([descriptor], [], [], wait)[0]:
             return False
         try:
@@ -340,7 +377,27 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expecte
         assert not any(prompt in buffer for prompt in (
             b'Cloudflare Account ID (32 hex):', b'R2 bucket name:', b'HTTPS domain (hostname only):',
             b'R2 Access Key ID:', b'R2 Secret Access Key:', b'Administrator username:',
+            '管理员密码：'.encode(), '再次输入管理员密码：'.encode(),
+            '管理员登录后按回车继续（输入 q 退出）：'.encode(),
         )), 'obsolete or untranslated wizard prompt'
+        # Track completed credential lines as they arrive. Do not retain an
+        # unbounded transcript or include generated values in diagnostics.
+        lines = (partial_line + chunk).split(b'\n')
+        partial_line = lines.pop()[-128 * 1024:]
+        for line in lines:
+            if 'password' in credentials:
+                assert credentials['password'].encode('ascii') not in line, 'initial password repeated'
+            if '管理后台 [就绪]'.encode() in line:
+                handoff_seen = True
+            for field, (label, pattern) in credential_patterns.items():
+                if line.startswith(label):
+                    value = line[len(label):].rstrip(b'\r')
+                    assert pattern.fullmatch(value), 'invalid generated credential format'
+                    assert expect_generated and field not in credentials, 'unexpected repeated credential display'
+                    assert not handoff_seen, 'credential display after login handoff'
+                    credentials[field] = value.decode('ascii')
+        if 'password' in credentials:
+            assert buffer.count(credentials['password'].encode('ascii')) <= 1, 'initial password repeated'
         markers.update(name for name, wire in stage_markers if wire in buffer)
         return True
 
@@ -364,11 +421,11 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expecte
             if 'admin-page' in markers and 'ready' not in observed:
                 observed.add('ready')
                 assert prompt_index == len(prompts), diagnosis('premature_admin')
-                ready()
-            if '管理员登录后按回车继续（输入 q 退出）：'.encode() in buffer and 'login' not in observed:
-                assert 'ready' in observed
-                observed.add('login')
-                os.write(descriptor, b'\n')
+                if expect_generated:
+                    assert set(credentials) == {'username', 'password'}, 'missing generated credentials'
+                    ready((credentials['username'], credentials['password']))
+                else:
+                    ready()
             finished, state = os.waitpid(pid, os.WNOHANG)
             if finished:
                 exited = True
@@ -381,6 +438,8 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expecte
                 assert prompt_index == len(prompts), diagnosis('missing_prompts')
                 if expected_exit == 0:
                     assert 'admin-page' in markers and 'admin-session' in markers, diagnosis('missing_completion')
+                    if expect_generated:
+                        assert 'ready' in observed and set(credentials) == {'username', 'password'}, diagnosis('missing_credentials')
                     # A repeat of an already-authenticated install can emit
                     # both markers and exit during the final PTY drain.
                     if not prompts:
@@ -694,12 +753,7 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
         assert manifest['source'] == checkout and not external
         source = checkout
         one_line = 'cd -- ' + shlex.quote(str(delivery)) + ' && ' + (delivery / 'INSTALL.txt').read_text()
-    admin_prompts = [
-        ('管理员用户名：', LOCAL_USERNAME),
-        ('管理员密码：', LOCAL_PASSWORD),
-        ('再次输入管理员密码：', LOCAL_PASSWORD),
-        ('开放用户注册？[y/N]：', 'y'),
-    ]
+    admin_prompts = [('开放用户注册？[y/N]：', 'y')]
     if external:
         admin_prompts.extend([
         ('OIDC 签发方 HTTPS 地址：', oidc['issuer']),
@@ -786,10 +840,11 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
                 assert query('SELECT count(*) FROM zapime_local_accounts') == '0'
                 return '127.0.0.1'
 
-            def username_after_domain(markers):
+            def registration_after_domain(markers):
                 assert 'https' in markers and installing.is_file()
                 assert read_local_config(install)['ZAPIME_HOST'] == '127.0.0.1'
-                return LOCAL_USERNAME
+                assert query('SELECT count(*) FROM zapime_local_accounts') == '0'
+                return 'y'
 
             def connection_prompts(tunnel_answer):
                 config = install / 'config.env'
@@ -841,12 +896,18 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
             prompts = connection_prompts(frozen_state) + [
                 ('请输入 HTTPS 访问域名（仅主机名）：', '127.0.0.2'),
                 ('请输入 HTTPS 访问域名（仅主机名）：', retry_domain),
-            ] + [('管理员用户名：', username_after_domain)] + admin_prompts[1:]
-            def ready():
+            ] + [('开放用户注册？[y/N]：', registration_after_domain)] + admin_prompts[1:]
+            initial_passwords = []
+
+            def ready(credentials):
                 assert not installing.exists() and not (install/'deployment-state/frozen').exists()
                 local = query('SELECT bootstrap_account FROM zapime_local_settings WHERE id=1')
                 assert re.fullmatch(r'[0-9a-f-]{36}', local)
                 accounts = {local}
+                initial_passwords.append(credentials[1].encode('ascii'))
+                assert query('SELECT count(*) FROM zapime_console_sessions') == '0'
+                complete_generated_admin(cert, origin, credentials)
+                assert query('SELECT bootstrap_account FROM zapime_local_settings WHERE id=1') == local
                 if external:
                     binding = json.loads((install / 'oidc/binding.json').read_text())
                     assert binding['account'] != local
@@ -863,7 +924,8 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
                     assert links[0]['target']['sha256_cert_fingerprints'] == [fingerprint]
                 else:
                     assert status in (401, 404) and not (install/'public-app-link.verified').exists()
-            observed = run_pty(one_line, test_env, prompts, ready, hidden_values=(LOCAL_PASSWORD,))
+            observed = run_pty(one_line, test_env, prompts, ready, hidden_values=(LOCAL_PASSWORD,),
+                               expect_generated=True)
             assert all(index in observed for index in range(len(prompts)))
             assert opened and not installing.exists()
             final_values = read_local_config(install)
@@ -887,6 +949,9 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
             assert sha256(master.read_bytes()).hexdigest() == receipt['sha256']
             original = {str(path): sha256(path.read_bytes()).hexdigest() for path in preserved}
             assert all(LOCAL_PASSWORD.encode() not in path.read_bytes() for path in preserved)
+            assert len(initial_passwords) == 1
+            assert all(initial_passwords[0] not in path.read_bytes() for path in preserved)
+            initial_passwords.clear()
             if delivery is not None:
                 installed_source = json.loads((install/'current/manifest.json').read_text())['source']
             elif not external:

@@ -145,7 +145,7 @@ func run() error {
 	if err != nil {
 		return errors.New("database_migration_failed")
 	}
-	if len(os.Args) == 2 && (os.Args[1] == "bootstrap-local-admin" || os.Args[1] == "local-admin-status") {
+	if len(os.Args) == 2 && (os.Args[1] == "bootstrap-local-admin" || os.Args[1] == "local-admin-status" || os.Args[1] == "reissue-local-admin") {
 		return localAdmin(store, os.Args[1])
 	}
 	if len(os.Args) == 2 && (os.Args[1] == "export-objects" || os.Args[1] == "verify-objects") {

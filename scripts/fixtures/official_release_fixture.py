@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import shlex
@@ -125,9 +126,11 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
     def expected_downloads(label, selected_version):
         return [f'{label} {selected_version} {name}' for name in filenames]
 
-    def run_entry(prompts, ready=lambda: None, expected_exit=0, host_port=8787):
+    def run_entry(prompts, ready=lambda: None, expected_exit=0, host_port=8787,
+                  expect_generated=False):
         return wizard.run_pty(command_line, test_env, prompts, ready, expected_exit=expected_exit,
-                              hidden_values=(wizard.LOCAL_PASSWORD,), host_port=host_port)
+                              hidden_values=(wizard.LOCAL_PASSWORD,), host_port=host_port,
+                              expect_generated=expect_generated)
 
     def update(check=True):
         # The runner is already root. This is the installed executable used
@@ -266,32 +269,63 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
                 assert wizard.browser_request(opener, origin + '/console/')[0] == 503
                 return ''
 
-            def ready():
+            def ready(credentials):
                 assert not (install / 'deployment-state/installing').exists()
                 account = query('SELECT bootstrap_account FROM zapime_local_settings WHERE id=1')
+                assert re.fullmatch(r'[0-9a-f-]{36}', account)
+                assert query('SELECT count(*) FROM zapime_console_sessions') == '0'
+                wizard.complete_generated_admin(cert, origin, credentials)
+                assert query('SELECT bootstrap_account FROM zapime_local_settings WHERE id=1') == account
                 sessions.append(wizard.local_admin_login(cert, origin, account, {account}, False))
+
+            def stop_after_domain(markers):
+                assert 'https' in markers and 'local-admin' not in markers
+                assert query('SELECT count(*) FROM zapime_local_accounts') == '0'
+                assert wizard.read_local_config(install)['ZAPIME_HOST'] == '127.0.0.1'
+                return 'q'
 
             transport('fallback', [version])
             prompts = [(prompt, v) for v in ('0', '65536', '8787', '18787')]
             prompts += select_tunnel(resume_tunnel) + [
                 ('请输入 HTTPS 访问域名（仅主机名）：', '127.0.0.1'),
-                ('管理员用户名：', wizard.LOCAL_USERNAME),
-                ('管理员密码：', wizard.LOCAL_PASSWORD),
-                ('再次输入管理员密码：', wizard.LOCAL_PASSWORD),
-                ('开放用户注册？[y/N]：', 'y'),
+                ('开放用户注册？[y/N]：', stop_after_domain),
             ]
-            observed = run_entry(prompts, ready, host_port=18787)
-            check_mapping(18787)
-            assert 'ready' in observed and sessions
+            stopped = run_entry(prompts, expected_exit=2, host_port=18787)
+            assert stopped == set(range(len(prompts)))
             assert trace.read_text().splitlines() == [
                 f'{label} {version} {name}' for name in filenames for label in ('proxy', 'proxy', 'direct')
             ]
+            assert (install / 'deployment-state/installing').is_file()
+            assert not (install / 'current').exists()
+            assert not (install / 'builtin/admin.json').exists()
+            assert query('SELECT count(*) FROM zapime_local_accounts') == '0'
+            prior_config = wizard.read_local_config(install)
+            prior_key = sha256((install / 'console-secrets/master.key').read_bytes()).hexdigest()
+            prior_volume = command('docker', 'volume', 'inspect', '--format',
+                                   '{{.CreatedAt}}', 'zapime_zapime-db', capture=True).strip()
+            check_mapping(18787)
+
+            # The domain has already been verified. Restart at registration;
+            # preserve the exact protected identity and existing database.
+            transport('ok', [version])
+            observed = run_entry([('开放用户注册？[y/N]：', 'y')], ready,
+                                 host_port=18787, expect_generated=True)
+            check_mapping(18787)
+            assert 'ready' in observed and sessions
+            assert trace.read_text().splitlines() == expected_downloads('proxy', version)
+            assert sha256((install / 'console-secrets/master.key').read_bytes()).hexdigest() == prior_key
+            assert command('docker', 'volume', 'inspect', '--format', '{{.CreatedAt}}',
+                           'zapime_zapime-db', capture=True).strip() == prior_volume
             current = wizard.read_local_config(install)
+            assert all(current[name] == prior_config[name] for name in
+                       ('ZAPIME_INSTALLATION_ID', 'POSTGRES_PASSWORD', 'ZAPIME_HOST',
+                        'ZAPIME_HOST_PORT', 'ZAPIME_HTTPS_MODE', 'ZAPIME_CONSOLE_ORIGIN'))
             assert current['POSTGRES_PASSWORD'] == values['POSTGRES_PASSWORD']
             assert current['ZAPIME_INSTALLATION_ID'] == values['ZAPIME_INSTALLATION_ID']
             assert (old_path / 'source-revision').read_text() == 'synthetic-old-source\n'
             assert (install / 'current').resolve() == actual_release(version)
             assert_runtime()
+            print('PASS signed first-admin resume: verified domain, port, database and protected key retained; generated credentials changed through HTTPS without terminal confirmation', flush=True)
             print('PASS official release entry: verified proxy, rejects changed manifest and archive, empty host, existing unsigned installation state resumed using direct fallback', flush=True)
 
             session = sessions[0]
