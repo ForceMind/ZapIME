@@ -69,6 +69,9 @@ def main():
     architecture = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
     if architecture is None:
         raise SystemExit('Native amd64 or arm64 runner required')
+    formal_release = os.environ.get('ZAPIME_RELEASE_BUILD') == '1'
+    if formal_release and not args.save_preview:
+        raise SystemExit('Formal release requires --save-preview')
     version = '0.1.0-runtime.1'
     preview_output = None
     if args.save_preview:
@@ -77,7 +80,8 @@ def main():
         if (os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or not runner_temp.is_absolute()
                 or not all(re.fullmatch(r'[1-9][0-9]*', value) for value in (run_id, attempt))):
             raise SystemExit('Preview output requires a dedicated GitHub-hosted run and attempt')
-        version = f'0.1.0-server-preview.{run_id}.{attempt}'
+        prefix = '0.1.0-server' if formal_release else '0.1.0-server-preview'
+        version = f'{prefix}.{run_id}.{attempt}'
         preview_output = runner_temp / 'zapime-server-preview'
     env = dict(os.environ, COMPOSE_PROJECT_NAME='zapime')
     def command(*args, capture=False, check=True, cwd=ROOT):
@@ -289,7 +293,8 @@ def main():
             first = api('POST', '/v1/changes', device['token'], json.loads(packet.read_text()))
             assert first['revision'] == 1
             later = work / 'later-version'
-            later_version = f'{version}.upgrade'
+            later_version = (f'0.1.0-server.{run_id}.{int(attempt) + 1}'
+                             if formal_release else f'{version}.upgrade')
             later_pin = command(sys.executable, str(ROOT / 'deploy/build_runtime_bundle.py'), '--version', later_version,
                                 '--architecture', architecture, '--output', str(later), '--private-key', str(key),
                                 '--archive', str(archive), *image_args, capture=True).strip()
@@ -357,12 +362,64 @@ def main():
             print('PASS packaged one-line upgrade: launcher digest enforced; schema4 to schema9 migrated original encrypted record; downgrade rejected', flush=True)
             if preview_output is not None:
                 cleanup()
-                save_preview(delivery, {
+                metadata = {
                     'version': version, 'architecture': architecture, 'source': sha,
                     'run_id': run_id, 'run_attempt': attempt, 'trust': 'temporary-ci-preview',
                     'bootstrap_sha256': sha256(launcher.read_bytes()).hexdigest(),
                     'public_key_sha256': pin, 'images_tar_sha256': manifest['archive_sha256'],
-                }, preview_output)
+                }
+                save_preview(delivery, dict(metadata), preview_output)
+                if formal_release:
+                    # The release job will sign these exact tested runtime
+                    # bytes. Exercise the production signer and public entry
+                    # using a separate synthetic stable key and two versions.
+                    with tempfile.TemporaryDirectory(prefix='release-online-', dir=work) as directory:
+                        online = Path(directory)
+                        later_delivery = online / 'later-delivery'
+                        later_delivery.mkdir(mode=0o700)
+                        for name in ('images.tar', 'bootstrap.sh'):
+                            os.link(delivery / name, later_delivery / name)
+                        shutil.copytree(later, later_delivery / 'runtime')
+                        for name in ('INSTALL.txt', 'UPGRADE.txt'):
+                            (later_delivery / name).write_text(
+                                (delivery / name).read_text().replace(version, later_version))
+                        current_input = online / 'current-input'
+                        later_input = online / 'later-input'
+                        current_arch = current_input / architecture
+                        current_arch.mkdir(parents=True)
+                        for name in (f'zapime-server-preview-{architecture}.tar.gz', 'preview.json'):
+                            try:
+                                os.link(preview_output / name, current_arch / name)
+                            except OSError:
+                                shutil.copy2(preview_output / name, current_arch / name)
+                        later_input.mkdir()
+                        save_preview(later_delivery, dict(metadata, version=later_version,
+                                                         run_attempt=str(int(attempt) + 1)),
+                                     later_input / architecture)
+                        test_key = online / 'test-key.pem'
+                        command('openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt',
+                                'rsa_keygen_bits:2048', '-out', str(test_key))
+                        public = subprocess.check_output(['openssl', 'pkey', '-in', str(test_key), '-pubout'])
+                        test_pin = sha256(public).hexdigest()
+                        releases = {}
+                        for selected_version, source_dir in ((version, current_input), (later_version, later_input)):
+                            out = online / selected_version
+                            command(sys.executable, '-I', str(ROOT / 'scripts/sign_server_release.py'),
+                                    '--input', str(source_dir), '--output', str(out), '--version', selected_version,
+                                    '--source', sha, '--key', str(test_key), '--pin', test_pin,
+                                    '--test-arch', architecture)
+                            releases[selected_version] = out
+                        # Re-signing must preserve every byte of the original
+                        # validated runtime.zip. The signer itself performs
+                        # the source, image, archive and old signature checks.
+                        for image in images.values():
+                            command('docker', 'image', 'rm', image)
+                        online_spec = importlib.util.spec_from_file_location(
+                            'zapime_official_release_fixture', ROOT / 'scripts/fixtures/official_release_fixture.py')
+                        online_fixture = importlib.util.module_from_spec(online_spec)
+                        online_spec.loader.exec_module(online_fixture)
+                        online_fixture.exercise(wizard_fixture, INSTALL, online, env, command, cleanup, architecture,
+                                                version, later_version, releases, test_pin, manifest['images'])
     try:
         command(sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts',
                 '-p', 'test_console_setup.py', '-v')

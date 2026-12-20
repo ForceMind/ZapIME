@@ -8,6 +8,7 @@ ref=main
 root=/opt/zapime
 restore=
 verified_runtime= image_archive=
+official_release=0
 oidc_config= oidc_jwks= oidc_subject= oidc_account= android_signer=
 proxy=caddy
 proxy_explicit=0
@@ -20,6 +21,7 @@ while (( $# )); do
     --restore) restore=${2:?缺少备份绝对路径}; shift 2 ;;
     --verified-runtime) verified_runtime=${2:?缺少已验证的运行包路径}; shift 2 ;;
     --image-archive) image_archive=${2:?缺少容器镜像归档}; shift 2 ;;
+    --official-release) official_release=1; shift ;;
     --existing-proxy) proxy=existing; proxy_explicit=1; shift ;;
     --wizard) wizard=1; shift ;;
     --cn) cn_download=1; shift ;;
@@ -56,6 +58,10 @@ if [[ -n $verified_runtime ]]; then
 elif [[ -n $image_archive ]]; then
   echo '容器镜像归档要求签名运行包入口。' >&2; exit 1
 fi
+if (( official_release )) && [[ -z $verified_runtime || -z $image_archive ]]; then
+  echo '正式发布必须使用签名运行包及配套镜像归档。' >&2
+  exit 1
+fi
 if [[ -f $root/upgrade.pending && -z $verified_runtime ]]; then
   echo '签名升级尚未完成，请使用同一已验证版本继续。' >&2; exit 1
 fi
@@ -77,24 +83,25 @@ if [[ -r /etc/os-release ]]; then source /etc/os-release; fi
 case $(uname -m) in x86_64|aarch64|arm64) ;; *) echo '请使用 x86_64 或 arm64 架构。' >&2; exit 1 ;; esac
 install_dependencies() {
   local missing=() tools=(curl openssl python3 flock) tool
-  [[ -n $verified_runtime || $cn_download == 1 ]] || tools+=(git)
+  local git_package=()
+  if [[ -z $verified_runtime && $cn_download == 0 ]]; then tools+=(git); git_package+=(git); fi
   for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || missing+=("$tool")
   done
   if (( ${#missing[@]} )); then
     if command -v apt-get >/dev/null; then
       apt-get update -qq
-      apt-get install -y -qq ca-certificates curl git openssl python3 util-linux
+      apt-get install -y -qq ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     elif command -v dnf >/dev/null; then
-      dnf install -y ca-certificates curl git openssl python3 util-linux
+      dnf install -y ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     elif command -v yum >/dev/null; then
-      yum install -y ca-certificates curl git openssl python3 util-linux
+      yum install -y ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     elif command -v apk >/dev/null; then
-      apk add ca-certificates curl git openssl python3 util-linux
+      apk add ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     elif command -v pacman >/dev/null; then
-      pacman -S --needed --noconfirm ca-certificates curl git openssl python util-linux
+      pacman -S --needed --noconfirm ca-certificates curl "${git_package[@]}" openssl python util-linux
     elif command -v zypper >/dev/null; then
-      zypper --non-interactive install ca-certificates curl git openssl python3 util-linux
+      zypper --non-interactive install ca-certificates curl "${git_package[@]}" openssl python3 util-linux
     else
       printf '请安装缺少的依赖：%s\n' "${missing[*]}" >&2
       return 1
@@ -112,6 +119,60 @@ exec 9>"$root/install.lock"
 flock -n 9 || { echo '已有 ZapIME 安装或升级正在执行。' >&2; exit 1; }
 printf 'zapime-installer-v1\n' > "$root/installation-v1"
 trap 'echo "安装已停止（第 $LINENO 行）。原数据和配置已保留，请检查错误后重跑同一命令。" >&2' ERR
+if (( official_release )); then
+  # Recheck against durable state with the installation lock held. Two
+  # downloaders may have selected different versions concurrently.
+  decision=$(python3 -I - "$root" "$verified_runtime" "$wizard" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+root, candidate = map(Path, sys.argv[1:3])
+wizard = sys.argv[3] == "1"
+pattern = re.compile(r"0\.1\.0-server\.([1-9][0-9]{0,18})\.([1-9][0-9]{0,18})")
+def release_version(manifest):
+    match = pattern.fullmatch(manifest["version"])
+    if not match:
+        raise SystemExit("正式发布版本格式无效。")
+    return tuple(map(int, match.groups()))
+
+manifest = json.loads((candidate / "manifest.json").read_bytes())
+requested = release_version(manifest)
+bundle_hash = hashlib.sha256((candidate / "zapime-runtime.zip").read_bytes()).hexdigest()
+target = root / "releases" / (manifest["source"] + "-" + bundle_hash)
+current = root / "current"
+journal = root / "upgrade.pending"
+if journal.exists() or journal.is_symlink():
+    lines = journal.read_text(encoding="ascii").splitlines()
+    if len(lines) != 4 or lines[1] != str(target) or wizard:
+        raise SystemExit("已有待完成升级，请运行 sudo zapime update 继续原版本。")
+elif current.exists() or current.is_symlink():
+    try:
+        installed = release_version(json.loads((current / "manifest.json").read_bytes()))
+    except (OSError, ValueError, KeyError):
+        raise SystemExit("已安装版本不属于正式发布序列，请先检查原安装。")
+    if requested < installed:
+        raise SystemExit("拒绝安装低于当前版本的正式发布。")
+    if requested == installed:
+        if current.resolve() != target:
+            raise SystemExit("当前版本的运行包摘要不一致。")
+        if not wizard:
+            print("current")
+            sys.exit(0)
+    elif wizard:
+        raise SystemExit("已安装服务，请运行 sudo zapime update 升级。")
+elif not wizard:
+    raise SystemExit("当前尚未安装正式发布，请先运行安装命令。")
+print("proceed")
+PY
+)
+  if [[ $decision == current ]]; then
+    echo '当前已是此版本。'
+    exit 0
+  fi
+fi
 if ! command -v docker >/dev/null; then
   case "$ID" in
     ubuntu|debian)
@@ -430,7 +491,7 @@ else
       sleep "$((attempt * 2))"
     done
     # Generated from the runtime inputs listed in the install smoke test.
-    expected=6fbc9a258c0a8a95d148fd4f9db5a8211c45353e3a14e98013aafd88f4f7db55
+    expected=dd2574b2c1d4652c0a7f2d5f610709c14af5737a4ffde6670d55c6223ab044a3
     if ! printf '%s  %s\n' "$expected" "$archive" | sha256sum -c - >/dev/null; then
       rm -f -- "$archive"
       rmdir "$staging"

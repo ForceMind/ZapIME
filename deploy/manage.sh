@@ -77,6 +77,12 @@ case "$action" in
   status) show_status ;;
   doctor) doctor ;;
   update)
+    if [[ $# == 1 || ( $# == 2 && $2 == --direct ) ]]; then
+      [[ -f $root/release-trust.sha256 && -f $root/current/deploy/release.sh ]] ||
+        { echo '当前安装缺少正式发布更新器，请使用匹配原签名的发布包。' >&2; exit 1; }
+      shift
+      exec bash "$root/current/deploy/release.sh" --update "$@"
+    fi
     [[ $# == 3 || $# == 4 ]] || { echo '用法：zapime update <HTTPS发布目录或安装包绝对目录> 版本号 [镜像包]' >&2; exit 1; }
     [[ -f $root/release-trust.sha256 && -f $root/current/deploy/bootstrap.sh ]] ||
       { echo '此更新方式需要已配置的可信发布签名。' >&2; exit 1; }
@@ -107,5 +113,5 @@ case "$action" in
   recover-device)
     [[ $# == 2 ]] || { echo '用法：zapime recover-device device-uuid' >&2; exit 1; }
     "${compose[@]}" run --rm --no-deps -T sync recover-device "$2" ;;
-  *) echo '用法：zapime {status|doctor|logs|update SOURCE VERSION [IMAGE_ARCHIVE]|start|stop|backup [file]|restore file|restore-objects file|verify-objects|check-storage|recover-device uuid}' >&2; exit 1 ;;
+  *) echo '用法：zapime {status|doctor|logs|update [--direct]|start|stop|backup [file]|restore file|restore-objects file|verify-objects|check-storage|recover-device uuid}' >&2; exit 1 ;;
 esac

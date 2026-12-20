@@ -9,11 +9,15 @@ on:
         description: Build and retain native amd64 and arm64 server previews
         type: boolean
         default: false
+      server_release:
+        description: Verify, sign and publish a server release from server-releases
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: sync-service-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  group: sync-service-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}-${{ inputs.server_release && 'release' || 'check' }}
+  cancel-in-progress: ${{ !inputs.server_release }}
 jobs:
   postgres:
     name: ${{ matrix.architecture == 'amd64' && 'postgres' || 'postgres / arm64 preview' }}
@@ -22,7 +26,7 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(github.event_name == 'workflow_dispatch'
-            && inputs.server_preview
+            && (inputs.server_preview || inputs.server_release)
             && '[{"runner":"ubuntu-latest","architecture":"amd64","preview":true},{"runner":"ubuntu-24.04-arm","architecture":"arm64","preview":true}]'
             || '[{"runner":"ubuntu-latest","architecture":"amd64","preview":false}]') }}
     runs-on: ${{ matrix.runner }}
@@ -96,12 +100,13 @@ jobs:
         if: ${{ matrix.preview }}
         env:
           PREVIEW_ARCHITECTURE: ${{ matrix.architecture }}
+          ZAPIME_RELEASE_BUILD: ${{ inputs.server_release && '1' || '0' }}
         run: |
           case "$PREVIEW_ARCHITECTURE:$(uname -m)" in
             amd64:x86_64|arm64:aarch64) ;;
             *) exit 1 ;;
           esac
-          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,RUNNER_ENVIRONMENT,RUNNER_TEMP \
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,RUNNER_ENVIRONMENT,RUNNER_TEMP,ZAPIME_RELEASE_BUILD \
             python3 scripts/server_install_smoke.py --save-preview
       - uses: actions/upload-artifact@v4
         if: ${{ matrix.preview && success() }}
@@ -119,3 +124,53 @@ jobs:
         with:
           name: ${{ matrix.architecture == 'amd64' && 'ZapIME-sync-service-tests' || 'ZapIME-sync-service-tests-arm64' }}
           path: sync-service-tests.log
+
+  release:
+    name: Sign verified server archives and publish
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.server_release &&
+      github.repository == 'ForceMind/ZapIME' && github.ref == 'refs/heads/server-releases'
+    needs: postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: server-release
+    permissions:
+      actions: read
+      contents: write
+    env:
+      RELEASE_VERSION: 0.1.0-server.${{ github.run_id }}.${{ github.run_attempt }}
+      RELEASE_PIN: fbf362685a57980367f82121cfc98a4537472f0748ba011980aeeb4e5de37536
+    steps:
+      - name: Fetch only this run's verified source and both native artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/server-releases" --jq .commit.sha)" = "$GITHUB_SHA"
+          for arch in amd64 arm64; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --name "ZapIME-server-preview-$arch-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              --dir "$RUNNER_TEMP/incoming/$arch"
+          done
+      - name: Recheck and sign the exact tested bytes
+        env:
+          SIGNING_KEY: ${{ secrets.SERVER_SIGNING_DER_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/server-key.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$SIGNING_KEY" | base64 --decode | openssl pkey -inform DER -out "$key"
+          unset SIGNING_KEY
+          python3 -I scripts/sign_server_release.py --key "$key" --pin "$RELEASE_PIN" \
+            --version "$RELEASE_VERSION" --source "$GITHUB_SHA" \
+            --input "$RUNNER_TEMP/incoming" --output "$RUNNER_TEMP/signed"
+      - name: Publish only after matching all draft assets and the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/publish_server_release.py "$RUNNER_TEMP/signed"

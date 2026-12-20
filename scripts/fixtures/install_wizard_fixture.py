@@ -554,7 +554,7 @@ os.execv(settings['docker'],[settings['docker'],*arguments])
 
 def verify_source_archive(root):
     import tarfile
-    inputs = 'LICENSE services/sync deploy/bootstrap.sh deploy/manage.sh deploy/oidc_setup.py deploy/preflight.py deploy/upgrade.sh deploy/console_setup.py scripts/android_account_login_config.py'.split()
+    inputs = 'LICENSE services/sync deploy/bootstrap.sh deploy/release.sh deploy/manage.sh deploy/oidc_setup.py deploy/preflight.py deploy/upgrade.sh deploy/console_setup.py scripts/android_account_login_config.py'.split()
     tree = subprocess.check_output(['git', 'ls-tree', '-r', 'HEAD', '--', *inputs], cwd=root)
     expected = {line.split('\t')[1]: line.split()[2] for line in tree.decode().splitlines()}
     with tarfile.open(root / 'deploy/server-source.tar.gz', 'r:gz') as package:

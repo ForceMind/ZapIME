@@ -1,5 +1,9 @@
 # 技术决策
 
+## 预编译服务端
+
+`server-releases` 的手动 server_release 是正式发布入口。普通构建使用临时密钥，两台原生 Linux 机器各自完成安装和升级门禁。仅双端成功后专用发布作业读取 server-release 环境密钥。重签同一份运行包和镜像，核对草稿资产后公开。正式版保留现有公钥信任，不能用临时签名替换。首装脚本从官方地址取得，公共资产经国内代理或官方直连下载并在使用前验证。升级从官方接口发现版本，按运行编号和尝试次数排序，优先恢复已冻结升级。
+
 ## 安装源码传输
 
 固定版向导在 Git 浅拉取不可用时使用同一提交下的 `deploy/server-source.tar.gz`，不使用第三方镜像。更改服务端源码或运行依赖时，按 `scripts/fixtures/install_wizard_fixture.py` 中 `verify_source_archive` 的输入路径从已提交版本运行 `git -c core.autocrlf=false archive --format=tar.gz -o deploy/server-source.tar.gz HEAD <输入路径>`，同步更新安装器内的 SHA-256。CI 按 Git 原始字节逐项核验。安装器自身由外层固定入口单独校验。
