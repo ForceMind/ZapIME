@@ -283,7 +283,7 @@ def restore_local_preview(install, work, delivery, command, cleanup, env, cert, 
     print('PASS signed local account backup/restore: fresh PostgreSQL volume, same account UUID/password/key and decrypted dictionary record, browser cookie revoked and pending reset token unusable', flush=True)
 
 
-def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expected_exit=0):
+def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expected_exit=0, host_port=8787):
     """One controlling terminal; transcript stays bounded/private, never printed."""
     import errno
     import pty
@@ -304,8 +304,8 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expecte
     # are included in an error diagnostic.
     stage_markers = tuple((name, wire.encode()) for name, wire in (
         ('storage-ready', '本地存储检查 [通过]'),
-        ('local-ready', '本地服务已启动，服务端口：8787'),
-        ('local-address', '本地地址：http://127.0.0.1:8787'),
+        ('local-ready', f'本地服务已启动，服务端口：{host_port}'),
+        ('local-address', f'本地地址：http://127.0.0.1:{host_port}'),
         ('domain-rejected', 'HTTPS 校验失败，请检查隧道、DNS 和证书，或重新填写域名。'),
         ('https', 'HTTPS [通过]'), ('admin-page', '管理后台 [就绪]'),
         ('oidc-configured', '后台外部身份配置 [就绪]'),
@@ -415,7 +415,7 @@ def run_pty(command, env, prompts, ready, timeout=600, hidden_values=(), expecte
 
 
 @contextmanager
-def proxy(cert, key, issuer_host, oidc_port, release_files, gateway, *, pending=False):
+def proxy(cert, key, issuer_host, oidc_port, release_files, gateway, *, pending=False, host_port=8787):
     address = ipaddress.ip_address(gateway)
     private_ranges = ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
     if address.version != 4 or not any(address in ipaddress.ip_network(block) for block in private_ranges):
@@ -462,7 +462,7 @@ def proxy(cert, key, issuer_host, oidc_port, release_files, gateway, *, pending=
                 if not connected.is_set():
                     self.send_error(502)
                     return
-                target = 'http://127.0.0.1:8787'
+                target = f'http://127.0.0.1:{host_port}'
             else:
                 self.send_error(404)
                 return
@@ -792,7 +792,9 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
                 return LOCAL_USERNAME
 
             def connection_prompts(tunnel_answer):
-                return [
+                config = install / 'config.env'
+                saved = config.exists() and b'ZAPIME_HOST_PORT=' in config.read_bytes()
+                return ([] if saved else [('服务端口（回车接受推荐，输入 q 退出）：', '')]) + [
                     ('HTTPS 接入方式 [tunnel/caddy]（默认 tunnel）：', ''),
                     ('隧道配置完成后按回车继续（输入 q 退出）：', tunnel_answer),
                 ]
@@ -820,6 +822,7 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
                 interrupted = interrupted_download('dumb', 2,
                     connection_prompts(lambda markers: frozen_state(markers, quitting=True)),
                     ['fetch', 'archive', 'archive'])
+                initial_config += b'ZAPIME_HOST_PORT=8787\n'
                 assert (install/'config.env').read_bytes() == initial_config
                 assert (install/'releases'/source/'source-revision').read_text().strip() == source
                 interrupted_download('cn', 2,
@@ -832,7 +835,7 @@ def _exercise(root, install, parent_work, env, command, cleanup, external, deliv
                 retry_trace = work/'trace-retry'
                 test_env = dict(injected, DOWNLOAD_CASE='retry', TRACE=str(retry_trace))
                 print('PASS wizard fallback: bounded retries, corrupted archive rejected, dumb HTTP and partial transfer recovered', flush=True)
-                assert interrupted == {0, 1} and installing.is_file()
+                assert interrupted == {0, 1, 2} and installing.is_file()
                 assert browser_request(direct, 'http://127.0.0.1:8787/console/')[0] == 503
                 print('PASS wizard interrupted after local port, existing protected database and service retained', flush=True)
             prompts = connection_prompts(frozen_state) + [

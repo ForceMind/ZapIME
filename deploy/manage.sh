@@ -4,6 +4,14 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo '请使用 sudo 运行' >&2; exit 1; }
 root=${ZAPIME_INSTALL_DIR:-/opt/zapime}
 [[ -f $root/config.env && -d $root/current/services/sync ]] || { echo '未找到闪电输入法服务' >&2; exit 1; }
+unset ZAPIME_HOST_PORT
+host_port=$(sed -n 's/^ZAPIME_HOST_PORT=//p' "$root/config.env")
+if ! grep -q '^ZAPIME_HOST_PORT=' "$root/config.env"; then
+  host_port=8787
+fi
+[[ $host_port =~ ^[1-9][0-9]{0,4}$ && $host_port -le 65535 ]] ||
+  { echo '服务端口配置无效，请检查 config.env。' >&2; exit 1; }
+export ZAPIME_HOST_PORT="$host_port"
 export COMPOSE_PROJECT_NAME=zapime ZAPIME_ENV_FILE="$root/config.env"
 cd "$root/current/services/sync"
 export COMPOSE_FILE="$PWD/compose.yml"
@@ -19,11 +27,12 @@ case "$action" in
 esac
 
 local_health() {
-  curl --connect-timeout 3 --max-time 5 --fail --silent --show-error http://127.0.0.1:8787/healthz
+  curl --connect-timeout 3 --max-time 5 --fail --silent --show-error "http://127.0.0.1:$host_port/healthz"
   echo
 }
 
 show_status() {
+  printf '本地地址：http://127.0.0.1:%s\n' "$host_port"
   printf '当前版本：%s\n' "$(basename "$(readlink -f "$root/current")")"
   "${compose[@]}" ps
   local container

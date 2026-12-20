@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import shlex
 import shutil
 import ssl
@@ -124,9 +125,9 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
     def expected_downloads(label, selected_version):
         return [f'{label} {selected_version} {name}' for name in filenames]
 
-    def run_entry(prompts, ready=lambda: None, expected_exit=0):
+    def run_entry(prompts, ready=lambda: None, expected_exit=0, host_port=8787):
         return wizard.run_pty(command_line, test_env, prompts, ready, expected_exit=expected_exit,
-                              hidden_values=(wizard.LOCAL_PASSWORD,))
+                              hidden_values=(wizard.LOCAL_PASSWORD,), host_port=host_port)
 
     def update(check=True):
         # The runner is already root. This is the installed executable used
@@ -207,9 +208,22 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
     # First invocation from a fresh system really loads packaged images and
     # reaches the tunnel handoff. The user may quit before entering a domain.
     transport('ok', [version])
-    with fixture_network() as gateway, wizard.proxy(cert, key, 'unused.example.test', None, {}, gateway, pending=True):
-        quit_result = run_entry(select_tunnel(stopped_before_domain), expected_exit=2)
-        assert quit_result == {0, 1}
+    prompt = '服务端口（回车接受推荐，输入 q 退出）：'
+
+    def check_mapping(port):
+        assert wizard.read_local_config(install)['ZAPIME_HOST_PORT'] == str(port)
+        mapped = command('docker', 'port', 'zapime-sync-1', '8787/tcp', capture=True)
+        assert mapped.strip() == f'127.0.0.1:{port}'
+
+    with socket.socket() as occupied, fixture_network() as gateway, wizard.proxy(
+            cert, key, 'unused.example.test', None, {}, gateway, pending=True, host_port=8788):
+        occupied.bind(('127.0.0.1', 8787))
+        occupied.listen()
+        quit_result = run_entry([(prompt, '')] + select_tunnel(stopped_before_domain),
+                                expected_exit=2, host_port=8788)
+        assert quit_result == {0, 1, 2}
+        check_mapping(8788)
+        print('PASS busy 8787: Enter selects 8788 with protected loopback mapping', flush=True)
         assert trace.read_text().splitlines() == expected_downloads('proxy', version)
         assert_runtime()
     assert not install.exists()
@@ -217,7 +231,9 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
     # Simulate the persisted state of the old source installer that failed
     # before its first Docker build completed. Keep the protected SQL secret
     # and installation ID, then finish the public signed release.
-    with fixture_network() as gateway:
+    with socket.socket() as occupied, fixture_network() as gateway:
+        occupied.bind(('0.0.0.0', 8787))
+        occupied.listen()
         install.mkdir(mode=0o700)
         (install / 'installation-v1').write_text('zapime-installer-v1\n')
         (install / 'deployment-state').mkdir(mode=0o755)
@@ -231,7 +247,7 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
                   'ZAPIME_DEPLOYMENT_STATE': str(install / 'deployment-state')}
         state.write_text(''.join(f'{name}={value}\n' for name, value in values.items()))
         state.chmod(0o600)
-        with wizard.proxy(cert, key, 'unused.example.test', None, {}, gateway, pending=True) as (connected, _):
+        with wizard.proxy(cert, key, 'unused.example.test', None, {}, gateway, pending=True, host_port=18787) as (connected, _):
             sessions = []
 
             def resume_tunnel(markers):
@@ -254,14 +270,16 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
                 sessions.append(wizard.local_admin_login(cert, origin, account, {account}, False))
 
             transport('fallback', [version])
-            prompts = select_tunnel(resume_tunnel) + [
+            prompts = [(prompt, v) for v in ('0', '65536', '8787', '18787')]
+            prompts += select_tunnel(resume_tunnel) + [
                 ('请输入 HTTPS 访问域名（仅主机名）：', '127.0.0.1'),
                 ('管理员用户名：', wizard.LOCAL_USERNAME),
                 ('管理员密码：', wizard.LOCAL_PASSWORD),
                 ('再次输入管理员密码：', wizard.LOCAL_PASSWORD),
                 ('开放用户注册？[y/N]：', 'y'),
             ]
-            observed = run_entry(prompts, ready)
+            observed = run_entry(prompts, ready, host_port=18787)
+            check_mapping(18787)
             assert 'ready' in observed and sessions
             assert trace.read_text().splitlines() == [
                 f'{label} {version} {name}' for name in filenames for label in ('proxy', 'proxy', 'direct')
@@ -315,7 +333,7 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
             assert Path(journal[2]).is_file() and Path(journal[2] + '.objects.tar').is_file()
             assert wizard.browser_request(urllib.request.build_opener(
                 urllib.request.ProxyHandler({}), wizard.NoRedirect()),
-                'http://127.0.0.1:8787/v1/changes')[0] == 503
+                'http://127.0.0.1:18787/v1/changes')[0] == 503
 
             # The second invocation continues even if the release API is
             # temporarily offline. The pending manifest fixes the target.
@@ -327,6 +345,11 @@ def exercise(wizard, install, work, env, command, cleanup, architecture,
             assert not pending.exists() and not frozen.exists()
             assert (install / 'upgrade.last').read_text().splitlines()[2] == journal[2]
             assert state.read_bytes() == original_config
+            check_mapping(18787)
+            status_output = command('/usr/local/bin/zapime', 'status', capture=True)
+            assert 'http://127.0.0.1:18787' in status_output
+            assert occupied.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+            print('PASS invalid/busy ports rejected, manual 18787 preserved through signed upgrade and recovery', flush=True)
             assert sha256((install / 'console-secrets/master.key').read_bytes()).hexdigest() == original_key
             status, _, body = wizard.browser_request(session, origin + '/console/api/records?kind=dictionary',
                                                       headers={'X-Console-Account-ID': actor['account_id']})
