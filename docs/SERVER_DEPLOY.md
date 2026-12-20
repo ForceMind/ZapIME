@@ -2,15 +2,15 @@
 
 ## 中文向导首装
 
-使用 Linux amd64 或 arm64 服务器，在交互式 SSH 的 Bash 终端运行。需 curl、sha256sum、root 或 sudo，以及访问 GitHub 和构建依赖的网络。如果还停在旧版 Cloudflare Account ID 提示，按 Ctrl+C 退出再执行下方命令。不要删除已有安装目录。已有其他版本的运行实例应走升级流程。
+使用 Linux amd64 或 arm64 服务器，在交互式 SSH 的 Bash 终端运行。需要 curl、root 或 sudo。已有 Docker Engine 和 Compose v2 可复用，缺少系统依赖时仍需访问适用的软件源。安装包包含同步服务、PostgreSQL、Caddy 镜像，无需服务器端编译、拉取 Git 仓库或访问 Go 模块代理。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/c3f07c61088f4fffa572910806a7c09118428bc8/deploy/install-online.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/server-releases/deploy/install-online.sh)
 ```
 
-入口固定下载 [已验收安装器](https://github.com/ForceMind/ZapIME/blob/3e6d330df0bf2af0bbefeb04c2f68e810ef74925/deploy/install.sh)，校验 SHA-256 后构建。[下载故障与空机验收](https://github.com/ForceMind/ZapIME/actions/runs/50511492896) · [前版双架构验收](https://github.com/ForceMind/ZapIME/actions/runs/50434790986)。隔离环境预装 Docker，使用合成账号、测试 HTTPS 代理和 MinIO。实际隧道和真实 R2 由部署方配置。
+[正式版 0.1.0-server.50570530411.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50570530411.1) · [原生双架构空机安装与升级验收](https://github.com/ForceMind/ZapIME/actions/runs/50570530411)。上方入口与正式版 `install.sh` 相同，SHA-256 为 `fc2d79d822888377d91dd63ddb712f5f4693e9d12f9f8568f12744cc129d35d7`。初始脚本来自官方 GitHub，公共下载默认通过 gh-proxy.com 加速。下载失败自动重试并回源，签名或摘要不匹配就停止。需要直接从 GitHub 下载时在命令末尾加 ` --direct`。请勿从第三方代理直接执行未经独立核对的入口。
 
-若旧向导在第 372 行因 `curl 18` 或 `dumb http` 退出，直接重跑上方命令。保留 `/opt/zapime`。入口下载安装器和向导下载源码各自最多尝试三次，间隔 2、4 秒。Git 使用 HTTP/1.1 和按需下载，不支持浅拉取时立即切换到约 203 KiB 的 HTTPS 源码包。Git 重试耗尽也会切换。备用包最多下载三次，摘要错误直接停止。仍需能访问 raw.githubusercontent.com 和容器构建依赖。
+如果之前在 Git 拉取或 `go mod download` 阶段停止，保留 `/opt/zapime` 并直接执行上方命令。缺少 `current` 且仍有 `deployment-state/installing` 的受管首装会复用原有配置。已经运行的其他版本、临时签名版本不能当成空机覆盖。请不要删除旧目录或签名标记。
 
 1. 等待出现「本地服务已启动」。默认使用服务器上的 PostgreSQL。看到端口后，在 HTTPS 接入方式一栏按回车选择 tunnel。此时业务接口暂不可用。
 2. 在 Cloudflare Tunnel 中配置公开主机名。连接器与服务在同一宿主机网络时，选择 HTTP，服务地址填 `127.0.0.1:8787`。容器独立网络的 127.0.0.1 指向容器自身，请使用宿主机上的连接器或宿主机网络。保留整站路径，尤其是 `/healthz`、`/.well-known/`、`/console/` 和 `/v1/`。不用向公网开放 8787。
@@ -18,6 +18,16 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ForceMind/ZapIME/c3f07c61088
 4. 设置内置管理员用户名和两次密码，选择是否开放注册。用户名为 3–64 个英文字母、数字或 `._-`，首位为字母或数字。密码为 12–128 个字符。默认关闭注册。S7 通用客户端无需 OIDC 或签名指纹。外部身份提供方和旧版 App Link 可分别用入口参数 `--external-oidc` 和 `--android-signer` 配置。
 5. 在 `https://你的域名/console/admin/` 登录管理员，看到用户目录后回到 SSH 按回车，确认「管理员登录 [通过]」。用户中心在 `/console/`。关闭注册时可由管理员创建用户并单独交付一次性设密链接。同版本重跑保留原管理员和密钥。
 6. Windows 和 Android 在「账号与同步」填写同一个 `https://你的域名`，检测、登录并选择需要同步的资料。仅登录不会上传。切换站点前先处理待发资料。
+
+## 正式版升级
+
+```bash
+sudo zapime update
+```
+
+通过 GitHub 官方 API 查询最近 100 条发布中的正式服务端版本。已是最新版时不重装。首次安装保存受信公钥指纹，升级时验证清单、归档、架构、运行包和镜像。使用 `sudo zapime update --direct` 可跳过下载代理。升级会进行迁移演练、暂停写入、备份数据库和对象，再切换版本并核验原有路由。若已产生 `upgrade.pending`，修复故障后重复同一命令继续原目标。不要手动移除维护标记。用 `sudo zapime status` 检查状态。
+
+维护者在 `server-releases` 分支的 Independent ciphertext sync service 手动选择 `server_release`。普通预览签名仅供隔离测试。两架构验收使用临时密钥、合成账号、预装 Docker 和隔离 HTTPS，代理故障由测试程序注入。发布作业会复核运行包、镜像与源码并用正式密钥重新签名，发布前后比对六项资产。发布后将核验过的正式 `install.sh` 原字节同步到本分支 `deploy/install-online.sh` 并更新这里的版本、摘要。正式密钥不得进入 Git 或产物。
 
 ### 按需启用 R2
 

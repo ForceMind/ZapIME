@@ -5,13 +5,13 @@
 本轮从 `1526b18` 独立分支 `server-releases` 接续。替代源码首装路线，上海服务器由用户部署。
 
 1. 已审查签名隔离、验收包与发布包一致性、升级中断恢复。正式密钥与临时验收密钥已分离，发布环境限 server-releases 分支。
-2. 下载器、签名、发布及升级代码已接入，待隔离实测。Actions 在 amd64、arm64 构建并导出服务端、PostgreSQL 和 Caddy，空机安装、旧首装状态续装、备份和升级验收。安装时不编译、不访问 Go 代理。
-3. 从本轮已验收产物生成签名包，核对清单与版本，发布 GitHub Release。下载支持国内加速和直连，`sudo zapime update` 核验版本后复用原升级保护。
-4. 回读正式资产和入口，提供用户自行执行的命令。未授权操作上海服务器。
+2. [双架构隔离验收](https://github.com/ForceMind/ZapIME/actions/runs/50570530411)已通过。Actions 在 amd64、arm64 构建并导出服务端、PostgreSQL 和 Caddy，空机安装、旧首装状态续装、备份和升级验收。安装时不编译、不访问 Go 代理。
+3. 已签名发布 [0.1.0-server.50570530411.1](https://github.com/ForceMind/ZapIME/releases/tag/server-v0.1.0-server.50570530411.1)。下载支持国内加速和直连，`sudo zapime update` 核验版本后复用原升级保护。
+4. 已回读签名、入口和两个完整镜像包。[部署与升级命令](SERVER_DEPLOY.md)由用户在上海服务器执行。
 
-## 国内下载加速
+## 国内下载加速（旧源码安装路线）
 
-通过可选 `--cn` 跳过 Git，安装器及源码包使用 gh-proxy.com，连接失败回退 GitHub 直连。保留固定版本和 SHA-256 校验。待隔离续装、代理文件回读通过后交付。
+旧版 `--cn` 由预编译发布流程取代。正式版默认通过 gh-proxy.com 下载并验签，不再使用源码构建。
 
 ## 安装下载中断修复
 
