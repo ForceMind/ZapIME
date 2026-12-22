@@ -653,6 +653,18 @@ static int editorTest(bool personal){
         };
         auto selectedPage=commitPage(VK_SPACE);
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
+        compose();key(VK_DOWN);
+        for(int i=0;i<5;++i)key(VK_DOWN);
+        auto numberedSecond=popupText();
+        auto split=numberedSecond.find(L"\n1 ");
+        require(split!=std::wstring::npos&&numberedSecond.find(L"1 ")==split+1&&
+                numberedSecond.substr(split+1).find(second.substr(0,second.find(L"  ",2)))==0,
+                "expanded_number_moves_off_first_row");
+        key(VK_UP);require(popupText().find(first+L"\n")==0,"expanded_numbers_return");
+        key(VK_DOWN);require(popupText()==numberedSecond,"expanded_numbers_repeat");
+        require(commitPage('1')==selectedPage,"expanded_active_digit_matches_page");
+        std::cout<<"PASS expanded digits follow keyboard row and commit matching candidate\n";
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
         compose();expand();
         mouse(32,WM_LBUTTONDOWN,67);mouse(32,WM_LBUTTONUP,67);
         selectionState("mouse_prefix");

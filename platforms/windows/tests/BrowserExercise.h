@@ -18,6 +18,7 @@ static void browserExercise(bool edge){
     function report(){
       document.title=document.activeElement!==box?"ZapIME-blur":
         starts>ends?"ZapIME-composing":box.value==="\u4f60\u597d"&&starts===1&&ends===1?"ZapIME-committed":
+        box.value==="\u4f60\u597dab"&&starts===1&&ends===1?"ZapIME-english":
         ends?"ZapIME-ended":box.value==="nihao"?"ZapIME-raw":
         box.value?"ZapIME-other":"ZapIME-ready";
     }
@@ -176,6 +177,13 @@ static void browserExercise(bool edge){
         report();
         require(composing,"browser_composition");
         require(committed,"browser_committed_value");
+        press(VK_LSHIFT);pumpFor(100);press('A');press('B');
+        require(wait([&]{return titled(window,L"ZapIME-english");},2000),"browser_shift_to_english");
+        press(VK_RSHIFT);pumpFor(100);press('N');
+        require(wait([&]{return titled(window,L"ZapIME-composing")&&editorPopup(pi.dwProcessId);},2000),
+                "browser_shift_back_to_chinese");
+        press(VK_ESCAPE);
+        std::cout<<"PASS browser left Shift English and right Shift Chinese\n";
     }catch(...){
         std::cout<<"browser_probe closed_after_failure="<<close()<<std::endl;
         throw;
