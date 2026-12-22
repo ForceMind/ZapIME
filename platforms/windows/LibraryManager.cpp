@@ -26,7 +26,7 @@ namespace {
 constexpr UINT readyMessage=WM_APP+192;
 constexpr UINT accountReadyMessage=WM_APP+193;
 constexpr UINT confirmMessage=WM_APP+194;
-constexpr UINT focusRequest=WM_APP+196;
+constexpr UINT focusRequest=WM_APP+196,focusOnly=WM_APP+197;
 constexpr UINT_PTR searchTimer=1, expiryTimer=2, updateTimer=3, accountTimer=4;
 constexpr wchar_t managerClass[]=L"ZapIME.LibraryManager", dialogClass[]=L"ZapIME.LibraryDialog";
 constexpr int wordNav=101, clipNav=102, primary=103, search=104, tab0=105, tab1=106, tab2=107;
@@ -1338,7 +1338,7 @@ class Manager {
         else if(closeAfterDiscard&&account.candidateState()=="idle"){
             closeAfterDiscard=false;DestroyWindow(window);
         }
-        else if(!passive||formFocus||priorKnown!=account.known||priorPage!=account.page||priorSnapshot!=account.snapshot)layout();
+        else if(!passive||formFocus||(settingsPage==accountPage&&!GetPropW(window,L"ZapIME.AccountReady"))||priorKnown!=account.known||priorPage!=account.page||priorSnapshot!=account.snapshot)layout();
         if(formFocus&&settingsPage==accountPage&&IsWindowVisible(child(window,formFocus)))
             SetFocus(child(window,formFocus));
     }
@@ -2998,10 +2998,20 @@ class Manager {
         case instance::activate:{
             if(!main||closeAfterDiscard||!GetPropW(hwnd,instance::ready))return 0;
             auto incoming=instance::receive(reinterpret_cast<HWND>(w));
-            if(!incoming||!PostMessageW(window,focusRequest,0,0))return 0;
-            pendingEntry=std::move(incoming);
+            if(!incoming)return 0;
+            // A delayed duplicate launch must not undo a subsequent user click.
+            bool activateOnly=incoming->general&&settingsPage==0;
+            if(!PostMessageW(window,activateOnly?focusOnly:focusRequest,0,0))return 0;
+            if(activateOnly)pendingEntry.reset();
+            else pendingEntry=std::move(incoming);
             return 1;
         }
+        case focusOnly:
+            if(main){
+                if(IsIconic(window))ShowWindow(window,SW_RESTORE);
+                SetForegroundWindow(GetLastActivePopup(window));
+            }
+            return 0;
         case focusRequest:if(main)followEntry();return 0;
         case WM_CREATE:if(main)create();return 0;
         case WM_ERASEBKGND:return 1;

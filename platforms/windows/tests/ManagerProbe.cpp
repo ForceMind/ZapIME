@@ -39,7 +39,14 @@ HWND checkWindow(const fs::path &dir,int page,bool close=true){
         waitFor([&]{return prop(window,L"ZapIME.SettingsPage")==1&&IsWindowEnabled(GetDlgItem(window,307));},"settings");
         expect(prop(window,L"ZapIME.ActiveNav")==301,"initial general selection");
         SendMessageW(window,WM_COMMAND,MAKEWPARAM(307,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(window,307)));
-        waitFor([&]{return prop(window,L"ZapIME.AccountReady")==1;},"account not ready");
+        try{
+            waitFor([&]{return prop(window,L"ZapIME.AccountReady")==1;},"account not ready");
+        }catch(...){
+            std::cerr<<"nav="<<prop(window,L"ZapIME.ActiveNav")
+                     <<" page="<<prop(window,L"ZapIME.AccountPage")
+                     <<" status="<<prop(window,L"ZapIME.AccountStatus")<<std::endl;
+            throw;
+        }
         expect(prop(window,L"ZapIME.AccountStatus")==3&&prop(window,L"ZapIME.AccountPage")==8,"live signed-out account response");
         expect(prop(window,L"ZapIME.ActiveNav")==307,"account selection");
         auto checkServer=[&]{
@@ -112,11 +119,13 @@ int wmain(int argc,wchar_t **argv){
         expect(checkWindow(active,2,false)==main&&!IsIconic(main),"same clipboard window restored");
         expect(session.manage(false,"fixture",dll),"word reuse");
         expect(checkWindow(active,1,false)==main,"query in original manager");
+        std::cerr<<"checking setup entry"<<std::endl;
         startSettings(active/L"ZapIMESetup.exe");
         expect(checkWindow(active,0,false)==main&&WaitForSingleObject(first.h,0)==WAIT_TIMEOUT,"same settings process");
         // Stale service within the current installation also follows current.txt.
         expect(session.manage(true,"",dll),"second clipboard handoff");
         expect(checkWindow(active,2,false)==main,"clipboard again");
+        std::cerr<<"checking stale entry"<<std::endl;
         startSettings(active/("ZapIMEHost-"+releases(active).at(1)+".exe"));
         expect(checkWindow(active,0)==main,"stale settings handoff");
         // Two simultaneous cold starts elect one owner after the last one exits.
@@ -128,6 +137,7 @@ int wmain(int argc,wchar_t **argv){
         DWORD code=1;
         expect(GetExitCodeProcess(all[done-WAIT_OBJECT_0],&code)&&code==0,"cold forwarding failed");
         expect(WaitForSingleObject(all[1-(done-WAIT_OBJECT_0)],0)==WAIT_TIMEOUT,"missing cold owner");
+        std::cerr<<"checking concurrent entry"<<std::endl;
         checkWindow(active,0);
         expect(session.alive(),"old session closed");
         DestroyWindow(editor);
