@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define NOMINMAX
 #include "Channel.h"
+#include "ManagerRoute.h"
 #include "SettingsMonitor.h"
 #include "CandidateBar.h"
 #include "PersonalRows.h"
@@ -399,17 +400,20 @@ public:
 
 int wmain(int argc,wchar_t **argv){
     try{
-        if(argc==2&&std::wstring(argv[1])==L"--settings"){
+        const std::wstring mode=argc>1?argv[1]:L"";
+        if(argc==2&&(mode==L"--settings"||mode==L"--settings-current")){
+            if(routeManager(mode==L"--settings-current"))return 0;
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             return zaplib::runManager(false,L"",{{"general",true},{"source",0}});
         }
-        if(argc==3&&std::wstring(argv[1])==L"--manage"){
+        if(argc==3&&(mode==L"--manage"||mode==L"--manage-current")){
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             Handle handoff(reinterpret_cast<HANDLE>(std::stoull(argv[2])));
             Mapping channel;channel.open(handoff.h);
             auto initial=channel.p->read();
             if(initial.at("query").get_ref<const std::string&>().size()>1024)return 2;
             Handle source(reinterpret_cast<HANDLE>(initial.at("source").get<uintptr_t>()));
+            if(routeManager(mode==L"--manage-current",handoff.h,source.h))return 0;
             return zaplib::runManager(initial.at("clipboard").get<bool>(),widen(initial.at("query").get<std::string>()),initial);
         }
         if(argc!=5)return 2;
