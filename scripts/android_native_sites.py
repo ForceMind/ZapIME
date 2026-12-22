@@ -168,8 +168,30 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
     def nodes():
         return [n for n in window_nodes(adb, marker) if n.get("package") == MAIN_PACKAGE]
 
-    def visible(value):
-        wait_for(nodes, lambda rows: any(value in n.get("text", "") for n in rows), 55, "state_missing")
+    def visible(value, *, direction=None):
+        # UIAutomator only returns the visible part of a ScrollView. Opening
+        # the IME or expanding email can move the inline feedback off screen.
+        from android_a3_oidc import bounds
+        swipes = 0
+
+        def locate(rows):
+            nonlocal swipes
+            if any(value in n.get("text", "") for n in rows):
+                return True
+            if direction and swipes < 2:
+                for node in rows:
+                    area = bounds(node)
+                    if node.get("class") != "android.widget.ScrollView" or not area or area[3]-area[1] <= 160:
+                        continue
+                    x = str((area[0]+area[2])//2)
+                    top, bottom = str(area[1]+60), str(area[3]-40)
+                    start, end = (top, bottom) if direction == "top" else (bottom, top)
+                    adb.run("shell", "input", "swipe", x, start, x, end, "300")
+                    swipes += 1
+                    break
+            return False
+
+        wait_for(nodes, locate, 55, "state_missing")
 
     def click(label):
         from android_a3_oidc import bounds
@@ -248,7 +270,8 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         enabled("s7-submit-register", "false")
         fill("s7-register-username", admin)
         fill("s7-register-password", first[:8])
-        visible("还差 4 个")
+        stage("short_password")
+        visible("还差 4 个", direction="bottom")
         enabled("s7-submit-register", "false")
         require(count("local_accounts") == 1 and count("local_limits") == 0, "invalid_registration_request")
         fill("s7-register-password", first[8:])
@@ -257,23 +280,29 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         visible_control("隐藏密码")
         click("隐藏密码")
         click("s7-submit-register")
-        visible("用户名已被使用")
+        stage("duplicate_username")
+        visible("用户名已被使用", direction="top")
         enabled("s7-submit-register", "false")
         require(count("local_accounts") == 1 and count("automatic_devices") == 0, "duplicate_register")
+        stage("correct_username")
         fill("s7-register-username", username, replace=len(admin))
         fill("s7-register-password", first)
         click("s7-add-email")
         fill("s7-register-email", "bad")
-        visible("请输入有效邮箱")
+        stage("invalid_email")
+        visible("请输入有效邮箱", direction="bottom")
         enabled("s7-submit-register", "false")
+        stage("correct_email")
         fill("s7-register-email", "synthetic@example.test", replace=3)
         enabled("s7-submit-register", "true")
         click("s7-submit-register")
-        visible("注册成功")
+        stage("registration_success")
+        visible("注册成功", direction="top")
         require(count("local_accounts") == 2 and count("automatic_devices") == count("operations") == 0,
                 "register_enrolled_or_uploaded")
         wait_for(nodes, lambda rows: any(n.get("content-desc") == "s7-username" and n.get("text") == username
                                          for n in rows), 15, "registered_username_retained")
+        stage("login_after_registration")
         enabled("s7-login", "false")
         fill("s7-password", first)
         click("s7-login")
