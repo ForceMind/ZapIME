@@ -66,7 +66,11 @@ int wmain(int argc,wchar_t **argv){
         expect(editor&&session.start(old,hashes.at(1),editor),"old session startup");
         std::cout<<"ready"<<std::endl;
         std::string command;
-        expect(std::getline(std::cin,command)&&command=="check"&&session.alive(),"upgrade handoff");
+        expect(static_cast<bool>(std::getline(std::cin,command)),"missing upgrade signal");
+        // .NET Framework redirected stdin can begin with a UTF-8 preamble.
+        if(command.compare(0,3,"\xef\xbb\xbf")==0)command.erase(0,3);
+        expect(command=="check","invalid upgrade signal");
+        expect(session.alive(),"old session exited during upgrade");
         auto dll=(old/L"ZapIMETsf.dll").u8string();
         expect(session.manage(false,"fixture",dll),"word handoff");
         checkWindow(active,1);
