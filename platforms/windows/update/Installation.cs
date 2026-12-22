@@ -531,29 +531,56 @@ namespace ZapIME
             return path;
         }
 
+        // Use the wide Shell API even when the machine's ANSI code page
+        // cannot represent the Chinese .lnk name or the user's profile path.
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink { }
+
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size, IntPtr data, uint flags);
+            void GetIDList(out IntPtr pidl);
+            void SetIDList(IntPtr pidl);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string value);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string value);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string value);
+            void GetHotkey(out ushort value);
+            void SetHotkey(ushort value);
+            void GetShowCmd(out int value);
+            void SetShowCmd(int value);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string value, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string value, uint reserved);
+            void Resolve(IntPtr window, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string value);
+        }
+
         private static bool ShortcutMatches(string path, string dir)
         {
             SafePath(path);
             if (!File.Exists(path)) return false;
-            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
-            dynamic shortcut = null;
+            var link = (IShellLinkW)new ShellLink();
             try
             {
-                shortcut = shell.CreateShortcut(path);
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(path, 0);
                 string setup = Path.Combine(dir, Setup);
-                string icon = (string)shortcut.IconLocation;
-                int comma = icon.LastIndexOf(',');
-                return SamePath((string)shortcut.TargetPath, setup) &&
-                    (string)shortcut.Arguments == "--settings" &&
-                    SamePath((string)shortcut.WorkingDirectory, dir) &&
-                    comma > 0 && icon.Substring(comma + 1).Trim() == "0" &&
-                    SamePath(icon.Substring(0, comma), setup);
+                var value = new StringBuilder(32768);
+                link.GetPath(value, value.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH
+                if (!SamePath(value.ToString(), setup)) return false;
+                link.GetArguments(value, value.Capacity);
+                if (value.ToString() != "--settings") return false;
+                link.GetWorkingDirectory(value, value.Capacity);
+                if (!SamePath(value.ToString(), dir)) return false;
+                int index;
+                link.GetIconLocation(value, value.Capacity, out index);
+                return index == 0 && SamePath(value.ToString(), setup);
             }
-            finally
-            {
-                if (shortcut != null) Marshal.ReleaseComObject(shortcut);
-                Marshal.ReleaseComObject(shell);
-            }
+            finally { Marshal.ReleaseComObject(link); }
         }
 
         internal static bool StartShortcutCurrent(string dir)
@@ -581,24 +608,18 @@ namespace ZapIME
             SafePath(pending);
             try
             {
-                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
-                dynamic shortcut = null;
+                var link = (IShellLinkW)new ShellLink();
                 try
                 {
-                    shortcut = shell.CreateShortcut(pending);
                     string setup = Path.Combine(dir, Setup);
-                    shortcut.TargetPath = setup;
-                    shortcut.Arguments = "--settings";
-                    shortcut.WorkingDirectory = dir;
-                    shortcut.IconLocation = setup + ",0";
-                    shortcut.Description = "闪电输入法设置";
-                    shortcut.Save();
+                    link.SetPath(setup);
+                    link.SetArguments("--settings");
+                    link.SetWorkingDirectory(dir);
+                    link.SetIconLocation(setup, 0);
+                    link.SetDescription("闪电输入法设置");
+                    ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(pending, true);
                 }
-                finally
-                {
-                    if (shortcut != null) Marshal.ReleaseComObject(shortcut);
-                    Marshal.ReleaseComObject(shell);
-                }
+                finally { Marshal.ReleaseComObject(link); }
                 if (!ShortcutMatches(pending, dir))
                     throw new IOException("无法验证开始菜单快捷方式。");
                 File.Move(pending, path);
