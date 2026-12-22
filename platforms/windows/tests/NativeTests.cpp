@@ -78,6 +78,13 @@ static Json request(uint64_t handle,const Json &op){
 int main(){
     try{
         testChineseMarks();
+        const std::vector<RECT> wrapped{{0,50,100,90},{100,50,300,90},{0,90,150,130}};
+        auto top=zapui::numberRow(4,wrapped,3),middle=zapui::numberRow(4,wrapped,5);
+        auto bottom=zapui::numberRow(4,wrapped,6);
+        require(top.index(3)==3&&top.index(4)==SIZE_MAX&&!top.number(4),"numbered top");
+        require(middle.index(0)==4&&middle.index(1)==5&&middle.index(2)==SIZE_MAX&&
+                !middle.number(3)&&middle.number(4)==1&&middle.number(5)==2&&!middle.number(6),"wrapped middle");
+        require(bottom.number(6)==1&&bottom.index(0)==6&&bottom.index(1)==SIZE_MAX,"short last row");
         testBrowserAnchor();
         zaplibtest::testPersonalRanking();
         zaprank::Order order{2};

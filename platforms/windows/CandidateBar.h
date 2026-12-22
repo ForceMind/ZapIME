@@ -92,6 +92,20 @@ inline std::vector<Page> paginateVertical(const std::vector<int> &widths,int wid
     }
     return pages;
 }
+// Offsets are relative to this page. Extra rows can wrap early for wide words.
+struct NumberRow {
+    size_t first,count;
+    size_t index(size_t digit)const{return digit<count?first+digit:SIZE_MAX;}
+    size_t number(size_t offset)const{return offset>=first&&offset-first<count?offset-first+1:0;}
+};
+inline NumberRow numberRow(size_t top,const std::vector<RECT> &more,size_t highlight){
+    if(highlight<top||highlight-top>=more.size())return {0,top};
+    size_t begin=highlight-top,end=begin+1;
+    const auto y=more[begin].top;
+    while(begin&&more[begin-1].top==y)--begin;
+    while(end<more.size()&&more[end].top==y)++end;
+    return {top+begin,end-begin};
+}
 struct Font {
     HFONT value=nullptr;
     ~Font(){if(value)DeleteObject(value);}
@@ -247,7 +261,7 @@ private:
         while(index<words.size()&&rows<2&&s(expandedTop())+(rows+1)*s(expandedRow())<=space){
             int x=left,top=s(expandedTop())+rows*s(expandedRow());
             for(int col=0;col<count&&index<words.size();++col){
-                int w=std::clamp(widths[index]+s(18),cell,limit-left);
+                int w=std::clamp(widths[index]+s(41),cell,limit-left);
                 if(x+w>limit)break;
                 more.push_back({x,top,x+w-s(3),top+s(expandedRow()-6)});
                 x+=w;++index;
@@ -302,6 +316,14 @@ private:
         if(!hint.empty()){text(dc,r,menuWord.value,c.accent,hint);return;}
         if(pages.empty())return;
         const auto &p=pages[page];
+        const auto numbered=numberRow(p.items.size(),more,highlight);
+        auto drawNumber=[&](RECT &box,size_t offset,bool selected){
+            if(auto n=numbered.number(offset)){
+                RECT digit=box;digit.left+=s(5);digit.right=box.left+s(24);
+                text(dc,digit,number.value,selected?c.selected:c.number,std::to_wstring(n));
+            }
+            box.left+=s(26);box.right-=s(vertical?24:10);
+        };
         for(size_t i=0;i<p.items.size();++i){
             RECT box=p.items[i];
             const bool selected=i==highlight;
@@ -309,9 +331,7 @@ private:
                 COLORREF bg=selected?c.accent:c.hover;
                 rounded(dc,box,s(13),bg,bg);
             }
-            RECT digit=box;digit.left+=s(5);digit.right=box.left+s(24);
-            text(dc,digit,number.value,selected?c.selected:c.number,std::to_wstring(i+1));
-            box.left+=s(26);box.right-=s(vertical?24:10);
+            drawNumber(box,i,selected);
             text(dc,box,word.value,selected?c.selected:c.fg,words[p.first+i],
                  vertical?DT_LEFT:DT_CENTER);
         }
@@ -330,6 +350,7 @@ private:
                     auto bg=selected?c.accent:c.hover;
                     rounded(dc,box,s(13),bg,bg);
                 }
+                drawNumber(box,p.items.size()+i,selected);
                 text(dc,box,word.value,selected?c.selected:c.fg,words[p.first+p.items.size()+i]);
             }
         }
@@ -626,12 +647,19 @@ private:
         std::wstring label=hint;
         if(hint.empty()){
             const auto &p=pages[page];
+            const auto numbered=numberRow(p.items.size(),more,highlight);
+            auto append=[&](size_t offset){
+                if(auto n=numbered.number(offset))label+=std::to_wstring(n)+L" ";
+                label+=words[p.first+offset];
+            };
             for(size_t i=0;i<p.items.size();++i){
                 if(vertical&&i)label+=L"\n";
-                label+=std::to_wstring(i+1)+L" "+words[p.first+i]+L"  ";
+                append(i);label+=L"  ";
             }
-            if(expanded)for(size_t i=0;i<more.size();++i)
-                label+=(i==0?L"\n":L"  ")+words[p.first+p.items.size()+i];
+            if(expanded)for(size_t i=0;i<more.size();++i){
+                label+=(i==0||more[i-1].top!=more[i].top)?L"\n":L"  ";
+                append(p.items.size()+i);
+            }
         }
         SetWindowTextW(hwnd,label.c_str());
         publishLayout();
@@ -832,7 +860,8 @@ public:
     size_t index(size_t local) const{
         if(pages.empty())return local<static_cast<size_t>(count)?local:SIZE_MAX;
         const auto &p=pages[page];
-        return local<p.items.size()?p.first+local:SIZE_MAX;
+        const auto offset=numberRow(p.items.size(),more,highlight).index(local);
+        return offset==SIZE_MAX?SIZE_MAX:p.first+offset;
     }
     size_t highlighted()const{return pages.empty()?0:pages[page].first+highlight;}
     bool promote(size_t index,size_t previous){

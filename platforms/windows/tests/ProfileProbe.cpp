@@ -370,14 +370,15 @@ static int editorTest(bool personal){
             require(profiles->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD,&current)==S_OK&&activeZap(current),"editor_active_zapime");
             require(GetForegroundWindow()==window.focusWindow&&GetFocus()==window.focusEdit,"editor_lost_focus");
         };
-        auto key=[&](WORD vk){
+        auto sendKey=[&](WORD vk,DWORD settle){
             verifyFocus();
             INPUT pair[2]{};
             for(auto &k:pair){k.type=INPUT_KEYBOARD;k.ki.wVk=vk;k.ki.wScan=static_cast<WORD>(MapVirtualKeyW(vk,MAPVK_VK_TO_VSC));}
             pair[1].ki.dwFlags=KEYEVENTF_KEYUP;
             require(SendInput(2,pair,sizeof(INPUT))==2,"editor_system_keys");
-            pumpFor(100);verifyFocus();
+            pumpFor(settle);verifyFocus();
         };
+        auto key=[&](WORD vk){sendKey(vk,100);};
         auto body=[&]{
             wchar_t text[256]{};GetWindowTextW(window.focusEdit,text,256);return std::wstring(text);
         };
@@ -496,11 +497,16 @@ static int editorTest(bool personal){
         require(body()==prior,"shift_preserves_selection");
         shifted(VK_LSHIFT,{'U','I'});require(body()==L"UI","replace_entire_selection");
         std::cout<<"PASS Shift+Left, Ctrl+A and no selection overwrite\n";
+        // Keep the editor deadline and per-key focus checks. Only wait a full
+        // frame-settling interval at the end of each synthetic spelling.
+        auto typeCode=[&](const std::string &code){
+            for(size_t i=0;i<code.size();++i)
+                sendKey(static_cast<WORD>(code[i]),i+1==code.size()?100:30);
+        };
         auto compose=[&]{
-            for(char k:std::string("NIHAO"))key(static_cast<WORD>(k));
+            typeCode("NIHAO");
             require(candidateVisible(),"candidate_initial");
         };
-        auto typeCode=[&](const std::string &code){for(char ch:code)key(static_cast<WORD>(ch));};
         auto cursor=[&]{
             DWORD low=0,high=0;
             SendMessageW(window.focusEdit,EM_GETSEL,reinterpret_cast<WPARAM>(&low),reinterpret_cast<LPARAM>(&high));
@@ -652,6 +658,18 @@ static int editorTest(bool personal){
             return body();
         };
         auto selectedPage=commitPage(VK_SPACE);
+        shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
+        compose();key(VK_DOWN);
+        for(int i=0;i<5;++i)key(VK_DOWN);
+        auto numberedSecond=popupText();
+        auto split=numberedSecond.find(L"\n1 ");
+        require(split!=std::wstring::npos&&numberedSecond.find(L"1 ")==split+1&&
+                numberedSecond.substr(split+1).find(second.substr(0,second.find(L"  ",2)))==0,
+                "expanded_number_moves_off_first_row");
+        key(VK_UP);require(popupText().find(first+L"\n")==0,"expanded_numbers_return");
+        key(VK_DOWN);require(popupText()==numberedSecond,"expanded_numbers_repeat");
+        require(commitPage('1')==selectedPage,"expanded_active_digit_matches_page");
+        std::cout<<"PASS expanded digits follow keyboard row and commit matching candidate"<<std::endl;
         shifted(VK_CONTROL,{'A'});shifted(VK_LSHIFT,{'U','I'});
         compose();expand();
         mouse(32,WM_LBUTTONDOWN,67);mouse(32,WM_LBUTTONUP,67);
