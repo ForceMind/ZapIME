@@ -254,7 +254,7 @@ public final class NativeAccountActivity extends Activity {
         Button button = action(parent, label, id, primary, run);
         button.setTextColor(primary ? new android.content.res.ColorStateList(
                 new int[][]{{-android.R.attr.state_enabled}, {}}, new int[]{0xff617694, android.graphics.Color.WHITE})
-                : AUTH_BLUE);
+                : android.content.res.ColorStateList.valueOf(AUTH_BLUE));
         if (primary) {
             android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
             states.addState(new int[]{-android.R.attr.state_enabled}, Ui.shape(this, AUTH_DISABLED, 9));
