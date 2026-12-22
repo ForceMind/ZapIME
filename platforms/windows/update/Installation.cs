@@ -34,6 +34,9 @@ namespace ZapIME
         private const string PriorForecast = "a32b63c";
         private const string PriorPaste = "2db710c";
         private const string PriorBrowser = "93e5702";
+        private const string PriorS7 = "3d23ff0";
+        private const string PriorS7Original = "f628b0bc1eb9c99ca034a9513a724209d2325eec8d9dd04bea3c54948a599065";
+        private const string PriorS7Hot = "7bf6bac711355fba2c8c907883717b38866277375f1e10cfb041f7b61e15e842";
         private static readonly Regex Digest = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
         private static readonly Regex Id = new Regex(@"\A[0-9a-f]{7}\z", RegexOptions.CultureInvariant);
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -335,6 +338,113 @@ namespace ZapIME
             }
         }
 
+        private const string ProfileKey = Tip + @"\LanguageProfile\" + LanguageProfile;
+
+        private static string ExistingIcon(RegistryKey root)
+        {
+            using (var item = root.OpenSubKey(ProfileKey))
+            {
+                if (item == null) return null;
+                object iconValue = item.GetValue("IconFile", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                if (iconValue == null) return null;
+                string icon = iconValue as string;
+                if (String.IsNullOrEmpty(icon) || item.GetValueKind("IconFile") != RegistryValueKind.String ||
+                    !SamePath(Path.GetDirectoryName(Path.GetDirectoryName(icon)), BaseDirectory()) ||
+                    !Id.IsMatch(Path.GetFileName(Path.GetDirectoryName(icon))) ||
+                    !String.Equals(Path.GetFileName(icon), "ZapIMETsf.dll", StringComparison.OrdinalIgnoreCase) ||
+                    !Object.Equals(item.GetValue("IconIndex"), 0) ||
+                    item.GetValueKind("IconIndex") != RegistryValueKind.DWord)
+                    throw new IOException("无法确认输入法图标的原注册路径。");
+                return icon;
+            }
+        }
+
+        // Registration can leave shared TSF profile metadata in HKLM.
+        // Respect its ACL. An ordinary user can upgrade the per-user COM
+        // server and settings even if that particular icon cannot be changed.
+        private static void RefreshProfileIcon(RegistryKey root, string next, Stack<Action> undo)
+        {
+            string prior = ExistingIcon(root);
+            if (prior == null || SamePath(prior, next)) return;
+            RegistryKey item;
+            try
+            {
+                item = root.OpenSubKey(ProfileKey, RegistryKeyPermissionCheck.ReadWriteSubTree,
+                    System.Security.AccessControl.RegistryRights.QueryValues |
+                    System.Security.AccessControl.RegistryRights.SetValue);
+            }
+            catch (UnauthorizedAccessException) { return; }
+            catch (System.Security.SecurityException) { return; }
+            if (item == null) throw new IOException("输入法图标注册已变化，请重试。");
+            bool machine = root.Name == Registry.LocalMachine.Name;
+            using (item)
+            {
+                if (item.GetValueKind("IconFile") != RegistryValueKind.String ||
+                    !Object.Equals(item.GetValue("IconFile"), prior))
+                    throw new IOException("输入法图标注册已变化，请重试。");
+                undo.Push(delegate
+                {
+                    if (machine)
+                    {
+                        using (var original = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                            RestoreProfileIcon(original, prior, next);
+                    }
+                    else RestoreProfileIcon(Registry.CurrentUser, prior, next);
+                });
+                item.SetValue("IconFile", next, RegistryValueKind.String);
+                item.Flush();
+                if (ExistingIcon(root) != next)
+                    throw new IOException("无法确认新输入法图标。");
+            }
+        }
+
+        private static void RestoreProfileIcon(RegistryKey root, string prior, string published)
+        {
+            using (var item = root.OpenSubKey(ProfileKey, true))
+            {
+                if (item == null) throw new IOException("输入法图标注册已变化。");
+                string actual = ExistingIcon(root);
+                if (actual == prior) return;
+                if (actual != published)
+                    throw new IOException("输入法图标注册已变化，无法恢复原值。");
+                item.SetValue("IconFile", prior, RegistryValueKind.String);
+                item.Flush();
+                if (ExistingIcon(root) != prior)
+                    throw new IOException("无法恢复原输入法图标。");
+            }
+        }
+
+        private static void RefreshProfileIcons(string dll, Stack<Action> undo)
+        {
+            RefreshProfileIcon(Registry.CurrentUser, dll, undo);
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                RefreshProfileIcon(machine, dll, undo);
+        }
+
+        internal static bool SwitcherIconCurrent(string dir)
+        {
+            string dll = Path.Combine(dir, "ZapIMETsf.dll");
+            string user = ExistingIcon(Registry.CurrentUser);
+            using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            {
+                string shared = ExistingIcon(machine);
+                return (user != null || shared != null) &&
+                    (user == null || SamePath(user, dll)) && (shared == null || SamePath(shared, dll));
+            }
+        }
+
+        private static void UndoChanges(Stack<Action> undo)
+        {
+            var errors = new List<Exception>();
+            while (undo.Count > 0)
+            {
+                try { undo.Pop()(); }
+                catch (Exception error) { errors.Add(error); }
+            }
+            if (errors.Count > 0)
+                throw new AggregateException("无法恢复全部图标和入口。", errors);
+        }
+
         private static void SetRegistrationPath(string expected, string next)
         {
             using (var item = Registry.CurrentUser.OpenSubKey(Inproc, true))
@@ -411,6 +521,115 @@ namespace ZapIME
             return Quote(Path.Combine(dir, Setup)) + " --uninstall";
         }
 
+        internal static string StartShortcutPath()
+        {
+            string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            if (String.IsNullOrWhiteSpace(programs))
+                throw new IOException("无法确认当前用户的开始菜单路径。");
+            string path = Path.Combine(programs, "闪电输入法.lnk");
+            SafePath(path);
+            return path;
+        }
+
+        // Use the wide Shell API even when the machine's ANSI code page
+        // cannot represent the Chinese .lnk name or the user's profile path.
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink { }
+
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size, IntPtr data, uint flags);
+            void GetIDList(out IntPtr pidl);
+            void SetIDList(IntPtr pidl);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string value);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string value);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string value);
+            void GetHotkey(out ushort value);
+            void SetHotkey(ushort value);
+            void GetShowCmd(out int value);
+            void SetShowCmd(int value);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int size, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string value, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string value, uint reserved);
+            void Resolve(IntPtr window, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string value);
+        }
+
+        private static bool ShortcutMatches(string path, string dir)
+        {
+            SafePath(path);
+            if (!File.Exists(path)) return false;
+            var link = (IShellLinkW)new ShellLink();
+            try
+            {
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(path, 0);
+                string setup = Path.Combine(dir, Setup);
+                var value = new StringBuilder(32768);
+                link.GetPath(value, value.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH
+                if (!SamePath(value.ToString(), setup)) return false;
+                link.GetArguments(value, value.Capacity);
+                if (value.ToString() != "--settings") return false;
+                link.GetWorkingDirectory(value, value.Capacity);
+                if (!SamePath(value.ToString(), dir)) return false;
+                int index;
+                link.GetIconLocation(value, value.Capacity, out index);
+                return index == 0 && SamePath(value.ToString(), setup);
+            }
+            finally { Marshal.ReleaseComObject(link); }
+        }
+
+        internal static bool StartShortcutCurrent(string dir)
+        {
+            return ShortcutMatches(StartShortcutPath(), dir);
+        }
+
+        private static void RemoveStartShortcut(string dir)
+        {
+            string path = StartShortcutPath();
+            if (ShortcutMatches(path, dir)) File.Delete(path);
+        }
+
+        private static void EnsureStartShortcut(string dir, Stack<Action> undo)
+        {
+            string path = StartShortcutPath();
+            if (File.Exists(path) || Directory.Exists(path))
+            {
+                if (!ShortcutMatches(path, dir))
+                    throw new IOException("开始菜单中已有其他同名快捷方式，请先移开该快捷方式。");
+                return;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string pending = Path.Combine(Path.GetDirectoryName(path), ".zapime-" + Guid.NewGuid().ToString("N") + ".lnk");
+            SafePath(pending);
+            try
+            {
+                var link = (IShellLinkW)new ShellLink();
+                try
+                {
+                    string setup = Path.Combine(dir, Setup);
+                    link.SetPath(setup);
+                    link.SetArguments("--settings");
+                    link.SetWorkingDirectory(dir);
+                    link.SetIconLocation(setup, 0);
+                    link.SetDescription("闪电输入法设置");
+                    ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(pending, true);
+                }
+                finally { Marshal.ReleaseComObject(link); }
+                if (!ShortcutMatches(pending, dir))
+                    throw new IOException("无法验证开始菜单快捷方式。");
+                File.Move(pending, path);
+                undo.Push(delegate { RemoveStartShortcut(dir); });
+                if (!StartShortcutCurrent(dir))
+                    throw new IOException("无法确认开始菜单快捷方式。");
+            }
+            finally { if (File.Exists(pending)) DeleteFile(pending); }
+        }
+
         private static void RegisterMaintenance(string dir)
         {
             using (var run = Registry.CurrentUser.CreateSubKey(Run))
@@ -471,6 +690,20 @@ namespace ZapIME
             MaintenanceValue(Removal, "InstallLocation", old, target, undo);
         }
 
+        internal static bool ApprovedS7HotPointer(string content)
+        {
+            return content == PriorS7Hot + "\n" + PriorS7Original;
+        }
+
+        private static bool VerifiedPriorPointer(string dir, string originalHash)
+        {
+            string file = Path.Combine(dir, "current.txt");
+            if (Sha(file) == originalHash) return true;
+            return Path.GetFileName(dir) == PriorS7 &&
+                   new FileInfo(file).Length == 129 &&
+                   ApprovedS7HotPointer(File.ReadAllText(file, Utf8));
+        }
+
         private static void VerifyPreviousW7(string dir)
         {
             // CI uses the current verified distribution as an isolated stand-in.
@@ -510,13 +743,26 @@ namespace ZapIME
                 manifestHash = "61bfd8a1307e4b980dcd02c01456382f70303b25ff9d5d9cea1c33ba52940dfb";
                 setupHash = "c2495f70f94132fe0f73b2b909fdc822198e8b03bceefa0d2cbe4a59d4711271";
             }
+            if (Path.GetFileName(dir) == PriorS7)
+            {
+                manifestHash = "255deb39ea2285944ec4cbdd2aa1b1035c4f58b3e79f87e09ff9f22606ed5a59";
+                setupHash = "bb71e2bfabb3fedc821147d1da18d660e37e9a64de1516e3e46ef18b9c934d55";
+            }
 #endif
             var files = ReadPayload(dir, manifestHash);
             if (Sha(Path.Combine(dir, Setup)) != setupHash ||
                 Sha(Path.Combine(dir, "ZapIMETsf.dll")) != files["ZapIMETsf.dll"] ||
-                Sha(Path.Combine(dir, "current.txt")) != files["current.txt"])
+                !VerifiedPriorPointer(dir, files["current.txt"]))
                 throw new CryptographicException("原 W7 安装文件已经变化，无法升级。");
             ValidateCurrent(dir);
+            // The installed S7 development bundle and the one verified hot swap
+            // are both known. Verify every archived file except its mutable pointer.
+            if (Path.GetFileName(dir) == PriorS7)
+            {
+                foreach (var entry in files)
+                    if (entry.Key != "current.txt" && Sha(FullFile(dir, entry.Key)) != entry.Value)
+                        throw new CryptographicException("原 S7 安装文件已经变化，无法升级。");
+            }
             TransferMaintenance(dir, null, null);
         }
 
@@ -524,8 +770,10 @@ namespace ZapIME
         internal static string PrepareManagedFixture()
         {
             string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorBrowser);
+            RemoveStartShortcut(dir);
             Directory.Move(dir, old);
             SetRegistrationPath(Path.Combine(dir, "ZapIMETsf.dll"), Path.Combine(old, "ZapIMETsf.dll"));
+            RefreshProfileIcons(Path.Combine(old, "ZapIMETsf.dll"), new Stack<Action>());
             RegisterMaintenance(old);
             using (var key = Registry.CurrentUser.OpenSubKey(Removal, true))
                 key.SetValue("DisplayVersion", "开发版 " + PriorBrowser, RegistryValueKind.String);
@@ -607,13 +855,25 @@ namespace ZapIME
                 CheckMaintenanceOwnership(target, true);
                 if (!OwnsRemoval(target) || ReadRegistry(Registry.CurrentUser, Run, RunName) != WatchCommand(target))
                     RegisterMaintenance(target);
-                progress(100, "该版本已安装。");
+                var repairUndo = new Stack<Action>();
+                try
+                {
+                    EnsureStartShortcut(target, repairUndo);
+                    RefreshProfileIcons(dll, repairUndo);
+                }
+                catch
+                {
+                    UndoChanges(repairUndo);
+                    throw;
+                }
+                progress(100, SwitcherIconCurrent(target) ? "该版本已安装。" :
+                    "该版本已安装。系统输入法切换器暂时保留原图标。");
                 return target;
             }
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser })
+            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7 })
             {
                 string ranked = Path.Combine(BaseDirectory(), id);
                 if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
@@ -656,7 +916,13 @@ namespace ZapIME
                     if (CurrentHashes(stage).Length != 2) throw new IOException("安装包缺少备用服务。");
                     ValidateCurrent(stage);
                     CheckCancel(cancelled);
-                    Program.Init(stage, automatic);
+                    if (managed && Path.GetFileName(previous) == PriorS7)
+                    {
+                        var preference = new Updates(previous).PriorDevelopmentPreferences();
+                        Program.Init(stage, preference.Item1);
+                        if (!preference.Item2) new Updates(stage).Preference("--download-off");
+                    }
+                    else Program.Init(stage, automatic);
                     CheckCancel(cancelled);
                     Directory.Move(stage, target);
                     published = true;
@@ -674,6 +940,7 @@ namespace ZapIME
                     if (managed) VerifyPreviousW7(previous);
                     registrationAttempted = true;
                     SetRegistrationPath(prior, dll);
+                    RefreshProfileIcons(dll, undo);
                 }
                 else
                 {
@@ -701,9 +968,11 @@ namespace ZapIME
                     maintenanceAttempted = true;
                     RegisterMaintenance(target);
                 }
+                EnsureStartShortcut(target, undo);
                 progress(98, "正在完成安装");
                 CheckCancel(cancelled);
-                progress(100, "安装完成");
+                progress(100, SwitcherIconCurrent(target) ? "安装完成" :
+                    "安装完成。系统输入法切换器暂时保留原图标。");
                 return target;
             }
             catch (Exception problem)
@@ -732,6 +1001,7 @@ namespace ZapIME
                 // Preserve the old registration and the user's data even if cleanup fails.
                 try
                 {
+                    UndoChanges(undo);
                     if (maintenanceAttempted)
                     {
                         // Install did not own an existing maintenance entry.
@@ -947,6 +1217,7 @@ namespace ZapIME
 
             // Keep the uninstall entry and setup executable until all requested cleanup succeeds.
             DeleteMaintenance(dir, false);
+            RemoveStartShortcut(dir);
             progress(56, "正在移除本版程序文件");
             RemoveOwnedTree(dir, files, delegate
             {

@@ -11,6 +11,7 @@
 #include <utility>
 #include <nlohmann/json.hpp>
 #include "../ChineseMarks.h"
+#include "../Registration.h"
 #include "../CandidateBar.h"
 #include "../CandidateAnchor.h"
 #include "../Identity.h"
@@ -78,6 +79,19 @@ static Json request(uint64_t handle,const Json &op){
 int main(){
     try{
         testChineseMarks();
+        using namespace zapaccountui;
+        require(validUser(L"A._-9")&&validUser(std::wstring(64,L'b'))&&!validUser(std::wstring(65,L'b'))&&
+                !validUser(L"ab")&&!validUser(L"_abc")&&!validUser(L"带空格 ")&&!validUser(L"abc+"),"registration user format");
+        require(validMail(L"")&&validMail(L"me+a@example.org")&&!validMail(L"me@")&&
+                !validMail(L"a b@c")&&!validMail(L"two@@example.org")&&!validMail(L".bad@x"),"optional registration mail");
+        std::wstring scalar=L"\U0001F60A",emojis;
+        for(int i=0;i<128;i++)emojis+=scalar;
+        require(PasswordSize(L"abc").allowed(false)&&!PasswordSize(L"").allowed(false)&&
+                !PasswordSize(L"1234567890\U0001F60A").allowed(true)&&
+                PasswordSize(L"12345678901\U0001F60A").allowed(true)&&PasswordSize(emojis).allowed(true)&&
+                !PasswordSize(emojis+L"x").allowed(true)&&!PasswordSize(std::wstring(129,L'a')).allowed(true)&&
+                !PasswordSize(std::wstring(1,0xd800)).allowed(true),"registration scalar count and separate login");
+        std::cout<<"PASS registration name, Unicode password length, optional email and separate login\n";
         const std::vector<RECT> wrapped{{0,50,100,90},{100,50,300,90},{0,90,150,130}};
         auto top=zapui::numberRow(4,wrapped,3),middle=zapui::numberRow(4,wrapped,5);
         auto bottom=zapui::numberRow(4,wrapped,6);

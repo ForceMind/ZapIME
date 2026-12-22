@@ -79,6 +79,20 @@ namespace ZapIME
                 throw new IOException("更新记录无效。");
             return s;
         }
+        // Only used after the installer has independently verified the known
+        // unconfigured S7 bundle and its exact service pointer.
+        internal Tuple<bool, bool> PriorDevelopmentPreferences()
+        {
+            var old = json.Deserialize<Dictionary<string, object>>(Read("update.json", 65536));
+            object configured, automatic, download;
+            if (old == null || !old.TryGetValue("configured", out configured) ||
+                !Object.Equals(configured, false) || !old.TryGetValue("automatic", out automatic) ||
+                !old.TryGetValue("download", out download) || !(automatic is bool) || !(download is bool) ||
+                (!(bool)automatic && (bool)download))
+                throw new IOException("原安装的更新偏好无效。");
+            return Tuple.Create((bool)automatic, (bool)download);
+        }
+
         void Save(State s) { Write("update.json", "update.tmp", json.Serialize(s)); }
         public void Init(bool automatic, bool configured)
         {
