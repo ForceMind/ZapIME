@@ -61,6 +61,12 @@ public final class AccountLoginProtocolSmoke {
                 SERVER+"/console/auth/authorize",SERVER+"/console/auth/token",SERVER+"/account-login/callback",
                 SERVER,SERVER,"zapime-native");
         if(!builtin.builtin())throw new AssertionError("internal login configuration");
+        AccountLoginProtocol.Config dynamic=AccountLoginProtocol.Config.nativeConfig("HTTPS://SYNC.example.test:8443/");
+        same("https://sync.example.test:8443", dynamic.syncServer.toString());
+        same("https://sync.example.test:8443/account", dynamic.issuer.toString());
+        same("https://sync.example.test:8443/console/auth/token", dynamic.token.toString());
+        reject("server", () -> AccountLoginProtocol.Config.nativeConfig("http://sync.example.test"));
+        reject("server", () -> AccountLoginProtocol.Config.nativeConfig("https://sync.example.test/untrusted"));
         Map<String,String> fresh=parse(new AccountLoginProtocol.Attempt(builtin,100,true).authorization().getRawQuery());
         same("login",fresh.get("prompt"));same("0",fresh.get("max_age"));same(SERVER,fresh.get("resource"));
         reject("login_config",()->new AccountLoginProtocol.Config(SERVER+"/account",

@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Explicit device-local key preparation. No network, upload toggle or account pairing. */
 public final class SyncPreparationActivity extends Activity {
+    private android.content.Context workspace;
     static final String CONSENT_GENERATION = "org.zapime.android.consent_generation";
     private static final int SAVE_RECOVERY=201,OPEN_RECOVERY=202,MAX_RECOVERY=16*1024;
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -44,7 +45,7 @@ public final class SyncPreparationActivity extends Activity {
     private AtomicBoolean cancelled=new AtomicBoolean();
 
     @Override public void onCreate(Bundle state){
-        super.onCreate(state);
+        super.onCreate(state);workspace=AccountWorkspace.scoped(this);
         if(getIntent().hasExtra(CONSENT_GENERATION)){
             try{
                 consentGeneration=UUID.fromString(getIntent().getStringExtra(CONSENT_GENERATION));
@@ -135,7 +136,7 @@ public final class SyncPreparationActivity extends Activity {
     private void refresh(){
         final int ticket=begin("正在读取本机状态…");final AtomicBoolean stop=cancelled;
         try{SyncWorker.EXECUTOR.execute(()->{
-            try{BackupFiles.check(stop::get);final SyncPreparation.State state=SyncPreparation.inspect(getApplicationContext());BackupFiles.check(stop::get);
+            try{AccountWorkspace.requireCurrent(workspace);BackupFiles.check(stop::get);final SyncPreparation.State state=SyncPreparation.inspect(workspace);BackupFiles.check(stop::get);
                 main.post(()->{if(!current(ticket))return;setBusy(false);render(state,null);consumePending();});
             }catch(Exception|LinkageError failure){fail(ticket,failure,true);}
         });}catch(RejectedExecutionException failure){fail(ticket,failure,true);}
@@ -150,7 +151,7 @@ public final class SyncPreparationActivity extends Activity {
         if(!canUse()||requiresRecovery||!account.equals(currentAccount))return;
         final int ticket=begin("正在准备本机同步材料…");final AtomicBoolean stop=cancelled;
         try{SyncWorker.EXECUTOR.execute(()->{
-            try{BackupFiles.check(stop::get);final SyncPreparation.State state=SyncPreparation.create(getApplicationContext(),account);BackupFiles.check(stop::get);
+            try{AccountWorkspace.requireCurrent(workspace);BackupFiles.check(stop::get);final SyncPreparation.State state=SyncPreparation.create(workspace,account);BackupFiles.check(stop::get);
                 main.post(()->{if(!current(ticket))return;setBusy(false);render(state,"本次本机准备完成。");});
             }catch(Exception|LinkageError failure){fail(ticket,failure,false);}
         });}catch(RejectedExecutionException failure){fail(ticket,failure,false);}
@@ -184,7 +185,7 @@ public final class SyncPreparationActivity extends Activity {
         final int ticket=begin("正在创建并写后核对密钥恢复文件…");final AtomicBoolean stop=cancelled;
         try{SyncWorker.EXECUTOR.execute(()->{
             byte[] code=new byte[43],encrypted=null;boolean handed=false;
-            try{BackupFiles.check(stop::get);encrypted=SyncPreparation.recovery(getApplicationContext(),account,code);BackupFiles.check(stop::get);
+            try{AccountWorkspace.requireCurrent(workspace);BackupFiles.check(stop::get);encrypted=SyncPreparation.recovery(workspace,account,code);BackupFiles.check(stop::get);
                 BackupFiles.writeVerified(new BackupFiles.Document(){public OutputStream write()throws IOException{return getContentResolver().openOutputStream(uri,"wt");}public InputStream read()throws IOException{return getContentResolver().openInputStream(uri);}},encrypted,stop::get,MAX_RECOVERY);
                 BackupFiles.check(stop::get);final byte[] shown=code;
                 handed=main.post(()->{if(!current(ticket)){Arrays.fill(shown,(byte)0);return;}expectedCode=shown;recovery.setText(new String(shown,StandardCharsets.US_ASCII));setBusy(false);status.setText("密钥恢复文件已写入并读回核对。请抄写恢复码，并与文件分开保存；可在本页输入核对。");});
@@ -206,11 +207,11 @@ public final class SyncPreparationActivity extends Activity {
         final int ticket=begin("正在认证密钥恢复文件…");final AtomicBoolean stop=cancelled;
         try{SyncWorker.EXECUTOR.execute(()->{
             byte[] encrypted=null;
-            try{BackupFiles.check(stop::get);try(InputStream in=getContentResolver().openInputStream(uri)){encrypted=BackupFiles.read(in,stop::get,MAX_RECOVERY);}BackupFiles.check(stop::get);
+            try{AccountWorkspace.requireCurrent(workspace);BackupFiles.check(stop::get);try(InputStream in=getContentResolver().openInputStream(uri)){encrypted=BackupFiles.read(in,stop::get,MAX_RECOVERY);}BackupFiles.check(stop::get);
                 final SyncPreparation.State state=consentGeneration==null
-                        ?SyncPreparation.restore(getApplicationContext(),account,entered,encrypted)
-                        :SyncPreparation.restoreForConsent(getApplicationContext(),account,entered,encrypted,consentGeneration,
-                                AccountLoginDeployment.config(),stop::get);
+                        ?SyncPreparation.restore(workspace,account,entered,encrypted)
+                        :SyncPreparation.restoreForConsent(workspace,account,entered,encrypted,consentGeneration,
+                                NativeAccount.active(workspace),stop::get);
                 BackupFiles.check(stop::get);
                 main.post(()->{
                     if(!current(ticket))return;
@@ -255,7 +256,7 @@ public final class SyncPreparationActivity extends Activity {
         if(recovery!=null)recovery.setText("");if(confirmCode!=null)confirmCode.setText("");if(restoreCode!=null)restoreCode.setText("");
         if(confirm!=null)confirm.setEnabled(false);
     }
-    @Override public void onResume(){super.onResume();active=true;refresh();}
+    @Override public void onResume(){super.onResume();if(!AccountWorkspace.current(workspace)){finish();return;}active=true;refresh();}
     @Override public void onPause(){active=false;++generation;cancelled.set(true);clearSecrets();setBusy(false);super.onPause();}
     @Override public void onStop(){active=false;++generation;cancelled.set(true);clearSecrets();setBusy(false);super.onStop();}
     @Override public void onDestroy(){cancelled.set(true);clearSecrets();super.onDestroy();}

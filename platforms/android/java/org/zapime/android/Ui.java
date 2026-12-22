@@ -46,6 +46,8 @@ final class Ui {
             case "hide":path.moveTo(5,9);path.lineTo(12,16);path.lineTo(19,9);canvas.drawPath(path,p);break;
             case "bolt":path.moveTo(14,2);path.lineTo(5,13);path.lineTo(11,13);path.lineTo(10,22);path.lineTo(19,10);path.lineTo(13,10);path.close();canvas.drawPath(path,p);break;
             case "book":canvas.drawRoundRect(5,3,20,21,2,2,p);canvas.drawLine(9,3,9,21,p);canvas.drawLine(12,8,17,8,p);canvas.drawLine(12,12,17,12,p);break;
+            case "eye":
+            case "eye-off":path.moveTo(2,12);path.quadTo(12,0,22,12);path.quadTo(12,24,2,12);canvas.drawPath(path,p);canvas.drawCircle(12,12,3,p);if(name.equals("eye-off"))canvas.drawLine(4,4,20,20,p);break;
             case "settings":canvas.drawCircle(12,12,6,p);canvas.drawCircle(12,12,2,p);for(int i=0;i<8;i++){canvas.save();canvas.rotate(i*45,12,12);canvas.drawLine(12,2,12,5,p);canvas.restore();}break;
             default:canvas.drawRoundRect(3,5,21,19,2,2,p);canvas.drawLine(7,10,17,10,p);canvas.drawLine(7,14,14,14,p);
             }canvas.restore();}

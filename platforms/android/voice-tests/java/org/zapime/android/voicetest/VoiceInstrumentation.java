@@ -104,7 +104,10 @@ public final class VoiceInstrumentation extends Instrumentation {
             require(vaultLoad(vault,a)==null,"fresh sync profile not empty");vaultSave(vault,a,material);byte[] actual=vaultLoad(vault,a);try{require(Arrays.equals(material,actual),"Keystore material roundtrip");}finally{Arrays.fill(actual,(byte)0);}
             File aFile=(File)invoke(vault,"file",new Class<?>[]{Context.class,UUID.class},getTargetContext(),a),bFile=(File)invoke(vault,"file",new Class<?>[]{Context.class,UUID.class},getTargetContext(),b);
             require(aFile.getCanonicalFile().getParentFile().equals(getTargetContext().getNoBackupFilesDir().getCanonicalFile()),"material not in noBackup private directory");byte[] first=Files.readAllBytes(aFile.toPath());vaultSave(vault,a,material);byte[] second=Files.readAllBytes(aFile.toPath());require(!Arrays.equals(first,second),"AES-GCM nonce reused for repeated save");
-            KeyStore store=KeyStore.getInstance("AndroidKeyStore");store.load(null);String alias=(String)invoke(vault,"alias",new Class<?>[]{UUID.class},a);require(store.getKey(alias,null).getEncoded()==null,"wrapping key unexpectedly exportable");
+            KeyStore store=KeyStore.getInstance("AndroidKeyStore");store.load(null);
+            // This unbound fixture must keep the pre-S7 material namespace for its own random UUID.
+            String alias="org.zapime.android.sync.material.v1."+a;
+            require(store.containsAlias(alias)&&store.getKey(alias,null).getEncoded()==null,"wrapping key unexpectedly exportable");
             boolean oversized=false;try{vaultSave(vault,a,new byte[65537]);}catch(InvocationTargetException expected){oversized=true;}require(oversized&&Arrays.equals(Files.readAllBytes(aFile.toPath()),second),"oversized material changed saved cipher");
             byte[] bad=second.clone();bad[bad.length-1]^=1;Files.write(aFile.toPath(),bad);rejectVaultLoad(vault,a);Files.write(aFile.toPath(),second);
             vaultSave(vault,b,other);byte[] bWire=Files.readAllBytes(bFile.toPath());Files.write(bFile.toPath(),second);rejectVaultLoad(vault,b);Files.write(bFile.toPath(),bWire);

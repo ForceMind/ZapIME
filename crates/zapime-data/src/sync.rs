@@ -741,6 +741,7 @@ pub(crate) fn scoped_content_type(kind: u8) -> Result<&'static str, Error> {
         1 => Ok("dictionary"),
         3 => Ok("snippet"),
         4 => Ok("favorite"),
+        5 => Ok("clipboard"),
         _ => Err(Error::Invalid),
     }
 }

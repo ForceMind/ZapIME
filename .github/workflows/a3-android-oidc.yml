@@ -1,7 +1,7 @@
 name: Android isolated OIDC login and key recovery
 on:
   pull_request:
-    branches: [main, sync-w8-account-device]
+    branches: [main, sync-w8-account-device, builtin-accounts]
     paths:
       - '.github/workflows/a3-android-oidc.yml'
       - 'platforms/android/oidc-probe/**'
@@ -17,6 +17,10 @@ on:
       - 'scripts/android_a3_oidc.py'
       - 'scripts/android_a3_modern_oidc.py'
       - 'scripts/android_builtin_login.py'
+      - 'scripts/android_native_sites.py'
+      - 'scripts/android_s7_suite.py'
+      - 'platforms/android/java/org/zapime/android/NativeAccount*.java'
+      - 'platforms/android/java/org/zapime/android/AccountWorkspace.java'
       - 'services/sync/internal/syncapi/local*.go'
       - 'scripts/build_android_a3_source_fixture.sh'
       - 'platforms/android/java/org/zapime/android/SyncPreparation*.java'
@@ -42,7 +46,7 @@ jobs:
         api: [28, 35, 36]
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 28
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:16
@@ -117,6 +121,9 @@ jobs:
           {"issuer":"https://a3-oidc.example.test","authorization":"https://a3-oidc.example.test/auth","token":"https://a3-oidc.example.test/token","callback":"https://return-a3.example.test/callback","resource":"https://a3-oidc.example.test/a3-device-enrollment","sync_server":"https://a3-oidc.example.test","client_id":"zapime-android-synthetic"}
           JSON
           bash scripts/build_android_a3_source_fixture.sh "$output" "$output/public.json"
+          mkdir -p "$output/../native-source"
+          cp -r "$output/assets" "$output/../native-source/assets"
+          bash scripts/build_android_a3_source_fixture.sh "$output/../native-source" -
           bash scripts/test_android_sync_http.sh
           bash scripts/test_android_sync_round.sh
       - name: Build signed test-only App Link probe
@@ -143,6 +150,7 @@ jobs:
           }
           sign_fixture "$output/aligned.apk" "$output/probe.apk"
           sign_fixture "$output/main-source/aligned.apk" "$output/main-source/fixture.apk"
+          sign_fixture "$output/native-source/aligned.apk" "$output/native-source/fixture.apk"
       - name: Prepare locked Node issuer and Go verifier
         run: |
           set -euo pipefail
@@ -189,7 +197,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -wipe-data -no-snapshot -noaudio -no-boot-anim
           emulator-boot-timeout: 300
           script: |
-            result=0; python3 scripts/android_a3_modern_oidc.py ${{ matrix.api }} || result=1; python3 scripts/android_builtin_login.py ${{ matrix.api }} || result=1; exit "$result"
+            python3 scripts/android_s7_suite.py ${{ matrix.api }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -204,4 +212,7 @@ jobs:
             target/a3-android-oidc/automatic-recovery-report.json
             target/a3-android-oidc/modern-report.json
             target/a3-android-oidc/builtin-report.json
+            target/a3-android-oidc/s7-report.json
+            target/a3-android-oidc/s7-suite.json
+            target/a3-android-oidc/native-sites-report.json
           if-no-files-found: error

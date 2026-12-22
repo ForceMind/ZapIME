@@ -134,6 +134,7 @@ public final class OrdinaryRestartHarness {
 ''' + guards + r'''
     void outer(EditorInfo info){
         boolean restarting=true;
+        final boolean retain=restarting&&!scenario.equals("changed_workspace");
         ''' + start_prefix + r'''
         final InputConnection startingConnection=getCurrentInputConnection();
         if(scenario.equals("own_cancel_epoch"))++epoch;
@@ -202,6 +203,10 @@ public final class OrdinaryRestartHarness {
                 self.assertEqual((result["begin"], result["set"], result["end"]), ("0", "0", "0"))
                 self.assertEqual(result["fallback"], "1")
                 self.assertEqual(result["rank"], "0")
+
+    def test_other_workspace_must_not_retain_composition(self):
+        result = self.result("changed_workspace")
+        self.assertEqual((result["outerSet"],result["rank"],result["fallback"]), ("0","0","1"))
 
     def test_normal_false_batch_and_legitimate_queue_advance_still_retain(self):
         for scenario in ("normal", "begin_false", "drain_advance"):

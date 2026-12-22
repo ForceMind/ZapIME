@@ -33,7 +33,7 @@ final class SyncConflictController {
             byte[] material=SyncSecrets.load(context,state.account);
             if (material==null)throw new IOException("sync_material_missing");
             try {
-                String root=new File(context.getFilesDir(),"zapime").getAbsolutePath();
+                String root=AccountWorkspace.activeRoot(context).getAbsolutePath();
                 JSONObject result=action.run(root,state.account.toString(),material);
                 SyncConsentController.requireTransfer(context,state,config,connection,local,cancel);
                 return result;
@@ -44,7 +44,7 @@ final class SyncConflictController {
     static JSONObject next(Context context,AccountLoginProtocol.Config config,SyncConsentStore.State state,
             SyncHttp.Cancellation cancel) throws IOException {
         return use(context,config,state,cancel,(root,account,material) -> {
-            for (int kind:new int[]{1,3,4}) {
+            for (int kind:new int[]{1,3,4,5}) {
                 if ((state.selectedScopes&(1<<kind))==0)continue;
                 JSONObject value=reply(NativeCore.scopedSyncConflicts(root,account,material,kind));
                 JSONArray rows=value.optJSONArray("conflicts");

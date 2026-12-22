@@ -132,6 +132,57 @@ fn sync_store(env: &mut JNIEnv<'_>, root: &JString<'_>) -> Result<Store, String>
     Store::open_sync_writer(&database(env, root)?).map_err(|_| "sync_client_storage".into())
 }
 
+/// Account selection can create a new empty workspace without opening an
+/// input engine. Existing files are validated via the read-only v2 handler.
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_ensureWorkspace(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let path = database(&mut env, &root)?;
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                Store::open_sync_reader(&path).map_err(|_| "sync_client_storage")?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let parent = path.parent().ok_or("sync_workspace_unavailable")?;
+                fs::create_dir_all(parent).map_err(|_| "sync_workspace_unavailable")?;
+                Store::open(&path).map_err(|_| "sync_client_storage")?;
+            }
+            _ => return Err("sync_workspace_unavailable".into()),
+        }
+        Ok(json!({"initialized":true}))
+    }))
+    .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
+/// Independent read-only switch warning; no staging, acknowledgement or queue mutation.
+#[no_mangle]
+pub extern "system" fn Java_org_zapime_android_NativeCore_workspacePending(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    scopes: jint,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let scopes = u32::try_from(scopes).map_err(|_| "sync_workspace_invalid")?;
+        let path = database(&mut env, &root)?;
+        let count = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => Store::open_sync_reader(&path)
+                .and_then(|store| store.workspace_pending_count(scopes))
+                .map_err(|_| "sync_client_storage")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            _ => return Err("sync_workspace_unavailable".into()),
+        };
+        Ok(json!({"pending":count}))
+    }))
+    .unwrap_or_else(|_| Err("sync_workspace_failed".into()));
+    reply(&mut env, result)
+}
+
 fn client_error(error: client::Error) -> Value {
     let code = error.to_string();
     match error {
@@ -231,7 +282,7 @@ fn stage_sync_upload(
         let material = material(&mut env, profile, &wire)?;
         let mut store = sync_store(&mut env, &root)?;
         let upload = if let Some(kind) = kind {
-            if ![1, 3, 4].contains(&kind) {
+            if ![1, 3, 4, 5].contains(&kind) {
                 return Err("sync_workspace_invalid".into());
             }
             client::stage_next_scoped(&mut store, profile, &material, kind as u8)
@@ -359,7 +410,7 @@ pub extern "system" fn Java_org_zapime_android_NativeCore_scopedSyncCursor(
     kind: jint,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        if ![1, 3, 4].contains(&kind) {
+        if ![1, 3, 4, 5].contains(&kind) {
             return Err("sync_workspace_invalid".into());
         }
         let profile = account(&mut env, &profile)?;
@@ -385,7 +436,7 @@ pub extern "system" fn Java_org_zapime_android_NativeCore_applyScopedSyncPage(
     response: JByteArray,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        if after < 0 || ![1,3,4].contains(&kind) { return Err("sync_workspace_invalid".into()); }
+        if after < 0 || ![1,3,4,5].contains(&kind) { return Err("sync_workspace_invalid".into()); }
         let profile = account(&mut env, &profile)?;
         let material = material(&mut env, profile, &wire)?;
         let response = bytes(&mut env, &response, zapime_data::quarantine::MAX_PAGE_BYTES)?;
@@ -408,7 +459,7 @@ pub extern "system" fn Java_org_zapime_android_NativeCore_scopedSyncConflicts(
     kind: jint,
 ) -> jstring {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        if ![1, 3, 4].contains(&kind) {
+        if ![1, 3, 4, 5].contains(&kind) {
             return Err("sync_workspace_invalid".into());
         }
         let profile = account(&mut env, &profile)?;

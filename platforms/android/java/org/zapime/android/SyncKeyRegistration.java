@@ -148,7 +148,7 @@ final class SyncKeyRegistration {
      * earlier inspect snapshot alone cannot authenticate a later vault read.
      */
     private static void loadedPrepared(Context context,UUID account,Descriptor descriptor,byte[] material)throws IOException {
-        String root=new java.io.File(context.getFilesDir(),"zapime").getAbsolutePath();
+        String root=AccountWorkspace.activeRoot(context).getAbsolutePath();
         String raw=NativeCore.syncWorkspaceStatus(root,account.toString(),material);byte[] bytes=null;
         try{
             if(raw==null||raw.length()>512)throw invalid();bytes=raw.getBytes(StandardCharsets.UTF_8);

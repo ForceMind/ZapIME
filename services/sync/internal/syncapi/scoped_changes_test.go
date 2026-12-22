@@ -88,7 +88,8 @@ func TestPostgresScopedChanges(t *testing.T) {
 	if objects.gets != 5 {
 		t.Fatal("read an unselected object", objects.gets)
 	}
-	for _, query := range []string{"kind=2&after=0&limit=2", "kind=5&after=0&limit=2", "kind=1&after=-1&limit=2", "kind=1&after=0&limit=101", "kind=1&after=0&limit=0", "kind=1&after=0", "kind=1&kind=4&after=0&limit=2", "kind=1&after=0&limit=2&extra=1"} {
+	check(5, 0, 1, 1, []Change{changes[5]})
+	for _, query := range []string{"kind=2&after=0&limit=2", "kind=6&after=0&limit=2", "kind=1&after=-1&limit=2", "kind=1&after=0&limit=101", "kind=1&after=0&limit=0", "kind=1&after=0", "kind=1&kind=4&after=0&limit=2", "kind=1&after=0&limit=2&extra=1"} {
 		if out := call(credential.Token, "/v1/changes/scoped?"+query); out.Code != 400 {
 			t.Fatal("invalid query accepted", query, out.Code)
 		}
@@ -102,7 +103,7 @@ func TestPostgresScopedChanges(t *testing.T) {
 	if out := call(member.Token, "/v1/changes/scoped?kind=1&after=0&limit=2"); out.Code != 401 {
 		t.Fatal("revoked device read scoped history", out.Code)
 	}
-	if _, err := s.PullScoped(ctx, memberActor, 1, 0, 2); !errors.Is(err, ErrUnauthorized) || objects.gets != 5 {
+	if _, err := s.PullScoped(ctx, memberActor, 1, 0, 2); !errors.Is(err, ErrUnauthorized) || objects.gets != 6 {
 		t.Fatal("stale device authorization read object", err, objects.gets)
 	}
 	if out := call(credential.Token, "/v1/changes?after=0&limit=100"); out.Code != 503 {

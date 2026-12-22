@@ -29,6 +29,8 @@ public final class ZapInputMethodService extends InputMethodService {
     private final KeyboardTouch touches=new KeyboardTouch(this,main);
     private KeyboardTheme theme;
     private long handle, searchHandle, generation;
+    private File editorWorkspace;
+    private final Runnable workspaceChanged = this::workspaceChanged;
     private LocalDataPanel dataPanel;
     private String dataKind="all", searchQuery="", searchBefore="";
     private boolean searchActive, searchReady, searchClosing, searchChinese=true;
@@ -89,6 +91,40 @@ public final class ZapInputMethodService extends InputMethodService {
     private Button voiceStop,voiceInsert,voiceToggle;
     private boolean voiceBack;
     private int dp(int n) { return (int)(n * getResources().getDisplayMetrics().density); }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        AccountWorkspace.setChangeListener(workspaceChanged);
+    }
+
+    private void workspaceChanged() {
+        File selected = AccountWorkspace.activeRoot(this);
+        if (selected.equals(editorWorkspace)) return;
+        EditorInfo info = getCurrentInputEditorInfo();
+        InputConnection connection = getCurrentInputConnection();
+        final int lifecycle=inputLifecycle;
+        boolean current = info != null && info == editorInfoIdentity && connection != null && connection == editorConnection;
+        cancelVerifiedRestart("fresh_workspace",false);
+        invalidateRanking(true,false);
+        rankingContext.suspend();
+        cancelMarkerLoss();
+        learning.suspend();
+        cancelVoice(false);
+        touches.cancel();
+        if(current && selectionEcho.ownedCompositionEnd(preedit.length())>=0 && !preedit.isEmpty())
+            connection.finishComposingText();
+        if(lifecycle!=inputLifecycle) return;
+        latestCandidateView=null;firstCandidateId=null;shownCompositionRevision=-1;
+        inputReplies.clear();replyUnits=0;selectionEcho.invalidate();
+        ++epoch;++dataQuerySerial;ready=false;preedit="";generation=0;
+        dataPanel=null;searchActive=false;searchReady=false;searchClosing=false;
+        if(current && info == getCurrentInputEditorInfo() && connection == getCurrentInputConnection()) {
+            rebuildCore(info,false,selected);
+        } else {
+            editorWorkspace=null;
+            worker.execute(()->{closeSearchCore();if(handle!=0){NativeCore.close(handle);handle=0;}});
+        }
+    }
 
     @Override public View onCreateInputView() {
         final boolean keepTools=canKeepTools(getCurrentInputEditorInfo());
@@ -456,23 +492,25 @@ public final class ZapInputMethodService extends InputMethodService {
     }
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
         final int startingLifecycle=++inputLifecycle;
+        final File workspace=AccountWorkspace.activeRoot(this);
+        final boolean retain=restarting&&workspace.equals(editorWorkspace);
         final InputConnection startingConnection=getCurrentInputConnection();
         final String trustedBefore=configurationContext==null?rankingContext.text():configurationContext;
         traceComposition(restarting?CompositionTrace.Event.INPUT_RESTART:CompositionTrace.Event.INPUT_NEW);
-        final boolean keepTools=restarting&&canKeepTools(info);
+        final boolean keepTools=retain&&canKeepTools(info);
         notePanel(restarting?"input_restart":"input_new");if(keepTools)notePanel("restart_keep_tools");
         learning.beginEditor(false);cancelVoice(false);touches.cancel();
         ++inputStarts;if(restarting)++inputRestarts;else restartDecision="new_editor";
         if(inputLifecycle!=startingLifecycle||getCurrentInputConnection()!=startingConnection
                 ||getCurrentInputEditorInfo()!=info)return;
-        if(restarting&&reusePendingRestart(info)){
+        if(retain&&reusePendingRestart(info)){
             // Keep the barrier, held replies/actions and original deadline.
             // Only a newest-generation proof may release them; physical reads
             // are serial and bounded, never restarted on the input thread.
             super.onStartInput(info,restarting);return;
         }
         RestartTicket priorRestart=verifiedRestart!=null?verifiedRestart:restoringRestart;
-        if(priorRestart!=null&&epoch==priorRestart.epoch&&info==priorRestart.info
+        if(retain&&priorRestart!=null&&epoch==priorRestart.epoch&&info==priorRestart.info
                 &&getCurrentInputConnection()==priorRestart.connection&&sameEditor(info)&&EnglishLearningEligibility.allows(info,privateSession)){
             // A second same-editor restart cannot silently consume held keys
             // and report a successful ordinary retain. Explicitly retire this
@@ -492,12 +530,17 @@ public final class ZapInputMethodService extends InputMethodService {
         // fresh verification or rebuild using an older EditorInfo.
         final int resumeEpoch=epoch,resumeStarts=inputStarts;
         final InputConnection resumeConnection=getCurrentInputConnection();
-        final RestartRetention retained=restarting?retainRestartedComposition(info):RestartRetention.REJECTED;
+        final RestartRetention retained=retain?retainRestartedComposition(info):RestartRetention.REJECTED;
         if(retained==RestartRetention.INVALIDATED
                 ||!inputStartCurrent(resumeEpoch,resumeStarts,startingLifecycle,resumeConnection,info))return;
         if(retained==RestartRetention.RETAINED){editorInfoIdentity=info;editorConnection=resumeConnection;beginRankingEditor(info,false);configureRanking();return;}
         // Ordinary restart frame ends.
-        if(restarting&&beginVerifiedRestart(info,trustedBefore))return;
+        if(retain&&beginVerifiedRestart(info,trustedBefore))return;
+        rebuildCore(info,keepTools,workspace);
+    }
+
+    private void rebuildCore(EditorInfo info,boolean keepTools,File workspace) {
+        editorWorkspace=workspace;
         latestCandidateView=null;firstCandidateId=null;shownCompositionRevision=-1;
         inputReplies.clear();replyUnits=0;
         editorPackage=info.packageName;editorField=info.fieldId;editorType=info.inputType;editorOptions=info.imeOptions;
@@ -520,8 +563,8 @@ public final class ZapInputMethodService extends InputMethodService {
         worker.execute(() -> {
             closeSearchCore();if(handle!=0) { NativeCore.close(handle); handle=0; }
             try {
-                ResourceInstaller.prepare(this);
-                handle=NativeCore.open(new File(getFilesDir(),"zapime").getAbsolutePath(), privateMode);
+                ResourceInstaller.prepare(this,workspace);
+                handle=NativeCore.open(workspace.getAbsolutePath(), privateMode);
                 final boolean success = handle!=0;
                 if(success)NativeCore.request(handle,new JSONObject().put("op","candidate_ranking").put("enabled",enhance).toString());
                 final JSONObject initial=success?new JSONObject(NativeCore.request(handle,new JSONObject().put("op","layout").put("name",useNine?"nine_key":"qwerty").toString())):null;
@@ -829,9 +872,11 @@ public final class ZapInputMethodService extends InputMethodService {
     }
     private void dataRequest(JSONObject input,java.util.function.Consumer<JSONObject> done){
         if(privateSession||!ready||!layer.equals("data"))return;final int active=epoch;final LocalDataPanel owner=dataPanel;
+        final File workspace=editorWorkspace;
+        if(workspace==null)return;
         if(input.optString("op").equals("personal_commit")){invalidateRanking(true,false);learning.invalidate();}
         final boolean query=input.optString("op").equals("personal_query");final int serial=query?++dataQuerySerial:0;
-        (query?reader:worker).execute(()->{if(query?serial!=dataQuerySerial:handle==0)return;JSONObject result;try{result=new JSONObject(query?NativeCore.queryPersonal(new File(getFilesDir(),"zapime").getAbsolutePath(),input.toString()):NativeCore.request(handle,input.toString()));}catch(Exception error){result=new JSONObject();try{result.put("error","local_failure");}catch(JSONException ignored){}}final JSONObject value=result;
+        (query?reader:worker).execute(()->{if(query?serial!=dataQuerySerial:handle==0)return;JSONObject result;try{result=new JSONObject(query?NativeCore.queryPersonal(workspace.getAbsolutePath(),input.toString()):NativeCore.request(handle,input.toString()));}catch(Exception error){result=new JSONObject();try{result.put("error","local_failure");}catch(JSONException ignored){}}final JSONObject value=result;
             main.post(()->{traceReplyEpoch(CompositionTrace.ReplyPath.PERSONAL,active);if(epoch!=active||privateSession||dataPanel!=owner||!layer.equals("data")||(query&&serial!=dataQuerySerial))return;if(!value.has("error")&&input.optString("op").equals("personal_commit"))deliverInputReply(active,value,null,null);done.accept(value);});});
     }
     private void captureClipboard(){
@@ -848,10 +893,10 @@ public final class ZapInputMethodService extends InputMethodService {
     }
     private void startDataSearch(){
         if(holdRestartAction(this::startDataSearch,1,false))return;
-        if(privateSession||!ready||dataPanel==null)return;dataKind=dataPanel.kind;searchQuery=dataPanel.query;searchBefore=searchQuery;
+        if(privateSession||!ready||dataPanel==null||editorWorkspace==null)return;final File workspace=editorWorkspace;dataKind=dataPanel.kind;searchQuery=dataPanel.query;searchBefore=searchQuery;
         invalidateRanking(true,false);rankingContext.suspend();
         command("CommitRaw",null);learning.invalidate();searchActive=true;searchReady=false;searchClosing=false;searchChinese=true;shift=false;layer="letters";renderKeys();idleToolbar();refreshStatus();final int active=epoch;
-        worker.execute(()->{closeSearchCore();try{searchHandle=NativeCore.open(new File(getFilesDir(),"zapime").getAbsolutePath(),true);if(searchHandle==0)throw new IOException();JSONObject initial=new JSONObject(NativeCore.request(searchHandle,new JSONObject().put("op","layout").put("name","qwerty").toString()));main.post(()->{if(epoch==active&&searchActive){searchReady=true;applySearch(initial,null);}});}catch(Exception|LinkageError error){main.post(()->{if(epoch==active){searchReady=false;status.setText("搜索键盘准备失败，请取消后重试");}});}});
+        worker.execute(()->{closeSearchCore();try{searchHandle=NativeCore.open(workspace.getAbsolutePath(),true);if(searchHandle==0)throw new IOException();JSONObject initial=new JSONObject(NativeCore.request(searchHandle,new JSONObject().put("op","layout").put("name","qwerty").toString()));main.post(()->{if(epoch==active&&searchActive){searchReady=true;applySearch(initial,null);}});}catch(Exception|LinkageError error){main.post(()->{if(epoch==active){searchReady=false;status.setText("搜索键盘准备失败，请取消后重试");}});}});
     }
     private void closeSearchCore(){if(searchHandle!=0){NativeCore.close(searchHandle);searchHandle=0;}}
     private void finishDataSearch(boolean keep){
@@ -1005,6 +1050,7 @@ public final class ZapInputMethodService extends InputMethodService {
     private void enter(InputConnection connection) { invalidateRanking(true,false);learning.invalidate();selectionEcho.invalidate();EditorInfo info=getCurrentInputEditorInfo(); int action=info==null?0:info.imeOptions & EditorInfo.IME_MASK_ACTION; if(action!=0 && action!=EditorInfo.IME_ACTION_NONE && action!=EditorInfo.IME_ACTION_UNSPECIFIED && (info.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION)==0)connection.performEditorAction(action); else connection.commitText("\n",1); }
     @Override public void onFinishInput() {++inputLifecycle;cancelVerifiedRestart("fresh_finished",false);editorInfoIdentity=null;editorConnection=null;editorAfterSnapshot=null;traceComposition(CompositionTrace.Event.INPUT_FINISHED); suspendRanking();latestCandidateView=null;firstCandidateId=null;shownCompositionRevision=-1;learning.suspend();cancelMarkerLoss();inputReplies.clear();replyUnits=0;selectionEcho.invalidate();editorPackage=null;cancelVoice(false);touches.cancel();++epoch;++dataQuerySerial; ready=false;searchReady=false;searchActive=false;searchClosing=false;searchQuery="";dataPanel=null; preedit=""; if(getCurrentInputConnection()!=null)getCurrentInputConnection().finishComposingText(); worker.execute(() -> { closeSearchCore();if(handle!=0) { NativeCore.close(handle); handle=0; } }); super.onFinishInput(); }
     @Override public void onDestroy() {
+        AccountWorkspace.clearChangeListener(workspaceChanged);
         // InputMethodService.onDestroy invokes our onFinishInput. Keep the worker
         // accepting that final close before shutting it down; both closes are queued
         // on its owning thread and clear the handle so the core is closed once.
