@@ -508,7 +508,22 @@ public final class NativeAccountActivity extends Activity {
                 if (!busy) { failedPassword = false; validate(); }
             });
             user.setOnFocusChangeListener((v, hasFocus) -> validate());
-            password.setOnFocusChangeListener((v, hasFocus) -> validate());
+            password.setOnFocusChangeListener((v, hasFocus) -> {
+                if (!hasFocus && revealed) setRevealed(false);
+                validate();
+            });
+            // A window can lose focus without moving focus to a different field.
+            password.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                final android.view.ViewTreeObserver.OnWindowFocusChangeListener focus = hasFocus -> {
+                    if (!hasFocus && revealed) setRevealed(false);
+                };
+                @Override public void onViewAttachedToWindow(View view) {
+                    view.getViewTreeObserver().addOnWindowFocusChangeListener(focus);
+                }
+                @Override public void onViewDetachedFromWindow(View view) {
+                    view.getViewTreeObserver().removeOnWindowFocusChangeListener(focus);
+                }
+            });
             user.setOnEditorActionListener((v, id, event) -> { password.requestFocus(); return true; });
             password.setOnEditorActionListener((v, id, event) -> { submit(); return true; });
             validate();
