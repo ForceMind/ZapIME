@@ -7,8 +7,9 @@ fixture="$build/fixture-$$.p12"
 trap 'rm -f "$fixture"' EXIT
 keytool -genkeypair -alias fixture -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=localhost' -ext 'SAN=dns:localhost' -storetype PKCS12 -keystore "$fixture" -storepass changeit -keypass changeit -noprompt >/dev/null 2>&1
 "${JAVAC:-javac}" -source 8 -target 8 -encoding UTF-8 -d "$build/classes" \
-  platforms/android/java/org/zapime/android/{AccountLoginProtocol,SyncHttp,SyncWorker}.java \
-  platforms/android/tests/jvm/{AccountLoginProtocolSmoke,SyncHttpSmoke,SyncKeyHttpSmoke,SyncTransferHttpSmoke,SyncWorkerSmoke}.java
+  platforms/android/java/org/zapime/android/{AccountFormRules,AccountLoginProtocol,SyncHttp,SyncWorker}.java \
+  platforms/android/tests/jvm/{AccountFormRulesSmoke,AccountLoginProtocolSmoke,SyncHttpSmoke,SyncKeyHttpSmoke,SyncTransferHttpSmoke,SyncWorkerSmoke}.java
+"${JAVA:-java}" -cp "$build/classes" org.zapime.android.AccountFormRulesSmoke
 "${JAVA:-java}" -cp "$build/classes" org.zapime.android.AccountLoginProtocolSmoke
 # Desktop OpenJDK strips Origin by default. Allow the Android request header
 # only in this loopback fixture. The server still requires the exact origin.

@@ -137,7 +137,7 @@ final class SyncHttp {
             throw new Failure("login_config");
         return exchange(server.resolve("/console/api/local/"+operation),null,cancellation,
                 detect?"GET":"POST",body,"application/json","application/json",detect?4096:32768,
-                "account_taken",false,null,null,false,detect?null:server.toString());
+                "native-register".equals(operation)?"account_taken":null,false,null,null,false,detect?null:server.toString());
     }
     static void validateAccessToken(String accessToken)throws Failure {
         if(accessToken==null||accessToken.length()>16384
@@ -212,7 +212,14 @@ final class SyncHttp {
             int status=connection.getResponseCode();cancellation.check();
             if(status!=200){
                 if(status>=300&&status<400)throw new Failure("redirect");
-                if(conflict!=null&&status==409)throw new Failure(conflict);
+                if(conflict!=null&&status==409) {
+                    if ("account_taken".equals(conflict)) throw registrationConflict(connection,cancellation,deadline);
+                    throw new Failure(conflict);
+                }
+                if (endpoint.getPath().startsWith("/console/api/local/")) {
+                    if (status==400) throw new Failure("invalid");
+                    if (status>=500) throw new Failure("unavailable");
+                }
                 if(transfer&&status==413)throw new Failure("payload_too_large");
                 if(transfer&&status==507)throw new Failure("storage_full");
                 throw new Failure(status==401?"unauthorized":status==403?"forbidden":status==404?"unsupported":status==429?"limited":"http");
@@ -230,8 +237,41 @@ final class SyncHttp {
             cancellation.check();if(out.size()==0)throw new Failure("response");return out.toByteArray();
         }catch(Failure known){throw known;}
         catch(SSLException tls){cancellation.check();throw new Failure("tls");}
+        catch(SocketTimeoutException timeout){cancellation.check();throw new Failure("timeout");}
         catch(IOException|RuntimeException unavailable){cancellation.check();throw new Failure("network");}
         finally{if(connection!=null)connection.disconnect();}
+    }
+    // Only native registration has these two defined 409 codes. Validate a
+    // bounded fixed response without displaying or retaining server prose.
+    private static Failure registrationConflict(HttpsURLConnection connection,Cancellation cancellation,long deadline)
+            throws Failure {
+        String type=connection.getContentType();
+        if(type==null||!type.split(";",2)[0].trim().equalsIgnoreCase("application/json"))
+            return new Failure("account_taken");
+        byte[] bytes=new byte[96];
+        try(InputStream input=connection.getErrorStream()){
+            if(input==null)return new Failure("account_taken");
+            int used=0;
+            while(used<bytes.length){
+                connection.setReadTimeout(timeout(deadline,cancellation));
+                int read=input.read(bytes,used,bytes.length-used);
+                if(read<0)break;
+                if(read==0)return new Failure("account_taken");
+                used+=read;
+            }
+            cancellation.check();
+            if(used==bytes.length)return new Failure("account_taken");
+            if(matchesAscii(bytes,used,"{\"error\":\"username_taken\"}\n"))return new Failure("username_taken");
+            if(matchesAscii(bytes,used,"{\"error\":\"email_already_verified\"}\n"))return new Failure("email_taken");
+            return new Failure("account_taken");
+        }catch(Failure known){throw known;}
+        catch(IOException failure){cancellation.check();return new Failure("account_taken");}
+        finally{Arrays.fill(bytes,(byte)0);}
+    }
+    private static boolean matchesAscii(byte[] bytes,int used,String expected){
+        if(used!=expected.length())return false;
+        for(int i=0;i<used;i++)if(bytes[i]!=expected.charAt(i))return false;
+        return true;
     }
     private SyncHttp(){}
 }

@@ -40,10 +40,13 @@ public final class NativeAccountActivity extends Activity {
     private boolean currentOnly;
     private interface Operation<T> { T run(SyncHttp.Cancellation cancel) throws IOException; }
     private interface Completed<T> { void accept(T value); }
+    private interface Failed { void accept(Exception error); }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         oldOrigin = AccountWorkspace.activeOrigin(this);
         if (state != null) {
             if (state.getBoolean("committed") ||
@@ -207,95 +210,473 @@ public final class NativeAccountActivity extends Activity {
         }, ignored -> { releasePause(); showLogin(); }, this::releasePause);
     }
 
-    private void showLogin() {
-        if (detected == null) { showServer(); return; }
-        LinearLayout page = screen("登录账号");
-        LinearLayout card = Ui.card(page);
-        card.addView(Ui.text(this, "✓  " + detected.config.syncServer, 16, GREEN));
-        if (!currentOnly) action(card, "更换服务器地址", "s7-change-address", false, this::showServer);
-        EditText user = input(card, "用户名", "s7-username", username, InputType.TYPE_CLASS_TEXT);
-        EditText password = input(card, "密码", "s7-password", "",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        CheckBox showPassword = new CheckBox(this);
-        showPassword.setText("显示密码");
-        showPassword.setOnCheckedChangeListener((v, checked) -> {
-            password.setTransformationMethod(checked ? null : android.text.method.PasswordTransformationMethod.getInstance());
-            password.setSelection(password.length());
+    private static final int AUTH_BG = 0xffe5f1ff, AUTH_INK = 0xff162b50;
+    private static final int AUTH_BLUE = 0xff185fe3, AUTH_RED = 0xffc92541;
+    private static final int AUTH_BORDER = 0xffc4d3e9, AUTH_DISABLED = 0xffe5ebf6;
+
+    private LinearLayout authScreen(String heading, Runnable backAction) {
+        LinearLayout page = Ui.column(this);
+        page.setBackgroundColor(AUTH_BG);
+        page.setFocusableInTouchMode(true);
+        page.requestFocus();
+        getWindow().setStatusBarColor(AUTH_BG);
+        getWindow().setNavigationBarColor(android.graphics.Color.WHITE);
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        Button back = Ui.button(this, "‹  账号与同步", AUTH_BG, false);
+        back.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+        back.setTextColor(AUTH_INK);
+        back.setOnClickListener(v -> {
+            if (inFlight == null) backAction.run();
         });
-        card.addView(showPassword);
-        status(card, "");
-        Runnable login = () -> {
-            if (inFlight != null) return;
-            username = user.getText().toString().trim();
-            char[] secret = takeSecret(password);
-            if (username.isEmpty() || secret.length == 0 || secret.length > 128) {
-                Arrays.fill(secret, '\0');
-                feedback("请填写用户名和密码。", AMBER);
-                return;
-            }
-            NativeAccount.Capability capability = detected;
-            String loginName = username;
-            ForegroundSync.pauseSwitch();
-            switchingPaused = true;
-            run("正在登录…", cancellation -> {
-                try {
-                    NativeAccount.Proof verified = NativeAccount.login(capability, loginName, secret, cancellation);
-                    if (reauthAccount != null && !reauthAccount.equals(verified.scope.account))
-                        throw new SyncHttp.Failure("identity");
-                    activated = AccountWorkspace.activate(getApplicationContext(), verified.scope, verified.token, cancellation);
-                    return verified;
-                } finally { Arrays.fill(secret, '\0'); }
-            }, verified -> {
-                committed = true;
-                proof = verified;
-                ForegroundSync.install(getApplication(), verified.scope.config);
-                releasePause();
-                if (reauthScopes != 0) enable(reauthScopes);
-                else if (activated.expectedKey != null && activated.selectedScopes != 0) openStatus();
-                else showFirstSync();
-            }, () -> { Arrays.fill(secret, '\0'); releasePause(); });
-        };
-        action(page, "登录", "s7-login", true, login);
-        password.setOnEditorActionListener((view, id, event) -> { login.run(); return true; });
-        if (reauthAccount == null) {
-            action(page, "注册账号", "s7-register", false, this::showRegister);
-            action(page, "忘记密码", "s7-forgot", false, this::showForgot);
+        Ui.addButton(page, back);
+        LinearLayout headingRow = new LinearLayout(this);
+        headingRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        headingRow.setPadding(Ui.dp(this, 22), 0, Ui.dp(this, 13), Ui.dp(this, 8));
+        TextView title = Ui.text(this, heading, 26, AUTH_INK);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        headingRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        headingRow.addView(new AccountBanner(this), new LinearLayout.LayoutParams(
+                Ui.dp(this, 146), Ui.dp(this, 86)));
+        page.addView(headingRow);
+        return page;
+    }
+
+    private LinearLayout authCard(LinearLayout page) {
+        LinearLayout card = Ui.column(this);
+        card.setPadding(Ui.dp(this, 22), Ui.dp(this, 16), Ui.dp(this, 22), Ui.dp(this, 24));
+        card.setBackground(Ui.shape(this, android.graphics.Color.WHITE, 24));
+        page.addView(card, new LinearLayout.LayoutParams(-1, -2, 1));
+        return card;
+    }
+
+    private Button authAction(LinearLayout parent, String label, String id, boolean primary, Runnable run) {
+        Button button = action(parent, label, id, primary, run);
+        button.setTextColor(primary ? new android.content.res.ColorStateList(
+                new int[][]{{-android.R.attr.state_enabled}, {}}, new int[]{0xff617694, android.graphics.Color.WHITE})
+                : AUTH_BLUE);
+        if (primary) {
+            android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+            states.addState(new int[]{-android.R.attr.state_enabled}, Ui.shape(this, AUTH_DISABLED, 9));
+            states.addState(new int[]{}, Ui.shape(this, AUTH_BLUE, 9));
+            button.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x25ffffff), states, null));
+        } else button.setBackground(Ui.shape(this, android.graphics.Color.TRANSPARENT, 8));
+        return button;
+    }
+
+    private Button authLink(LinearLayout parent, String label, String id, Runnable run) {
+        Button button = authAction(parent, label, id, false, run);
+        button.setTextSize(14);
+        return button;
+    }
+
+    private Button serverBadge(LinearLayout parent, Runnable changeAddress) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView server = Ui.text(this, "●  " + detected.config.syncServer + "\n已连接", 13, GREEN);
+        server.setTypeface(null, android.graphics.Typeface.BOLD);
+        row.addView(server, new LinearLayout.LayoutParams(0, -2, 1));
+        Button change = null;
+        if (!currentOnly && changeAddress != null) {
+            change = Ui.button(this, "更换", android.graphics.Color.TRANSPARENT, false);
+            change.setTextColor(AUTH_BLUE);
+            change.setContentDescription("s7-change-address");
+            change.setOnClickListener(v -> { if (inFlight == null) changeAddress.run(); });
+            row.addView(change, new LinearLayout.LayoutParams(-2, Ui.dp(this, 48)));
         }
-        Ui.showPage(this, page);
+        parent.addView(row);
+        View rule = new View(this);
+        rule.setBackgroundColor(0xffe0e7f1);
+        parent.addView(rule, new LinearLayout.LayoutParams(-1, Ui.dp(this, 1)));
+        return change;
+    }
+
+    private void formTitle(LinearLayout parent, String label) {
+        TextView title = Ui.text(this, label, 14, AUTH_INK);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        LinearLayout.LayoutParams margin = new LinearLayout.LayoutParams(-1, -2);
+        margin.topMargin = Ui.dp(this, 14);
+        parent.addView(title, margin);
+    }
+
+    private android.graphics.drawable.Drawable outline(int color) {
+        android.graphics.drawable.GradientDrawable border = Ui.shape(this, android.graphics.Color.WHITE, 9);
+        border.setStroke(Ui.dp(this, 1), color);
+        return border;
+    }
+
+    private EditText authInput(LinearLayout parent, String id, String initial, int type, String hint) {
+        EditText edit = new EditText(this);
+        edit.setSingleLine(true);
+        edit.setContentDescription(id);
+        edit.setInputType(type);
+        edit.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                | android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+        edit.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        edit.setSaveEnabled(false);
+        edit.setText(initial);
+        edit.setHint(hint);
+        edit.setTextColor(AUTH_INK);
+        edit.setTextSize(16);
+        edit.setHintTextColor(Ui.MUTED);
+        edit.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), 0);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, Ui.dp(this, 48));
+        size.topMargin = Ui.dp(this, 7);
+        parent.addView(edit, size);
+        edit.setBackground(outline(AUTH_BORDER));
+        return edit;
+    }
+
+    private TextView fieldMessage(LinearLayout parent, String id) {
+        TextView message = Ui.text(this, "", 12, Ui.MUTED);
+        message.setContentDescription(id);
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(-1, -2);
+        space.topMargin = Ui.dp(this, 5);
+        parent.addView(message, space);
+        return message;
+    }
+
+    private void hideFormKeyboard(EditText field) {
+        android.view.inputmethod.InputMethodManager keyboard =
+                (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(field.getWindowToken(), 0);
+    }
+
+    private void observe(EditText field, Runnable changed) {
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { changed.run(); }
+        });
+    }
+
+    private void showLogin() { showLogin(false); }
+
+    private void showLogin(boolean registered) {
+        if (detected == null) { showServer(); return; }
+        new Credentials(false, registered, "").show();
     }
 
     private void showRegister() {
-        if (!detected.registration) {
-            new AlertDialog.Builder(this).setTitle("注册关闭").setMessage("请联系管理员创建账号。")
-                    .setPositiveButton("返回登录", null).show();
-            return;
+        if (detected == null) { showServer(); return; }
+        if (!detected.registration) { showRegistrationClosed(); return; }
+        new Credentials(true, false, "").show();
+    }
+
+    private void showRegistrationClosed() {
+        LinearLayout page = authScreen("注册账号", this::showLogin);
+        LinearLayout card = authCard(page);
+        serverBadge(card, this::showServer);
+        formTitle(card, "当前服务器未开放注册");
+        card.addView(Ui.text(this, "已有账号仍可登录，或联系管理员开通账号。", 14, Ui.MUTED));
+        authAction(card, "去登录", "s7-back-login", true, this::showLogin);
+        if (!currentOnly) authLink(card, "更换服务器", "s7-register-change", this::showServer);
+        Ui.showPage(this, page);
+    }
+
+    private void showRegistrationUnknown(String email) {
+        LinearLayout page = authScreen("注册账号", this::showLogin);
+        LinearLayout card = authCard(page);
+        serverBadge(card, this::showServer);
+        formTitle(card, "用户名");
+        card.addView(Ui.text(this, username, 16, AUTH_INK));
+        TextView notice = Ui.text(this, "网络异常，暂时无法确认注册结果。请先尝试登录，避免重复创建账号。", 14, AMBER);
+        notice.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
+        notice.setBackground(Ui.shape(this, 0xfffff3df, 10));
+        card.addView(notice);
+        authAction(card, "去登录", "s7-back-login", true, this::showLogin);
+        authLink(card, "返回注册", "s7-return-register", () -> new Credentials(true, false, email).show());
+        Ui.showPage(this, page);
+    }
+
+    private final class Credentials {
+        final boolean registration, registered;
+        final String priorEmail;
+        final LinearLayout page, card;
+        EditText user, password, email;
+        LinearLayout passwordFrame, emailFields;
+        TextView userMessage, passwordMessage, emailMessage;
+        Button change, reveal, addEmail, submit, alternate, forgot, recheck;
+        boolean busy, revealed, failedUser, failedEmail, failedPassword;
+
+        Credentials(boolean registration, boolean registered, String priorEmail) {
+            this.registration = registration;
+            this.registered = registered;
+            this.priorEmail = priorEmail;
+            page = authScreen(registration ? "注册账号" : "登录账号", () -> {
+                if (password != null) password.getText().clear();
+                if (registration) showLogin();
+                else showServer();
+            });
+            card = authCard(page);
         }
-        LinearLayout page = screen("注册账号");
-        LinearLayout card = Ui.card(page);
-        card.addView(Ui.text(this, detected.config.syncServer.toString(), 16, Ui.MUTED));
-        EditText user = input(card, "用户名", "s7-register-username", username, InputType.TYPE_CLASS_TEXT);
-        EditText password = input(card, "密码 · 至少 12 个字符", "s7-register-password", "",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText email = input(card, "邮箱（选填）", "s7-register-email", "",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        status(card, "");
-        action(page, "注册账号", "s7-submit-register", true, () -> {
-            username = user.getText().toString().trim();
-            String loginName = username, mail = email.getText().toString().trim();
+
+        void show() {
+            change = serverBadge(card, () -> {
+                password.getText().clear();
+                showServer();
+            });
+            status(card, registered ? "注册成功，请使用刚设置的密码登录。" : "");
+            if (registered) {
+                feedback.setTextColor(GREEN);
+                feedback.setPadding(Ui.dp(NativeAccountActivity.this, 10), Ui.dp(NativeAccountActivity.this, 8),
+                        Ui.dp(NativeAccountActivity.this, 10), Ui.dp(NativeAccountActivity.this, 8));
+                feedback.setBackground(Ui.shape(NativeAccountActivity.this, 0xffe0f4eb, 8));
+            } else feedback.setVisibility(View.GONE);
+            formTitle(card, "用户名");
+            user = authInput(card, registration ? "s7-register-username" : "s7-username",
+                    username, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                    registration ? "例如 lin_2026" : "请输入用户名或已验证邮箱");
+            userMessage = fieldMessage(card, "s7-username-feedback");
+            formTitle(card, "密码");
+            passwordFrame = new LinearLayout(NativeAccountActivity.this);
+            passwordFrame.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams passwordSize = new LinearLayout.LayoutParams(-1, Ui.dp(NativeAccountActivity.this, 48));
+            passwordSize.topMargin = Ui.dp(NativeAccountActivity.this, 7);
+            card.addView(passwordFrame, passwordSize);
+            password = authInput(passwordFrame, registration ? "s7-register-password" : "s7-password", "",
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                    registration ? "设置 12–128 个字符的密码" : "请输入登录密码");
+            password.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            password.setLayoutParams(new LinearLayout.LayoutParams(0, -1, 1));
+            password.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                    | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            reveal = Ui.button(NativeAccountActivity.this, "", android.graphics.Color.TRANSPARENT, false);
+            reveal.setContentDescription("显示密码");
+            reveal.setTooltipText("显示密码");
+            reveal.setCompoundDrawablesWithIntrinsicBounds(Ui.icon(NativeAccountActivity.this, "eye", Ui.MUTED), null, null, null);
+            reveal.setPadding(Ui.dp(NativeAccountActivity.this, 10), 0, 0, 0);
+            passwordFrame.addView(reveal, new LinearLayout.LayoutParams(Ui.dp(NativeAccountActivity.this, 44), -1));
+            reveal.setOnClickListener(v -> setRevealed(!revealed));
+            passwordMessage = fieldMessage(card, "s7-password-feedback");
+            if (registration) {
+                addEmail = authLink(card, "›  添加邮箱（选填）", "s7-add-email", this::toggleEmail);
+                addEmail.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+                if (!detected.mail) card.addView(Ui.text(NativeAccountActivity.this,
+                        "当前服务器未开启邮件找回", 12, Ui.MUTED));
+                emailFields = Ui.column(NativeAccountActivity.this);
+                card.addView(emailFields);
+                formTitle(emailFields, "邮箱（选填）");
+                email = authInput(emailFields, "s7-register-email", priorEmail,
+                        InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, "name@example.com");
+                emailMessage = fieldMessage(emailFields, "s7-email-feedback");
+                emailFields.setVisibility(priorEmail.isEmpty() ? View.GONE : View.VISIBLE);
+                if (!priorEmail.isEmpty()) addEmail.setText("⌄  邮箱（选填）");
+                email.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                        | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+                email.setOnEditorActionListener((view, id, event) -> { submit(); return true; });
+                observe(email, () -> { if (!busy) { failedEmail = false; validate(); } });
+                email.setOnFocusChangeListener((v, hasFocus) -> validate());
+            }
+            submit = authAction(card, registration ? "注册账号" : "登录",
+                    registration ? "s7-submit-register" : "s7-login", true, this::submit);
+            if (registration) alternate = authLink(card, "已有账号？  去登录", "s7-back-login", () -> {
+                password.getText().clear();
+                showLogin();
+            });
+            else if (reauthAccount == null) {
+                LinearLayout links = new LinearLayout(NativeAccountActivity.this);
+                card.addView(links);
+                LinearLayout left = Ui.column(NativeAccountActivity.this);
+                LinearLayout right = Ui.column(NativeAccountActivity.this);
+                links.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+                links.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
+                alternate = authLink(left, "注册账号", "s7-register", () -> {
+                    password.getText().clear();
+                    showRegister();
+                });
+                forgot = authLink(right, "忘记密码", "s7-forgot", () -> {
+                    password.getText().clear();
+                    showForgot();
+                });
+            }
+            recheck = authLink(card, "重新检测服务器", "s7-recheck", () -> {
+                password.getText().clear();
+                showServer();
+            });
+            recheck.setVisibility(View.GONE);
+            observe(user, () -> {
+                if (!busy) {
+                    username = user.getText().toString();
+                    failedUser = false;
+                    validate();
+                }
+            });
+            observe(password, () -> {
+                if (!busy) { failedPassword = false; validate(); }
+            });
+            user.setOnFocusChangeListener((v, hasFocus) -> validate());
+            password.setOnFocusChangeListener((v, hasFocus) -> validate());
+            user.setOnEditorActionListener((v, id, event) -> { password.requestFocus(); return true; });
+            password.setOnEditorActionListener((v, id, event) -> { submit(); return true; });
+            validate();
+            Ui.showPage(NativeAccountActivity.this, page);
+            // The server test fills fields by their normal input controls.
+            if (registered) password.requestFocus();
+        }
+
+        void toggleEmail() {
+            boolean open = emailFields.getVisibility() != View.VISIBLE;
+            // Keep a filled or invalid address visible until the user clears it.
+            if (!open && email.length() != 0) return;
+            emailFields.setVisibility(open ? View.VISIBLE : View.GONE);
+            addEmail.setText(open ? "⌄  邮箱（选填）" : "›  添加邮箱（选填）");
+            validate();
+        }
+
+        void setRevealed(boolean shown) {
+            revealed = shown;
+            int start = password.getSelectionStart(), end = password.getSelectionEnd();
+            password.setTransformationMethod(shown ? null : android.text.method.PasswordTransformationMethod.getInstance());
+            if (start >= 0 && end >= 0) password.setSelection(Math.min(start, password.length()), Math.min(end, password.length()));
+            reveal.setTooltipText(shown ? "隐藏密码" : "显示密码");
+            reveal.setContentDescription(shown ? "隐藏密码" : "显示密码");
+            reveal.setCompoundDrawablesWithIntrinsicBounds(
+                    Ui.icon(NativeAccountActivity.this, shown ? "eye-off" : "eye", Ui.MUTED), null, null, null);
+        }
+
+        void hint(TextView view, String text, boolean error, boolean good) {
+            view.setText(text);
+            view.setTextColor(error ? AUTH_RED : good ? GREEN : Ui.MUTED);
+            view.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+
+        String usernameText() { return user.getText().toString(); }
+        String emailText() { return email == null ? "" : email.getText().toString(); }
+
+        boolean valid() {
+            String name = usernameText();
+            return (registration ? AccountFormRules.username(name) : !name.trim().isEmpty() && name.length() <= 254)
+                    && AccountFormRules.password(password.getText(), registration)
+                    && AccountFormRules.email(emailText()) && !failedUser && !failedEmail && !failedPassword;
+        }
+
+        void validate() {
+            if (submit == null || busy) return;
+            String name = usernameText();
+            boolean userValid = AccountFormRules.username(name);
+            boolean userInvalid = registration && !name.isEmpty() && !userValid;
+            String userHint = registration
+                    ? (userValid ? "用户名格式正确" : "3–64 位，英文字母或数字开头，可含 . _ -")
+                    : "";
+            if (registration && failedUser) userHint = "用户名已被使用，换一个试试。";
+            hint(userMessage, userHint, userInvalid || failedUser, registration && userValid && !failedUser);
+            user.setBackground(outline(userInvalid || failedUser ? AUTH_RED : user.hasFocus() ? AUTH_BLUE : AUTH_BORDER));
+
+            int length = AccountFormRules.passwordLength(password.getText());
+            boolean passError = failedPassword || length < 0 || length > 128 || (registration && length > 0 && length < 12);
+            String passHint = registration ? "可使用密码管理器生成安全密码。" : "";
+            if (registration && length > 0) {
+                passHint = "已输入 " + length + " 个字符";
+                if (length < 12) passHint += " · 还差 " + (12 - length) + " 个，至少需要 12 个。";
+                else if (length <= 128) passHint += " · 密码长度符合要求";
+            }
+            if (length > 128) passHint = "已输入 " + length + " 个字符，最多允许 128 个。";
+            if (length < 0) passHint = "密码含无效字符，请重新输入。";
+            if (failedPassword) passHint = "账号或密码错误，请重新输入。";
+            hint(passwordMessage, passHint, passError, registration && length >= 12 && length <= 128 && !failedPassword);
+            passwordFrame.setBackground(outline(passError ? AUTH_RED : password.hasFocus() ? AUTH_BLUE : AUTH_BORDER));
+            if (email != null) {
+                boolean emailValid = AccountFormRules.email(emailText());
+                hint(emailMessage, failedEmail ? "邮箱已被使用，请修改或留空。"
+                        : emailValid ? "可留空。" : "请输入有效邮箱地址。", failedEmail || !emailValid, false);
+                email.setBackground(outline(failedEmail || !emailValid ? AUTH_RED : email.hasFocus() ? AUTH_BLUE : AUTH_BORDER));
+            }
+            submit.setEnabled(valid());
+        }
+
+        void lock(boolean locked) {
+            busy = locked;
+            for (View control : new View[]{user, password, reveal, change, addEmail, email, alternate, forgot, recheck})
+                if (control != null) control.setEnabled(!locked);
+            submit.setText(locked ? (registration ? "正在注册…" : "正在登录…") : registration ? "注册账号" : "登录");
+            submit.setEnabled(!locked && valid());
+        }
+
+        void submit() {
+            if (busy || inFlight != null || !valid()) return;
+            username = usernameText();
+            String loginName = registration ? username : username.trim();
+            String mail = emailText();
+            NativeAccount.Capability capability = detected;
+            hideFormKeyboard(password);
+            setRevealed(false);
+            failedUser = failedEmail = failedPassword = false;
+            lock(true);
             char[] secret = takeSecret(password);
-            if (secret.length < 12 || secret.length > 128 || !loginName.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{2,63}")) {
-                Arrays.fill(secret, '\0');
-                feedback("请输入有效用户名及 12–128 个字符的密码。", AMBER);
+            feedback.setVisibility(View.VISIBLE);
+            feedback.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            if (registration) {
+                runWithFailure("正在注册…", cancellation -> {
+                    try {
+                        NativeAccount.register(capability, loginName, secret, mail, cancellation);
+                        return true;
+                    } finally { Arrays.fill(secret, '\0'); }
+                }, ignored -> showLogin(true), error -> {
+                    Arrays.fill(secret, '\0');
+                    failed(error, mail);
+                });
+            } else {
+                ForegroundSync.pauseSwitch();
+                switchingPaused = true;
+                runWithFailure("正在登录…", cancellation -> {
+                    try {
+                        NativeAccount.Proof verified = NativeAccount.login(capability, loginName, secret, cancellation);
+                        if (reauthAccount != null && !reauthAccount.equals(verified.scope.account))
+                            throw new SyncHttp.Failure("identity");
+                        activated = AccountWorkspace.activate(getApplicationContext(), verified.scope, verified.token, cancellation);
+                        return verified;
+                    } finally { Arrays.fill(secret, '\0'); }
+                }, verified -> {
+                    committed = true;
+                    proof = verified;
+                    ForegroundSync.install(getApplication(), verified.scope.config);
+                    releasePause();
+                    if (reauthScopes != 0) enable(reauthScopes);
+                    else if (activated.expectedKey != null && activated.selectedScopes != 0) openStatus();
+                    else showFirstSync();
+                }, error -> {
+                    Arrays.fill(secret, '\0');
+                    failed(error, mail);
+                });
+            }
+        }
+
+        void failed(Exception error, String mail) {
+            String code = error instanceof SyncHttp.Failure ? ((SyncHttp.Failure) error).code : "";
+            if (registration && (code.equals("network") || code.equals("timeout") || code.equals("response"))) {
+                showRegistrationUnknown(mail);
                 return;
             }
-            run("正在注册…", cancellation -> {
-                NativeAccount.register(detected, loginName, secret, mail, cancellation);
-                return true;
-            }, ignored -> { showLogin(); feedback("注册成功，请登录。", GREEN); },
-                    () -> Arrays.fill(secret, '\0'));
-        });
-        action(page, "返回登录", "s7-back-login", false, this::showLogin);
-        Ui.showPage(this, page);
+            if (registration && code.equals("forbidden")) {
+                detected = new NativeAccount.Capability(detected.config, false, detected.mail, detected.external);
+                showRegistrationClosed();
+                return;
+            }
+            lock(false);
+            if (registration && code.equals("username_taken")) {
+                failedUser = true;
+                user.requestFocus();
+                feedback("用户名已被使用。请更换用户名，或使用已有账号登录。", AUTH_RED);
+            } else if (registration && code.equals("email_taken")) {
+                failedEmail = true;
+                emailFields.setVisibility(View.VISIBLE);
+                addEmail.setText("⌄  邮箱（选填）");
+                email.requestFocus();
+                feedback("邮箱已被使用，请修改或留空。", AUTH_RED);
+            } else if (!registration && code.equals("unauthorized")) {
+                failedPassword = true;
+                password.requestFocus();
+                feedback("账号或密码错误，请重新输入。", AUTH_RED);
+            } else {
+                feedback(message(error), AMBER);
+                if (code.equals("tls") || code.equals("redirect") || code.equals("unsupported") || code.equals("unavailable"))
+                    recheck.setVisibility(View.VISIBLE);
+            }
+            validate();
+        }
     }
 
     private void showForgot() {
@@ -319,10 +700,12 @@ public final class NativeAccountActivity extends Activity {
     }
 
     private void showFirstSync() {
-        LinearLayout page = screen("登录成功 · 选择同步范围");
-        LinearLayout card = Ui.card(page);
+        LinearLayout page = authScreen("同步内容", this::openStatus);
+        LinearLayout card = authCard(page);
+        serverBadge(card, null);
+        formTitle(card, "登录成功 · 选择同步范围");
         String name = activated.displayName == null ? activated.account.toString() : activated.displayName;
-        card.addView(Ui.text(this, name + "\n" + proof.scope.config.syncServer, 16, Ui.INK));
+        card.addView(Ui.text(this, name, 16, AUTH_INK));
         CheckBox[] boxes = new CheckBox[KINDS.length];
         final int[] selection = {activated.selectedScopes & SyncConsentStore.SELECTED_SCOPES};
         for (int i = 0; i < KINDS.length; i++) {
@@ -330,11 +713,15 @@ public final class NativeAccountActivity extends Activity {
             CheckBox box = new CheckBox(this);
             boxes[i] = box;
             box.setText(LABELS[i]);
+            box.setTextColor(AUTH_INK);
+            box.setMinimumHeight(Ui.dp(this, 48));
+            box.setButtonTintList(new android.content.res.ColorStateList(
+                    new int[][]{{android.R.attr.state_checked}, {}}, new int[]{AUTH_BLUE, AUTH_BORDER}));
             box.setChecked((selection[0] & bit) != 0);
             card.addView(box);
         }
         status(card, "含已有与新增资料，授权管理员可查看。自动学习和临时剪贴板仅留在本机。");
-        Button sync = action(page, "开启同步", "s7-first-sync", true, () -> enable(selection[0]));
+        Button sync = authAction(card, "开启同步", "s7-first-sync", true, () -> enable(selection[0]));
         sync.setEnabled(selection[0] != 0);
         for (int i = 0; i < boxes.length; i++) {
             final int bit = 1 << KINDS[i];
@@ -344,7 +731,7 @@ public final class NativeAccountActivity extends Activity {
                 sync.setEnabled(selection[0] != 0);
             });
         }
-        action(page, "仅登录", "s7-only-login", false, this::openStatus);
+        authLink(card, "暂不开启", "s7-only-login", this::openStatus);
         Ui.showPage(this, page);
     }
 
@@ -382,6 +769,13 @@ public final class NativeAccountActivity extends Activity {
     }
 
     private <T> void run(String message, Operation<T> operation, Completed<T> completed, Runnable failed) {
+        runWithFailure(message, operation, completed, error -> {
+            if (failed != null) failed.run();
+            feedback(message(error), AMBER);
+        });
+    }
+
+    private <T> void runWithFailure(String message, Operation<T> operation, Completed<T> completed, Failed failed) {
         if (inFlight != null) return;
         SyncHttp.Cancellation cancellation = new SyncHttp.Cancellation();
         inFlight = cancellation;
@@ -402,16 +796,14 @@ public final class NativeAccountActivity extends Activity {
                         inFlight = null;
                         releasePause();
                         if (isDestroyed() || isFinishing()) return;
-                        if (failed != null) failed.run();
-                        feedback(message(error), AMBER);
+                        failed.accept(error);
                     });
                 }
             });
         } catch (RejectedExecutionException busy) {
             inFlight = null;
             releasePause();
-            if (failed != null) failed.run();
-            feedback("页面正忙，请稍后重试。", AMBER);
+            failed.accept(new SyncHttp.Failure("busy"));
         }
     }
 
@@ -429,6 +821,9 @@ public final class NativeAccountActivity extends Activity {
                 case "identity": return "登录账号与当前账号不一致。";
                 case "cancelled": return "操作已取消。";
                 case "timeout": case "network": return "无法连接服务器，请检查网络后重试。";
+                case "invalid": return "服务器未接受资料，请核对输入格式。";
+                case "unavailable": return "服务暂不可用，请稍后重新检测。";
+                case "busy": return "页面正忙，请稍后重试。";
                 case "sync_disabled": case "sync_pending": return "原服务器仍有待发资料，请核对原站同步状态。";
             }
         }

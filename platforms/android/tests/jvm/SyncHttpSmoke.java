@@ -55,9 +55,21 @@ public final class SyncHttpSmoke {
                     exchange.sendResponseHeaders(302,-1);
                     return;
                 }
+                String value=mode.get();
                 byte[] response="{\"protocol\":1}".getBytes(StandardCharsets.UTF_8);
+                int status=200;
+                if(path.endsWith("/native-register")){
+                    if(value.equals("username_taken")||value.equals("email_already_verified")){
+                        status=409;
+                        response=("{\"error\":\""+value+"\"}\n").getBytes(StandardCharsets.UTF_8);
+                    }else if(value.equals("malformed_conflict")){
+                        status=409;
+                        response=new byte[200];
+                    }else if(value.equals("status-400"))status=400;
+                    else if(value.equals("status-503"))status=503;
+                }
                 exchange.getResponseHeaders().set("Content-Type","application/json");
-                exchange.sendResponseHeaders(200,response.length);
+                exchange.sendResponseHeaders(status,response.length);
                 exchange.getResponseBody().write(response);
             }catch(Throwable error){handlerFailure.set(error);}
             finally{exchange.close();}
@@ -121,6 +133,12 @@ public final class SyncHttpSmoke {
             fails("redirect",()->SyncHttp.nativeAccount(origin,"native-config",null,new SyncHttp.Cancellation()));
             fails("redirect",()->SyncHttp.nativeAccount(origin,"native-login",credentials,new SyncHttp.Cancellation()));
             require(nativeRequests.get()==4&&leaks.get()==0,"native redirect followed or retried");
+            for(String[] pair:new String[][]{{"username_taken","username_taken"},{"email_already_verified","email_taken"},
+                    {"malformed_conflict","account_taken"},{"status-400","invalid"},{"status-503","unavailable"}}){
+                mode.set(pair[0]);int count=nativeRequests.get();
+                fails(pair[1],()->SyncHttp.nativeAccount(origin,"native-register",credentials,new SyncHttp.Cancellation()));
+                require(nativeRequests.get()==count+1&&leaks.get()==0,"registration retried");
+            }
             Arrays.fill(credentials,(byte)0);
             fails("tls",()->SyncHttp.session(SyncHttp.origin("https://127.0.0.1:"+server.getAddress().getPort()),token,new SyncHttp.Cancellation()));
             for(String value:new String[]{"redirect","mime","large","chunked","empty","status-401","status-403","status-404","status-429","status-503"}){

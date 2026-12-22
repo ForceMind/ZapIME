@@ -177,6 +177,8 @@ final class NativeAccount {
                     throw new IOException();
                 reader.endObject();
                 if (reader.peek() != JsonToken.END_DOCUMENT) throw new IOException();
+            } catch (IOException | RuntimeException invalid) {
+                throw new SyncHttp.Failure("response");
             }
         } finally {
             Arrays.fill(body, (byte) 0);

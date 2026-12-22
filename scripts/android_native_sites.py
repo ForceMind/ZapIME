@@ -81,7 +81,7 @@ def local_gateway(leaf, key):
 
 
 @contextmanager
-def site(folder, report, role, username, password, route, pair):
+def site(folder, report, role, username, password, route, pair, registration=False):
     db = os.environ["ZAPIME_TEST_DATABASE_URL"]
     require(db == "postgres://postgres:zapime-a3-ci-only@localhost:5432/zapime_a3_test?sslmode=disable",
             "unexpected_database")
@@ -114,7 +114,7 @@ def site(folder, report, role, username, password, route, pair):
         try:
             checked([binary, "bootstrap-local-admin"], "bootstrap", env=env,
                     data=json.dumps(dict(username=username, password=password,
-                                         registration_open=False, oidc_enabled=False)).encode())
+                                         registration_open=registration, oidc_enabled=False)).encode())
             child = subprocess.Popen([str(binary)], env=env, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
             try:
@@ -159,6 +159,7 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         apks, _ = build_apks(folder, "", "", "", generic=True)
         package = apks[0]
     username = "demo" + secrets.token_hex(5)
+    admin = "admin" + secrets.token_hex(5)
     first, second = secrets.token_hex(14), secrets.token_hex(14)
 
     def stage(name):
@@ -171,17 +172,32 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         wait_for(nodes, lambda rows: any(value in n.get("text", "") for n in rows), 55, "state_missing")
 
     def click(label):
+        from android_a3_oidc import bounds
+        rows = nodes()
+        if label.startswith("s7-") and not any(label in (n.get("content-desc"), n.get("text")) for n in rows):
+            # The expanded optional fields may leave the page scrolled below
+            # the username. Return the owned form to its top before locating.
+            for node in rows:
+                area = bounds(node)
+                if node.get("scrollable") == "true" and area and area[3]-area[1] > 160:
+                    x = str((area[0]+area[2])//2)
+                    adb.run("shell", "input", "swipe", x, str(area[1]+60), x, str(area[3]-40), "300")
+                    break
         click_text(adb, marker, label, scroll=True)
 
-    def fill(label, value):
-        require(re.fullmatch(r"(?:https://(?:[a-z0-9-]+\.trycloudflare\.com|a3-oidc\.example\.test|return-a3\.example\.test)|[a-z0-9]+)", value), "input")
+    def fill(label, value, replace=0):
+        require(re.fullmatch(r"(?:https://(?:[a-z0-9-]+\.trycloudflare\.com|a3-oidc\.example\.test|return-a3\.example\.test)|[a-z0-9@.]+)", value), "input")
         click(label)
         def focused():
             return next((n for n in nodes() if n.get("content-desc") == label
                          and n.get("focused") == "true"), None)
         wait_for(focused, lambda n: n is not None, 15, "focus")
+        adb.run("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+        if replace:
+            require(1 <= replace <= 64, "replace_length")
+            adb.run("shell", "input", "keyevent", *(["KEYCODE_DEL"] * replace))
         checked([*adb.command, "shell", "-T"], "input", data=("input text " + value + "\n").encode())
-        if label != "s7-password":
+        if label not in ("s7-password", "s7-register-password"):
             wait_for(focused, lambda n: n is not None and n.get("text") == value, 12, "input_mismatch")
         if "mInputShown=true" in adb.shell("dumpsys", "input_method"):
             adb.run("shell", "input", "keyevent", "KEYCODE_BACK")
@@ -193,6 +209,12 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         click(label)
 
     def login(origin, password, switch=False):
+        connect(origin, switch)
+        fill("s7-username", username)
+        fill("s7-password", password)
+        click("s7-login")
+
+    def connect(origin, switch=False):
         if switch:
             click("s7-switch")
         fill("s7-server", origin)
@@ -200,9 +222,64 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         wait_for(nodes, lambda rows: any(n.get("content-desc") == "s7-next" and
                                          n.get("enabled") == "true" for n in rows), 35, "detection")
         click("s7-next")
-        fill("s7-username", username)
-        fill("s7-password", password)
+
+    def enabled(label, value):
+        from android_a3_oidc import bounds
+        swipes = 0
+        def state():
+            nonlocal swipes
+            rows = nodes()
+            matching = [n for n in rows if n.get("content-desc") == label]
+            if matching:
+                return any(n.get("enabled") == value for n in matching)
+            if swipes < 2:
+                for node in rows:
+                    area = bounds(node)
+                    if node.get("scrollable") == "true" and area and area[3]-area[1] > 160:
+                        x = str((area[0]+area[2])//2)
+                        adb.run("shell", "input", "swipe", x, str(area[3]-40), x, str(area[1]+60), "300")
+                        swipes += 1
+                        break
+            return False
+        wait_for(state, bool, 20, "enabled_state")
+
+    def register(count):
+        click("s7-register")
+        enabled("s7-submit-register", "false")
+        fill("s7-register-username", admin)
+        fill("s7-register-password", first[:8])
+        visible("还差 4 个")
+        enabled("s7-submit-register", "false")
+        require(count("local_accounts") == 1 and count("local_limits") == 0, "invalid_registration_request")
+        fill("s7-register-password", first[8:])
+        enabled("s7-submit-register", "true")
+        click("显示密码")
+        visible_control("隐藏密码")
+        click("隐藏密码")
+        click("s7-submit-register")
+        visible("用户名已被使用")
+        enabled("s7-submit-register", "false")
+        require(count("local_accounts") == 1 and count("automatic_devices") == 0, "duplicate_register")
+        fill("s7-register-username", username, replace=len(admin))
+        fill("s7-register-password", first)
+        click("s7-add-email")
+        fill("s7-register-email", "bad")
+        visible("请输入有效邮箱")
+        enabled("s7-submit-register", "false")
+        fill("s7-register-email", "synthetic@example.test", replace=3)
+        enabled("s7-submit-register", "true")
+        click("s7-submit-register")
+        visible("注册成功")
+        require(count("local_accounts") == 2 and count("automatic_devices") == count("operations") == 0,
+                "register_enrolled_or_uploaded")
+        wait_for(nodes, lambda rows: any(n.get("content-desc") == "s7-username" and n.get("text") == username
+                                         for n in rows), 15, "registered_username_retained")
+        enabled("s7-login", "false")
+        fill("s7-password", first)
         click("s7-login")
+
+    def visible_control(label):
+        wait_for(nodes, lambda rows: any(n.get("content-desc") == label for n in rows), 15, "control_missing")
 
     def consent(count):
         visible("登录成功")
@@ -215,15 +292,16 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         require(count("automatic_devices") == 1, "missing_device")
 
     stage("temporary_sites")
-    with site(folder, report, "site_a", username, first, route, pair) as (a, count_a), \
+    with site(folder, report, "site_a", admin, first, route, pair, registration=True) as (a, count_a), \
             site(folder, report, "site_b", username, second, route, pair) as (b, count_b):
         require(a != b, "distinct_sites")
         verify(adb, api)
         try:
-            stage("login_a")
+            stage("register_a")
             adb.run("install", "-t", str(package), timeout=60)
             home("账号与同步")
-            login(a, first)
+            connect(a)
+            register(count_a)
             stage("consent_a")
             consent(count_a)
             stage("phrase_a")
@@ -236,7 +314,13 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
             wait_for(lambda: count_a("operations WHERE kind=3"), lambda n: n == 1, 65, "upload_a")
             stage("rejected_b")
             home("账号与同步")
-            login(b, first, True)
+            connect(b, True)
+            click("s7-register")
+            visible("当前服务器未开放注册")
+            click("s7-back-login")
+            fill("s7-username", username)
+            fill("s7-password", first)
+            click("s7-login")
             visible("账号或密码错误")
             require(count_b("automatic_devices") == 0, "unexpected_enrollment")
             home("个人资料 · 离线管理与备份")
