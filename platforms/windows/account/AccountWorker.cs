@@ -21,7 +21,7 @@ namespace ZapIMEAccount
         readonly Func<AccountConfig, INativeAccountIdentity> nativeFactory;
         AccountConfig candidate;
         INativeAccountIdentity candidateIdentity;
-        string candidateState="idle", candidateError="";
+        string candidateState="idle", candidateError="", candidateIssue="";
         Map capabilities=new Map();
         int candidatePending;
         string recentToken;
@@ -81,7 +81,7 @@ namespace ZapIMEAccount
                     {"clipboard",Transfer.Includes(state.Scope,5)},
                     {"server",config==null?"":config.Server}, {"configured",config!=null},
                     {"activeNative",ActiveNative}, {"candidateServer",candidate==null?"":candidate.Server},
-                    {"candidateState",candidateState}, {"candidateError",candidateError},
+                    {"candidateState",candidateState}, {"candidateError",candidateError}, {"candidateIssue",candidateIssue},
                     {"registrationOpen",Frames.Flag(capabilities,"registration_open")},
                     {"mailEnabled",Frames.Flag(capabilities,"mail_enabled")},
                     {"oidcEnabled",Frames.Flag(capabilities,"oidc_enabled")},
@@ -161,7 +161,7 @@ namespace ZapIMEAccount
             if (op=="detect" || op=="nativeLogin" || op=="nativeRegister" || op=="forgot")
             {
                 candidateState=op=="detect"?"detecting":op=="nativeLogin"?"signingIn":op=="nativeRegister"?"registering":"sendingReset";
-                candidateError="";
+                candidateError=candidateIssue="";
                 Publish(Initial(),"");
             }
             else if (op == "login" || op == "revoke" || (op == "scopes" && !state.Enrolled && Transfer.Selection(request) != 0))
@@ -237,13 +237,30 @@ namespace ZapIMEAccount
         void ResetCandidate()
         {
             candidate=null; candidateIdentity=null; capabilities=new Map();
-            candidateState="idle"; candidateError=""; candidatePending=0;
+            candidateState="idle"; candidateError=candidateIssue=""; candidatePending=0;
         }
 
         void CandidateFailure(IdentityException error)
         {
             if(candidateState=="idle") return;
+            bool registering=candidateState=="registering";
             candidateState="error";
+            candidateIssue="";
+            if(registering && (error.Code=="timeout" || error.Code=="network_unavailable" ||
+                error.Code=="response_invalid" || error.Status==504 || error.Status==408))
+            {
+                candidateIssue="unknown";
+                candidateError="暂时无法确认注册结果。请先尝试登录，避免重复注册。";
+                Publish(Initial(),"");
+                return;
+            }
+            if(error.Status==503 || error.Code=="server_busy")
+            {
+                candidateIssue="maintenance";
+                candidateError="服务器正在维护或繁忙，请稍后重新检测。";
+                Publish(Initial(),"");
+                return;
+            }
             switch(error.Code)
             {
                 case "tls_untrusted": candidateError="无法验证服务器证书，请核对域名和系统时间。"; break;
@@ -251,8 +268,11 @@ namespace ZapIMEAccount
                 case "configuration_invalid": case "redirect_rejected": candidateError="不支持此服务器，请核对地址和版本。"; break;
                 case "timeout": case "network_unavailable": candidateError="网络暂不可用，请重新检测。"; break;
                 case "limit_reached": candidateError="尝试过多，请等待 10 分钟再试。"; break;
-                case "username_taken": case "email_taken": case "email_already_verified": candidateError="用户名或邮箱已被使用。"; break;
-                case "unauthorized": candidateError="账号或密码不正确。"; break;
+                case "username_taken": candidateIssue="username"; candidateError="用户名已被使用，换一个或直接登录。"; break;
+                case "email_taken": case "email_already_verified":
+                    candidateIssue="email"; candidateError="邮箱已被使用，请更换邮箱或直接登录。"; break;
+                case "invalid_request": candidateError="请核对填写的信息后重试。"; break;
+                case "unauthorized": candidateIssue="credentials"; candidateError="用户名或密码不正确，请核对后重试。"; break;
                 case "forbidden": candidateError="服务器拒绝该操作，请联系管理员。"; break;
                 case "pending_confirmation": candidateError="原站还有待发资料，请确认处理后再切换。"; break;
                 default: candidateError="操作未完成，请检查服务器与本机资料后重试。"; break;
@@ -460,6 +480,7 @@ namespace ZapIMEAccount
                 RequireCandidate(request);
                 if(op=="nativeRegister")
                 {
+                    if(!Frames.Flag(capabilities,"registration_open"))throw new IdentityException("forbidden");
                     candidateIdentity.NativeRegister(Frames.Text(request,"username"),Frames.Text(request,"email"),code,cancel);
                     candidateState="registered";
                 }

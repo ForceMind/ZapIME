@@ -5,6 +5,8 @@ using System.IO;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using System.Drawing;
+using System.Runtime.InteropServices;
 
 namespace ZapIME
 {
@@ -15,6 +17,44 @@ namespace ZapIME
             if (!ok) throw new Exception("W7 " + message);
         }
         static string Env(string name) { return Environment.GetEnvironmentVariable(name) ?? ""; }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "ExtractIconExW")]
+        static extern uint ExtractIconEx(string path, int index, IntPtr[] large, IntPtr[] small, uint count);
+        [DllImport("user32.dll")]
+        static extern bool DestroyIcon(IntPtr icon);
+
+        static Bitmap IconImage(string path)
+        {
+            Require(ExtractIconEx(path, -1, null, null, 0) == 1, "one app icon " + Path.GetFileName(path));
+            var large = new IntPtr[1];
+            try
+            {
+                Require(ExtractIconEx(path, 0, large, null, 1) == 1 && large[0] != IntPtr.Zero,
+                    "extract app icon " + Path.GetFileName(path));
+                using (var icon = Icon.FromHandle(large[0])) return icon.ToBitmap();
+            }
+            finally { if (large[0] != IntPtr.Zero) DestroyIcon(large[0]); }
+        }
+
+        static void CheckIcons(string dir)
+        {
+            using (Bitmap setup = IconImage(Path.Combine(dir, "ZapIMESetup.exe")))
+            {
+                string[] paths = Array.ConvertAll(File.ReadAllLines(Path.Combine(dir, "current.txt")),
+                    hash => "ZapIMEHost-" + hash + ".exe");
+                Array.Resize(ref paths, paths.Length + 1);
+                paths[paths.Length - 1] = "ZapIMETsf.dll";
+                foreach (string file in paths)
+                    using (Bitmap image = IconImage(Path.Combine(dir, file)))
+                    {
+                        Require(image.Size == setup.Size, "app icon dimensions");
+                        for (int y = 0; y < image.Height; ++y)
+                            for (int x = 0; x < image.Width; ++x)
+                                Require(setup.GetPixel(x, y) == image.GetPixel(x, y), "consistent app icon");
+                    }
+            }
+            Console.WriteLine("PASS consistent installer, input service and TSF icons");
+        }
         static void CheckMaintenance(bool installed)
         {
             using (var item = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZapIME"))
@@ -24,12 +64,19 @@ namespace ZapIME
                 Require((run != null && run.GetValue("ZapIMEUpdate") != null) == installed, "login registration");
             }
             Require(Directory.Exists(Program.Home) == installed, "installation directory");
+            Require(File.Exists(Installation.StartShortcutPath()) == installed, "start-menu registration");
+            if (installed)
+            {
+                Require(Installation.StartShortcutCurrent(Program.Home), "start-menu settings and icon");
+                Require(Installation.SwitcherIconCurrent(Program.Home), "input switcher icon path");
+            }
             Require(Installation.RegisteredPath() == (installed ? Path.Combine(Program.Home,"ZapIMETsf.dll") : null), "COM registration");
         }
         static void ManagedUpgrade(string dir, string data)
         {
             string old = Installation.PrepareManagedFixture();
             string dll = Path.Combine(old, "ZapIMETsf.dll");
+            Require(Installation.SwitcherIconCurrent(old), "old input switcher icon");
             string manifest = Path.Combine(old, "payload.txt");
             byte[] original = File.ReadAllBytes(manifest);
             bool refused = false;
@@ -49,6 +96,8 @@ namespace ZapIME
             try { Installation.Install(true, (n, text) => progress = n, () => progress >= 98); }
             catch (OperationCanceledException) { cancelled = true; }
             Require(cancelled && Installation.RegisteredPath() == dll && !Directory.Exists(dir), "upgrade rollback");
+            Require(Installation.SwitcherIconCurrent(old) && !File.Exists(Installation.StartShortcutPath()),
+                "upgrade icon and shortcut rollback");
             // Retry also verifies all restored maintenance values, types and old files.
             Require(Installation.Install(true, delegate { }, () => false) == dir, "managed upgrade");
             CheckMaintenance(true);
@@ -111,6 +160,12 @@ namespace ZapIME
                 Require(!Directory.Exists(Path.Combine(local, "Programs", "ZapIME")) &&
                     !Directory.Exists(data) && !File.Exists(data), "empty user required");
                 CheckMaintenance(false);
+                string old = "f628b0bc1eb9c99ca034a9513a724209d2325eec8d9dd04bea3c54948a599065";
+                string next = "7bf6bac711355fba2c8c907883717b38866277375f1e10cfb041f7b61e15e842";
+                Require(Installation.ApprovedS7HotPointer(next + "\n" + old) &&
+                    !Installation.ApprovedS7HotPointer(old + "\n" + next) &&
+                    !Installation.ApprovedS7HotPointer(next + "\n" + old + "\n") &&
+                    !Installation.ApprovedS7HotPointer(next + "\n" + new string('a', 64)), "known hot-service pointer only");
                 FeedTests.Run(Path.GetTempPath());
                 Console.WriteLine("PASS W7 RSA-3072, download integrity and negative cases");
                 int progress = 0;
@@ -131,6 +186,7 @@ namespace ZapIME
                 }
                 string dir = Program.Home;
                 CheckMaintenance(true);
+                CheckIcons(dir);
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "installed version");
                 Console.WriteLine("PASS W7 per-user registration and repeated setup");
                 ManagedUpgrade(dir, data);

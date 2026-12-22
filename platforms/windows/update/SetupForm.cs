@@ -43,6 +43,7 @@ namespace ZapIME
             uninstall = remove;
             using (var g = CreateGraphics()) scale = g.DpiX / 96f;
             Text = remove ? "卸载闪电输入法" : "闪电输入法安装程序";
+            Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;

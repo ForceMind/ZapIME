@@ -21,7 +21,8 @@ namespace ZapIMEAccount
             internal bool denied, offline, enrolled, revoked, requireRecovery, wait, badPassword;
             internal string origin;
             string prepared;
-            internal int posts, logins, enrollments;
+            internal int posts, logins, enrollments, registrations;
+            internal string registrationFailure;
             internal string enrolledDevice;
             internal List<int> kinds = new List<int>();
             public bool Reopen() { return false; }
@@ -37,7 +38,11 @@ namespace ZapIMEAccount
                 return "synthetic";
             }
             public void NativeRegister(string username,string email,byte[] password,CancellationToken cancel)
-            { Check(password!=null && password.Length>0,"native registration"); }
+            {
+                Check(password!=null && password.Length>0,"native registration");
+                ++registrations;
+                if(registrationFailure!=null) throw new IdentityException(registrationFailure);
+            }
             public void Forgot(string username,CancellationToken cancel) { }
             public void PrepareToken(string token){ prepared=token; }
             public void ClearToken(){ prepared=null; }
@@ -189,6 +194,20 @@ namespace ZapIMEAccount
                     Check(!Frames.Flag(worker.Request(Transfer.Op("status"),null),"configured"),"generic first start");
                     worker.Request(new Map{{"op","detect"},{"server",a}},null);
                     Check(Frames.Text(worker.Await(),"candidateState")=="detected","detect A");
+                    var registration=new Map{{"op","nativeRegister"},{"server",a},{"username","linzhou"},{"email",""}};
+                    foreach(var item in new Dictionary<string,string>{{"username_taken","username"},
+                        {"email_already_verified","email"},{"timeout","unknown"},{"network_unavailable","unknown"}})
+                    {
+                        first.registrationFailure=item.Key;
+                        worker.Request(registration,password);
+                        Check(Frames.Text(worker.Await(),"candidateIssue")==item.Value,"registration feedback");
+                    }
+                    first.registrationFailure=null;
+                    worker.Request(registration,password);
+                    var created=worker.Await();
+                    Check(Frames.Text(created,"candidateState")=="registered" && Frames.Text(created,"candidateIssue")=="" &&
+                        first.registrations==5 && first.logins==0 && first.enrollments==0 && first.posts==0,
+                        "registration is single-shot and independent of login and sync");
                     worker.Request(new Map{{"op","nativeLogin"},{"server",a},{"login","linzhou"},{"only",true}},password);
                     var view=worker.Await();
                     Check(Frames.Text(view,"status")=="local" && Frames.Flag(view,"firstConsent") && first.enrollments==0,"first login only");

@@ -60,8 +60,10 @@ namespace ZapIME {
 [IO.File]::WriteAllText("$build\SetupBuild.cs", $metadata, [Text.UTF8Encoding]::new($false))
 $src = Join-Path $PSScriptRoot '../platforms/windows/update'
 $account = Join-Path $PSScriptRoot '../platforms/windows/account'
+$icon = Join-Path $PSScriptRoot '../platforms/windows/ZapIME.ico'
 $common = @('/nologo','/platform:x64','/optimize+','/codepage:65001','/warnaserror+',
-    '/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll',
+    '/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll','/r:Microsoft.CSharp.dll',
+    "/win32icon:$icon",
     "$build\SetupBuild.cs","$src\Program.cs","$src\SetupForm.cs","$src\Installation.cs","$src\Feed.cs","$src\Updates.cs")
 $common += @('/r:System.Security.dll', "$account\Identity.cs", "$account\AccountServer.cs",
     "$account\AccountWorker.cs", "$account\AccountStorage.cs", "$account\AccountRoutes.cs", "$account\Transfer.cs")

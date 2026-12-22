@@ -116,6 +116,7 @@ namespace ZapIME
                 switch (action)
                 {
                     case "--account": ZapIMEAccount.AccountServer.Run(); break;
+                    case "--settings": Installation.OpenSettings(Home); break;
                     case "--watch":
                         if (Installation.AccountConfigured(Home))
                             Start(Path.Combine(Home, "ZapIMESetup.exe"), "--account");
