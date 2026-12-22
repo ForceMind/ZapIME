@@ -414,7 +414,7 @@ int wmain(int argc,wchar_t **argv){
             if(initial.at("query").get_ref<const std::string&>().size()>1024)return 2;
             Handle source(reinterpret_cast<HANDLE>(initial.at("source").get<uintptr_t>()));
             if(routeManager(mode==L"--manage-current",handoff.h,source.h))return 0;
-            return zaplib::runManager(initial.at("clipboard").get<bool>(),widen(initial.at("query").get<std::string>()),initial);
+            return zaplib::runManager(initial.at("clipboard").get<bool>(),widen(initial.at("query").get<std::string>()),initial,handoff.h);
         }
         if(argc!=5)return 2;
         // The worker owns only a non-activating popup, never an IME client.

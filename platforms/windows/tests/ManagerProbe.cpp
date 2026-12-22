@@ -15,7 +15,7 @@ template<class Test> void waitFor(Test test,const char *why){
     }
 }
 uintptr_t prop(HWND h,const wchar_t *key){return reinterpret_cast<uintptr_t>(GetPropW(h,key));}
-void checkWindow(const fs::path &dir,int page){
+HWND checkWindow(const fs::path &dir,int page,bool close=true){
     auto image=dir/("ZapIMEHost-"+releases(dir).at(0)+".exe");
     HWND window=nullptr;
     waitFor([&]{
@@ -67,15 +67,19 @@ void checkWindow(const fs::path &dir,int page){
         }
         waitFor([&]{return IsWindowEnabled(GetDlgItem(window,307));},"settings settled");
     }
+    expect(!FindWindowExW(nullptr,window,L"ZapIME.LibraryManager",nullptr),"duplicate manager");
+    if(!close)return window;
     PostMessageW(window,WM_CLOSE,0,0);
     expect(WaitForSingleObject(process.h,5000)==WAIT_OBJECT_0,"manager shutdown");
+    return window;
 }
-void startSettings(const fs::path &exe){
+void startSettings(const fs::path &exe,Handle *child=nullptr){
     STARTUPINFOW si{sizeof(si)};PROCESS_INFORMATION pi{};
     std::wstring cmd=L"\""+exe.wstring()+L"\" --settings";
     expect(CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
                           exe.parent_path().c_str(),&si,&pi)!=FALSE,"launch settings");
-    CloseHandle(pi.hThread);CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if(child)child->reset(pi.hProcess);else CloseHandle(pi.hProcess);
 }
 }
 int wmain(int argc,wchar_t **argv){
@@ -99,13 +103,31 @@ int wmain(int argc,wchar_t **argv){
         expect(session.alive(),"old session exited during upgrade");
         auto dll=(old/L"ZapIMETsf.dll").u8string();
         expect(session.manage(false,"fixture",dll),"word handoff");
-        checkWindow(active,1);
+        HWND main=checkWindow(active,1,false);
+        DWORD pid=0;GetWindowThreadProcessId(main,&pid);
+        Handle first(OpenProcess(SYNCHRONIZE,FALSE,pid));
+        ShowWindowAsync(main,SW_MINIMIZE);
+        waitFor([&]{return IsIconic(main);},"minimize first manager");
         expect(session.manage(true,"",dll),"clipboard handoff");
-        checkWindow(active,2);
+        expect(checkWindow(active,2,false)==main&&!IsIconic(main),"same clipboard window restored");
+        expect(session.manage(false,"fixture",dll),"word reuse");
+        expect(checkWindow(active,1,false)==main,"query in original manager");
         startSettings(active/L"ZapIMESetup.exe");
-        checkWindow(active,0);
-        // Stale service within the current installation must also follow current.txt.
+        expect(checkWindow(active,0,false)==main&&WaitForSingleObject(first.h,0)==WAIT_TIMEOUT,"same settings process");
+        // Stale service within the current installation also follows current.txt.
+        expect(session.manage(true,"",dll),"second clipboard handoff");
+        expect(checkWindow(active,2,false)==main,"clipboard again");
         startSettings(active/("ZapIMEHost-"+releases(active).at(1)+".exe"));
+        expect(checkWindow(active,0)==main,"stale settings handoff");
+        // Two simultaneous cold starts elect one owner after the last one exits.
+        auto host=active/("ZapIMEHost-"+releases(active).at(0)+".exe");
+        Handle a,b;startSettings(host,&a);startSettings(host,&b);
+        HANDLE all[]={a.h,b.h};
+        DWORD done=WaitForMultipleObjects(2,all,FALSE,8000);
+        expect(done==WAIT_OBJECT_0||done==WAIT_OBJECT_0+1,"two cold owners");
+        DWORD code=1;
+        expect(GetExitCodeProcess(all[done-WAIT_OBJECT_0],&code)&&code==0,"cold forwarding failed");
+        expect(WaitForSingleObject(all[1-(done-WAIT_OBJECT_0)],0)==WAIT_TIMEOUT,"missing cold owner");
         checkWindow(active,0);
         expect(session.alive(),"old session closed");
         DestroyWindow(editor);

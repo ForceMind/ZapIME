@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define NOMINMAX
 #include "Library.h"
+#include "ManagerInstance.h"
 #include "Settings.h"
 #include "SettingsDialog.h"
 #include "Version.h"
@@ -25,6 +26,7 @@ namespace {
 constexpr UINT readyMessage=WM_APP+192;
 constexpr UINT accountReadyMessage=WM_APP+193;
 constexpr UINT confirmMessage=WM_APP+194;
+constexpr UINT focusRequest=WM_APP+196;
 constexpr UINT_PTR searchTimer=1, expiryTimer=2, updateTimer=3, accountTimer=4;
 constexpr wchar_t managerClass[]=L"ZapIME.LibraryManager", dialogClass[]=L"ZapIME.LibraryDialog";
 constexpr int wordNav=101, clipNav=102, primary=103, search=104, tab0=105, tab1=106, tab2=107;
@@ -239,6 +241,8 @@ class Manager {
     std::optional<zapset::Settings> retryDraft;
     std::wstring settingsNotice;
     Json sessionInfo,versions=Json::object();
+    std::unique_ptr<instance::Request> pendingEntry;
+    zapipc::Handle entrySource;
     Json updateInfo=Json::object();
     bool updateKnown=false,versionManagement=false,updateCommandError=false,updateLayoutPending=false,updatePassive=false;
     size_t historyPage=0;
@@ -2950,9 +2954,55 @@ class Manager {
         }
     }
 
+    bool editingAccount()const{
+        if(settingsPage!=accountPage)return false;
+        if(!recoveryFile.empty()||authRequest||submitted)return true;
+        for(int id:{accountUsername,accountEmail,accountPassword,accountRecoveryCode,accountCopyCode}){
+            HWND ctrl=GetDlgItem(window,id);
+            if(IsWindowVisible(ctrl)&&GetWindowTextLengthW(ctrl))return true;
+        }
+        return account.page==zapaccountui::Page::server&&
+            SendDlgItemMessageW(window,accountServerAddress,EM_GETMODIFY,0,0)!=0;
+    }
+    void followEntry(){
+        if(!pendingEntry)return;
+        if(IsIconic(window))ShowWindow(window,SW_RESTORE);
+        HWND front=GetLastActivePopup(window);
+        if(dialog||!IsWindowEnabled(window)||editingAccount()||fontDragging||closeAfterDiscard){
+            pendingEntry.reset();
+            SetForegroundWindow(dialog?dialog:front);
+            return;
+        }
+        // Settings reads own a copy of sessionInfo containing a borrowed handle.
+        // Wait for completion before retiring that handle. Newest intent wins.
+        if(busy||(settingsPage==accountPage&&((accountBusy&&!accountPassive)||candidateWorking())))return;
+        auto request=std::move(pendingEntry);
+        SetForegroundWindow(window);
+        if(request->general){
+            if(settingsPage!=0)openSettingsPage(0);
+            SetFocus(child(window,settingsNav));
+            return;
+        }
+        entrySource.reset(request->source.h);
+        request->source.h=nullptr;
+        sessionInfo=std::move(request->info);
+        auto &target=pages[request->clipboard?1:0];
+        target.query=std::move(request->query);
+        target.id.clear();target.part=0;
+        highlight.clear();setMessage(L"");
+        switchPage(request->clipboard,0,true);
+    }
     LRESULT handle(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         const bool main=hwnd==window;
         switch(msg){
+        case instance::activate:{
+            if(!main||closeAfterDiscard||!GetPropW(hwnd,instance::ready))return 0;
+            auto incoming=instance::receive(reinterpret_cast<HWND>(w));
+            if(!incoming||!PostMessageW(window,focusRequest,0,0))return 0;
+            pendingEntry=std::move(incoming);
+            return 1;
+        }
+        case focusRequest:if(main)followEntry();return 0;
         case WM_CREATE:if(main)create();return 0;
         case WM_ERASEBKGND:return 1;
         case WM_PAINT:paint(hwnd);return 0;
@@ -3058,8 +3108,8 @@ class Manager {
             if(main&&w==accountTimer&&!dialog&&!accountBusy&&(account.modern()||account.state()!="unconfigured")&&
                (accountVisited||account.signedIn()||account.state()=="waiting"))accountRequest({{"op","status"}},true);
             return 0;
-        case readyMessage:if(main)complete();return 0;
-        case accountReadyMessage:if(main)completeAccount();return 0;
+        case readyMessage:if(main){complete();if(pendingEntry)PostMessageW(window,focusRequest,0,0);}return 0;
+        case accountReadyMessage:if(main){completeAccount();if(pendingEntry)PostMessageW(window,focusRequest,0,0);}return 0;
         case confirmMessage:if(hwnd==dialog&&!dialogEdit)commitDialog();return 0;
         case WM_CLOSE:if(main){
                 if(dialog)return 0;
@@ -3073,6 +3123,7 @@ class Manager {
             }else closeDialog(true);return 0;
         case WM_DESTROY:
             if(main){
+                RemovePropW(hwnd,instance::ready);
                 clearRecovery();clearPassword();KillTimer(hwnd,searchTimer);KillTimer(hwnd,expiryTimer);KillTimer(hwnd,updateTimer);KillTimer(hwnd,accountTimer);PostQuitMessage(0);
             }
             return 0;
@@ -3127,6 +3178,7 @@ public:
         if(!CreateWindowExW(WS_EX_CONTROLPARENT,managerClass,L"闪电输入法",
             WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,
             MulDiv(1010,display,96),MulDiv(705,display,96),nullptr,nullptr,GetModuleHandleW(nullptr),this))return 1;
+        if(!SetPropW(window,instance::ready,reinterpret_cast<HANDLE>(1))){DestroyWindow(window);return 1;}
         ShowWindow(window,SW_SHOWNORMAL);SetForegroundWindow(window);
         SetFocus(child(window,settingsPage==0?settingsNav:search));
         MSG msg{};
@@ -3154,9 +3206,14 @@ public:
 };
 }
 
-int runManager(bool clipboard,const std::wstring &query,const Json &session){
+int runManager(bool clipboard,const std::wstring &query,const Json &session,HANDLE handoff){
     if(FAILED(OleInitialize(nullptr)))return 1;
     struct Ole { ~Ole(){OleUninitialize();} } ole;
-    try{return Manager(clipboard,query,session).run();}catch(...){return 1;}
+    try{
+        instance::Gate gate;
+        const int result=gate.enter(managerClass,handoff);
+        if(result<=0)return result==0?0:1;
+        return Manager(clipboard,query,session).run();
+    }catch(...){return 1;}
 }
 }
