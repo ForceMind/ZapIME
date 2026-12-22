@@ -1,5 +1,30 @@
 # ZapIME（闪电输入法）产品目标与持续交付计划
 
+## S7 · Windows 与 Android 注册体验
+
+[双端效果图](design/registration-pair.png) · [十页交互稿](design/registration-flow.pdf) · [Windows 图标和候选操作](design/registration-windows-details.png) · [多尺寸图标样稿](design/registration-zapime.ico)
+
+延续已确认的蓝色和横排候选样式。第 1–3 页展示注册、实时校验和软键盘，第 4–6 页覆盖重名、超时和服务状态，第 7–9 页展示成功、登录失败和同步选择。第 10 页为 Windows 视觉及按键参考。双端注册交互和 Windows 图标设计已确认，安装包尚未包含这些改动。
+
+校验失败不发请求，已提交的密码不回填。超时不自动重发。账号创建、登录、开启同步及服务器确认分别反馈。沿用注册密码 12–128 个字符的服务约定，登录不套用注册限制。部署地址和账号为示例。
+
+## S7 · 自定义服务器
+
+[Windows 效果图](design/s7-windows.png) · [Android 效果图](design/s7-android.png)
+
+在「账号与同步」填写 HTTPS 地址、检测连接、核对域名登录、查看同步范围或切换服务器。蓝色表示主要操作，绿色表示成功，橙色提示切换影响。图中账号和域名为示例，开关展示用户已选择的同步范围。切换服务器须重新登录，原资料留在本机，不自动上传至新服务器。
+
+视觉已确认。[双端交互线稿 PDF](design/s7-server-flow.pdf) 待确认，每页左侧 Windows、中间 Android、右侧操作与反馈。当前版本仍使用 S1–S6 固定配置。
+
+| 流程 | 线稿与处理分支 |
+| --- | --- |
+| 配置 | [01 检测连接](design/s7-flow-01.png) · [02 证书、网络与兼容问题](design/s7-flow-02.png) |
+| 登录 | [03 账号登录](design/s7-flow-03.png) · [04 注册](design/s7-flow-04.png) · [13 找回密码](design/s7-flow-13.png) |
+| 同步 | [05 首次选择](design/s7-flow-05.png) · [06 同步状态](design/s7-flow-06.png) · [07 中断与重试](design/s7-flow-07.png) · [08 冲突](design/s7-flow-08.png) · [09 恢复密钥](design/s7-flow-09.png) · [14 撤销设备](design/s7-flow-14.png) |
+| 切换 | [10 检测新站](design/s7-flow-10.png) · [11 处理原站待发资料](design/s7-flow-11.png) · [12 成功、取消与失败](design/s7-flow-12.png) |
+
+拟定交互为首次登录仅在用户选择并确认后开启同步。切换前可先同步至原站，或把待发操作留在原账号下。新站登录及配置保存均成功才切换，按服务器和账号隔离资料。等待交互确认后再实施。
+
 ## 内置账号 S1–S6
 
 已确认[登录与注册](design/builtin-login-preview.png)和[后台与首次安装](design/builtin-admin-preview.png)两张效果图。[八页交互线稿 PDF](design/builtin-accounts-S1-S6.pdf) 已确认。S1–S6 已完成隔离联验，见[验收记录](STATUS.md)及[安装入口](SERVER_DEPLOY.md#内置账号首装)，服务以内置账号为默认入口，保留旧身份提供方。紫色标记主要操作，绿色表示正常，红色突出敏感操作。示例均为合成数据，验收页仅说明要检查的内容。
