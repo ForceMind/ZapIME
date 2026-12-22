@@ -70,8 +70,8 @@ Colors colors(bool dark){
     if(dark)return {RGB(38,42,49),RGB(28,31,37),RGB(243,247,255),RGB(182,197,218),
         RGB(81,94,112),RGB(162,199,255),RGB(57,76,106),RGB(168,205,255),RGB(245,191,83),
         RGB(248,170,164),RGB(18,32,51),RGB(31,44,65)};
-    return {RGB(255,255,255),RGB(241,246,253),RGB(24,40,64),RGB(78,97,125),
-        RGB(212,222,235),RGB(13,93,207),RGB(230,240,255),RGB(11,83,186),RGB(175,101,10),
+    return {RGB(255,255,255),RGB(242,247,255),RGB(19,38,65),RGB(77,96,123),
+        RGB(211,224,242),RGB(18,85,214),RGB(230,240,255),RGB(14,77,198),RGB(175,101,10),
         RGB(156,47,48),RGB(255,255,255),RGB(36,53,78)};
 }
 void paintBlock(HDC dc,RECT rect,COLORREF color){
@@ -273,7 +273,8 @@ class Manager {
     uint64_t version=0;
     size_t total=0,count=0,pins=0,learned=0;
     unsigned dpi=96;
-    HFONT normal=nullptr,detailFont=nullptr,bold=nullptr,titleFont=nullptr;
+    HFONT normal=nullptr,detailFont=nullptr,bold=nullptr,titleFont=nullptr,icons=nullptr;
+    int activeNav=-1;
     HBRUSH brush=nullptr;
     Colors palette=colors(false);
     int left=0,right=0,height=0,firstY=0,rowHeight=0;
@@ -307,6 +308,7 @@ class Manager {
     }
     static LRESULT CALLBACK editProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR data){
         auto *owner=reinterpret_cast<Manager*>(data);
+        if(msg==WM_SETFOCUS||msg==WM_KILLFOCUS)InvalidateRect(GetParent(hwnd),nullptr,FALSE);
         if(msg==WM_NCDESTROY){
             RemoveWindowSubclass(hwnd,editProc,1);
             RemovePropW(hwnd,L"ZapIME.PrivateEdit");
@@ -350,13 +352,15 @@ class Manager {
         if(dialog)DwmSetWindowAttribute(dialog,DWMWA_USE_IMMERSIVE_DARK_MODE,&attribute,sizeof(attribute));
         if(brush)DeleteObject(brush);
         brush=CreateSolidBrush(palette.bg);
-        const HFONT old[]={normal,detailFont,bold,titleFont};
+        const HFONT old[]={normal,detailFont,bold,titleFont,icons};
         auto font=[&](int size,int weight){
             return CreateFontW(-scale(size),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
         };
-        normal=font(16,FW_NORMAL);detailFont=font(14,FW_NORMAL);
-        bold=font(17,FW_SEMIBOLD);titleFont=font(32,FW_BOLD);
+        normal=font(15,FW_NORMAL);detailFont=font(14,FW_NORMAL);
+        bold=font(17,FW_SEMIBOLD);titleFont=font(27,FW_SEMIBOLD);
+        icons=CreateFontW(-scale(18),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe MDL2 Assets");
         EnumChildWindows(window,setFont,reinterpret_cast<LPARAM>(normal));
         if(dialog)EnumChildWindows(dialog,setFont,reinterpret_cast<LPARAM>(normal));
         for(auto item:old)if(item)DeleteObject(item);
@@ -517,7 +521,7 @@ class Manager {
         return state=="detecting"||state=="signingIn"||state=="registering"||state=="sendingReset";
     }
     std::wstring candidateNote()const{
-        if(account.page==zapaccountui::Page::server&&!detectDraft)return L"请检测连接后继续。";
+        if(account.page==zapaccountui::Page::server&&!detectDraft)return L"请输入 HTTPS 地址，检测通过后即可登录或注册。";
         auto reason=accountText(account.snapshot,"candidateError",260);
         if(!reason.empty())return reason;
         const auto state=account.candidateState();
@@ -623,6 +627,8 @@ class Manager {
             if(row.is_object()&&row.value("revoked",false)==revoked)rows.push_back(row);
         return rows;
     }
+    int serverTop()const{return 187+formExtra()/5;}
+    int serverEnd()const{return serverTop()+309;}
     void layoutAccount(){
         using zapaccountui::Page;
         const bool active=settingsPage==accountPage;
@@ -662,7 +668,7 @@ class Manager {
         const bool hasUser=GetWindowTextLengthW(child(window,accountUsername))>0;
         const bool hasPassword=GetWindowTextLengthW(child(window,accountPassword))>0;
         auto edit=[&](int id,int y,int reserve=0){
-            item(id,L"",left,y,right-left-scale(reserve),37,formEnabled,normal);
+            item(id,L"",left+scale(12),y+7,right-left-scale(reserve+24),23,formEnabled,normal);
         };
         auto candidateFeedback=[&](int y){
             item(accountMessage,candidateNote(),left,y,right-left,62,true,detailFont);
@@ -670,13 +676,15 @@ class Manager {
         switch(account.page){
         case Page::server:{
             const bool switching=account.signedIn()&&!account.server().empty();
-            if(switching)item(accountStatus,wide(account.server()),left,111,right-left,30,true,bold);
-            edit(accountServerAddress,switching?187:125);
-            candidateFeedback(switching?235:176);
-            if(switching)item(accountDisclosure,L"切换后需重新登录。原资料保留在原账号本机，不会自动上传到新服务器。",left,312,right-left,69,true,detailFont);
-            action(accountDetect,L"检测连接",left,411,130,formEnabled&&GetWindowTextLengthW(child(window,accountServerAddress))>0);
-            action(accountPrimary,switching?L"切换并登录":L"下一步",right-scale(147),477,147,formEnabled&&candidateReady());
-            if(switching||account.configuring())action(accountSecondary,L"取消",left,477,100);
+            const int top=serverTop(),bottom=serverEnd(),x=left+scale(22),end=right-scale(22);
+            if(switching)item(accountStatus,wide(account.server()),x,120,end-x-scale(140),28,true,normal);
+            item(accountServerAddress,L"",x+scale(36),top+109,end-x-scale(181),23,formEnabled);
+            item(accountDetect,candidateWorking()?L"检测中…":L"检测连接",end-scale(121),top+98,scale(121),44,
+                formEnabled&&GetWindowTextLengthW(child(window,accountServerAddress))>0);
+            item(accountMessage,candidateNote(),x,top+154,end-x,53,true,detailFont);
+            if(switching)item(accountDisclosure,L"切换后需重新登录。原资料保留在本机，不会自动上传到新服务器。",x,top+203,end-x,39,true,detailFont);
+            item(accountPrimary,switching?L"切换并登录":L"下一步",end-scale(138),bottom-59,scale(138),40,formEnabled&&candidateReady());
+            if(switching||account.configuring())action(accountSecondary,L"取消",x,bottom-56,100);
             break;}
         case Page::nativeLogin:
         case Page::registration:{
@@ -1051,7 +1059,10 @@ class Manager {
         std::array<bool,65> shown{};
         auto hideOther=[&]{
             for(int id=settingsAction;id<=374;++id){
-                if(auto item=child(window,id);item&&!shown[id-settingsAction])ShowWindow(item,SW_HIDE);
+                if(auto item=child(window,id)){
+                    if(!shown[id-settingsAction])ShowWindow(item,SW_HIDE);
+                    else if(id>=320&&id<=360)InvalidateRect(item,nullptr,FALSE);
+                }
             }
         };
         layoutUpdate();
@@ -1084,7 +1095,7 @@ class Manager {
             place(322,218,176,103,available);place(323,104,176,104,available);
             caption(window,324,settings.mixed?L"开启":L"关闭");
             caption(window,325,settings.correction?L"开启":L"关闭");
-            place(324,102,312,102,available);place(325,102,376,102,available);
+            place(324,72,312,72,available);place(325,72,376,72,available);
             {
                 int groups=0;
                 for(int bit=0;bit<6;++bit)if(settings.fuzzy&(1<<bit))++groups;
@@ -1108,14 +1119,14 @@ class Manager {
             }
             break;
         case 2:
-            caption(window,350,settings.shift==1?L"左 Shift　✎":settings.shift==2?L"右 Shift　✎":L"Shift　✎");
-            caption(window,351,(zapset::keyName(settings.marks)+L"　✎").c_str());
-            caption(window,352,(zapset::keyName(settings.clip)+L"　✎").c_str());
+            caption(window,350,settings.shift==1?L"左 Shift　›":settings.shift==2?L"右 Shift　›":L"Shift　›");
+            caption(window,351,(zapset::keyName(settings.marks)+L"　›").c_str());
+            caption(window,352,(zapset::keyName(settings.clip)+L"　›").c_str());
             place(350,208,112,208,available);place(351,208,218,208,available);place(352,208,438,208,available);
             break;
         case 3:
             caption(window,360,settings.learning?L"开启":L"关闭");
-            place(360,102,112,102,available);place(361,104,240,104,!settingsBusy);
+            place(360,72,112,72,available);place(361,104,240,104,!settingsBusy);
             place(362,104,430,104,!settingsBusy);
             break;
         case 4:{
@@ -1130,7 +1141,7 @@ class Manager {
             }
             for(int i=0;i<3;++i)place(370+i,241,200+62*i,241);
             shown[373-settingsAction]=shown[374-settingsAction]=true;
-            put(window,373,left,scale(115),right-left,scale(34));
+            put(window,373,left+scale(64),scale(105),right-left-scale(64),scale(28));
             put(window,374,left+scale(12),scale(416),right-left-scale(24),scale(57));
             auto state=versions.value("state","");
             int n=state=="match"?1:state=="reopen"?2:state=="switch"?3:4;
@@ -1373,7 +1384,8 @@ class Manager {
             if(id==accountServerAddress&&!ignoreServerEdit){
                 detectDraft=false;enable(window,accountPrimary,false);
                 enable(window,accountDetect,GetWindowTextLengthW(child(window,accountServerAddress))>0&&(!accountBusy||accountPassive));
-                accountCaption(accountMessage,L"请检测连接后继续。");
+                accountCaption(accountMessage,L"请输入 HTTPS 地址，检测通过后即可登录或注册。");
+                InvalidateRect(window,nullptr,FALSE);
             }else if(id!=accountServerAddress&&!candidateWorking()){
                 auto page=account.page;
                 if(page==Page::nativeLogin||page==Page::registration||page==Page::password||page==Page::forgot){
@@ -1747,7 +1759,15 @@ class Manager {
     }
     void layout(){
         RECT area{};GetClientRect(window,&area);
-        left=scale(223);right=area.right-scale(20);height=area.bottom;
+        left=scale(232);right=area.right-scale(33);height=area.bottom;
+        // Owner-drawn children are clipped out of the parent paint. Repaint both
+        // ends of a navigation change even when the controls did not move.
+        const int nextNav=settingsPage>=0?settingsNav+settingsPage:snippet?snippetNav:clip?clipNav:wordNav;
+        if(activeNav!=nextNav){
+            for(int id:{activeNav,nextNav})if(id>=0)if(auto hwnd=child(window,id))InvalidateRect(hwnd,nullptr,FALSE);
+            activeNav=nextNav;
+            SetPropW(window,L"ZapIME.ActiveNav",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(activeNav)));
+        }
         for(int i=0;i<settingsCount;++i){
             int row=i==accountPage?0:i==4?6:i==5?5:i+1;
             put(window,settingsNav+i,scale(12),scale(13+40*row),scale(174),scale(38));
@@ -1783,7 +1803,8 @@ class Manager {
         static constexpr const wchar_t *clipTabs[]={L"临时记录",L"已置顶",L"收藏夹"};
         for(int i=0;i<3;++i){
             caption(window,tab0+i,snippet?L"全部短语":(clip?clipTabs:wordTabs)[i]);
-            put(window,tab0+i,left+i*scale(104),scale(128),scale(96),scale(37),!snippet||i==0);
+            put(window,tab0+i,left+i*scale(104),scale(128),scale(96),scale(35),!snippet||i==0);
+            InvalidateRect(child(window,tab0+i),nullptr,FALSE);
             enable(window,tab0+i,!busy||loading);
         }
         firstY=scale(clip?174:211);
@@ -1793,13 +1814,14 @@ class Manager {
             bool visible=ready&&static_cast<size_t>(i)<records.size();
             // A visible native text control gives automation and accessibility
             // the same text that is drawn in the row.
-            auto labelWidth=clip?right-left-scale(137):(right-left)*26/100;
+            auto labelWidth=clip?right-left-scale(196):(right-left)*26/100;
+            if(visible)for(int slot=0;slot<3;++slot)InvalidateRect(child(window,rowBase+i*3+slot),nullptr,FALSE);
             put(window,summaryBase+i,left+scale(10),y+(clip?scale(4):0),labelWidth,
                 clip?rowHeight*55/100:rowHeight,visible);
-            put(window,rowBase+i*3,right-scale(clip?126:87),y+(rowHeight-scale(32))/2,
-                scale(34),scale(32),visible&&!favoritePage()&&!snippet);
-            put(window,rowBase+i*3+1,right-scale(87),y+(rowHeight-scale(32))/2,
-                scale(34),scale(32),visible&&clip&&!favoritePage());
+            put(window,rowBase+i*3,right-scale(clip?186:127),y+(rowHeight-scale(32))/2,
+                scale(70),scale(32),visible&&!favoritePage()&&!snippet);
+            put(window,rowBase+i*3+1,right-scale(114),y+(rowHeight-scale(32))/2,
+                scale(64),scale(32),visible&&clip&&!favoritePage());
             put(window,rowBase+i*3+2,right-scale(46),y+(rowHeight-scale(32))/2,
                 scale(36),scale(32),visible);
         }
@@ -1963,19 +1985,6 @@ class Manager {
         }
         layout();
     }
-    void drawPin(HDC dc,RECT rect,COLORREF color,bool filled){
-        auto cx=(rect.left+rect.right)/2,cy=(rect.top+rect.bottom)/2;
-        const int a=scale(5),b=scale(8),c=scale(2);
-        POINT top[]={{cx-a,cy-b},{cx+a,cy-b},{cx+c,cy-b+c},{cx+c,cy-c},
-            {cx+a,cy+c},{cx+a,cy+c+1},{cx-a,cy+c+1},{cx-a,cy+c},{cx-c,cy-c},{cx-c,cy-b+c}};
-        HBRUSH paint=filled?CreateSolidBrush(color):static_cast<HBRUSH>(GetStockObject(NULL_BRUSH));
-        HPEN pen=CreatePen(PS_SOLID,scale(1),color);
-        auto oldPen=SelectObject(dc,pen),oldBrush=SelectObject(dc,paint);
-        Polygon(dc,top,ARRAYSIZE(top));
-        MoveToEx(dc,cx,cy+c+1,nullptr);LineTo(dc,cx,cy+b+1);
-        SelectObject(dc,oldPen);SelectObject(dc,oldBrush);
-        DeleteObject(pen);if(filled)DeleteObject(paint);
-    }
     bool selected(const Json &row,size_t i)const{
         return highlight.empty()?i==0:row.value("id","")==highlight;
     }
@@ -2034,8 +2043,8 @@ class Manager {
             if(draw.itemState&ODS_FOCUS){InflateRect(&rect,-2,-2);DrawFocusRect(draw.hDC,&rect);}
             return;
         }
-        if(id==updateAutomatic||id==updateDownload){
-            bool on=updateInfo.value(id==updateAutomatic?"automatic":"download",false);
+        if(id==updateAutomatic||id==updateDownload||id==324||id==325||id==360){
+            bool on=id<updateAction?picked(id):updateInfo.value(id==updateAutomatic?"automatic":"download",false);
             paintBlock(draw.hDC,rect,palette.bg);
             RECT track{rect.left+scale(11),rect.top+scale(6),rect.right-scale(11),rect.bottom-scale(6)};
             auto trackColor=disabled?palette.line:(on?palette.blue:palette.line);
@@ -2047,20 +2056,19 @@ class Manager {
             return;
         }
         if(nav){
-            const bool current=id==accountFooter?false:id==snippetNav?settingsPage<0&&snippet:
-                id>=settingsNav?settingsPage==id-settingsNav:settingsPage<0&&!snippet&&(id==clipNav)==clip;
+            const bool current=id==activeNav;
             bg=current?palette.pale:palette.nav;fg=current?palette.blueText:palette.muted;
             if(id==accountFooter&&account.known&&account.signedIn())fg=accountAccent();
             border=bg;rounded=current;
         }else if(settingsPage>=0&&picked(id)){
-            bg=palette.blue;fg=palette.onAccent;border=bg;rounded=true;
+            bg=palette.pale;fg=palette.blueText;border=palette.pale;rounded=true;
         }else if(id==settingsAction||id==settingsRetry){
             fg=palette.blueText;border=palette.line;rounded=true;
         }else if(id==updateAction||id==updateManage||id==updateBack){
             fg=palette.blueText;border=palette.line;rounded=true;
         }else if(id==updateUninstall){
             fg=palette.warning;border=palette.line;rounded=true;
-        }else if(id==accountPrimary){
+        }else if(id==accountPrimary||id==accountDetect){
             bg=disabled?palette.pale:palette.blue;fg=disabled?palette.muted:palette.onAccent;border=bg;rounded=true;
         }else if(id>=accountRevoke&&id<accountRevoke+4){
             fg=palette.warning;border=palette.warning;rounded=true;
@@ -2069,6 +2077,7 @@ class Manager {
         }else if(id>=tab0&&id<=tab2){
             underline=static_cast<size_t>(id-tab0)==page().tab;
             fg=underline?palette.blueText:palette.muted;
+            bg=underline?palette.pale:palette.bg;rounded=true;border=bg;
         }else if(id>=rowBase&&id<rowBase+pageSize*3){
             const auto index=static_cast<size_t>((id-rowBase)/3);
             const auto slot=(id-rowBase)%3;
@@ -2078,11 +2087,11 @@ class Manager {
             if(pressed)paintRounded(draw.hDC,rect,scale(9),palette.pale,palette.line);
             if(slot==0){
                 const bool pinned=row.value("pinned",false);
-                drawPin(draw.hDC,rect,pinned?palette.blueText:palette.muted,pinned);
+                label(draw.hDC,rect,pinned?L"取消置顶":L"置顶",detailFont,palette.blueText,DT_CENTER);
             }else{
                 const bool starred=slot==1&&!row.value("favorite","").empty();
-                label(draw.hDC,rect,slot==1?(starred?L"★":L"☆"):L"…",bold,
-                      starred?palette.gold:palette.muted,DT_CENTER);
+                label(draw.hDC,rect,slot==1?(starred?L"查看收藏":L"收藏"):L"…",detailFont,
+                      starred?palette.gold:palette.blueText,DT_CENTER);
             }
             if(draw.itemState&ODS_FOCUS){InflateRect(&rect,-2,-2);DrawFocusRect(draw.hDC,&rect);}
             return;
@@ -2092,6 +2101,9 @@ class Manager {
             fg=disabled?palette.muted:palette.onAccent;border=bg;rounded=true;
         }else if(id==clearRecords||id==undo||id==locate||id==dlgDuplicate){
             fg=palette.blueText;
+            if(id==clearRecords&&!disabled){
+                bg=dark?RGB(63,39,44):RGB(255,241,243);fg=palette.warning;border=bg;rounded=true;
+            }
             if(id==undo||(id==locate&&!message.empty())){bg=palette.notice;fg=RGB(175,210,255);}
         }else{border=palette.line;rounded=true;}
         if(disabled)fg=palette.muted;
@@ -2100,34 +2112,21 @@ class Manager {
         if(pressed){bg=palette.pale;fg=palette.blueText;}
         if(rounded||pressed)paintRounded(draw.hDC,rect,scale(13),bg,border);
         else paintBlock(draw.hDC,rect,bg);
-        if(underline)paintBlock(draw.hDC,{rect.left+scale(8),rect.bottom-scale(3),
-                rect.right-scale(8),rect.bottom},palette.blue);
+
         if(id==accountFooter){
-            auto iconBox=rect;iconBox.right=rect.left+scale(31);
-            label(draw.hDC,iconBox,account.signedIn()?L"☁":L"◇",bold,fg,DT_CENTER);
+            const auto color=account.signedIn()?accountAccent():palette.muted;
+            int cy=(rect.top+rect.bottom)/2;
+            paintRounded(draw.hDC,{scale(14),cy-scale(4),scale(22),cy+scale(4)},scale(8),color,color);
             rect.left+=scale(32);label(draw.hDC,rect,windowText(draw.hwndItem,200),detailFont,fg);
-        }else if(id==snippetNav){
-            auto iconBox=rect;iconBox.right=rect.left+scale(48);
-            label(draw.hDC,iconBox,L"▤",bold,fg,DT_CENTER);rect.left+=scale(49);
-            label(draw.hDC,rect,windowText(draw.hwndItem,200),bold,fg);
-        }else if(nav&&id>=settingsNav){
-            static const wchar_t *icons[]={L"≡",L"▣",L"⌨",L"◇",L"ⓘ",L"↻",L"♙"};
-            auto iconBox=rect;iconBox.right=rect.left+scale(48);
-            label(draw.hDC,iconBox,icons[id-settingsNav],bold,fg,DT_CENTER);
-            rect.left+=scale(49);
-            label(draw.hDC,rect,windowText(draw.hwndItem,200),bold,fg);
         }else if(nav){
-            auto cx=rect.left+scale(27),cy=(rect.top+rect.bottom)/2;
-            if(id==wordNav){
-                paintRounded(draw.hDC,{cx-scale(11),cy-scale(7),cx+scale(11),cy+scale(8)},scale(4),bg,fg);
-                paintBlock(draw.hDC,{cx,cy-scale(7),cx+scale(1),cy+scale(8)},fg);
-            }else{
-                paintRounded(draw.hDC,{cx-scale(9),cy-scale(8),cx+scale(9),cy+scale(9)},scale(4),bg,fg);
-                paintRounded(draw.hDC,{cx-scale(5),cy-scale(11),cx+scale(5),cy-scale(5)},scale(3),bg,fg);
-                paintBlock(draw.hDC,{cx-scale(4),cy+scale(2),cx+scale(4),cy+scale(3)},fg);
-            }
-            rect.left+=scale(49);
-            label(draw.hDC,rect,windowText(draw.hwndItem,200),bold,fg);
+            static const wchar_t *glyphs[]={L"\uE713",L"\uE7F4",L"\uE765",L"\uE72E",L"\uE946",L"\uE72C",L"\uE77B"};
+            const auto glyph=id==snippetNav?L"\uE8A5":id==wordNav?L"\uE82D":id==clipNav?L"\uE8C8":glyphs[id-settingsNav];
+            bool active=id==activeNav;
+            if(active)paintRounded(draw.hDC,{0,scale(9),scale(4),rect.bottom-scale(9)},scale(4),palette.blue,palette.blue);
+            auto tile=rect;tile.right=scale(47);
+            label(draw.hDC,tile,glyph,icons,fg,DT_CENTER);
+            rect.left+=scale(48);
+            label(draw.hDC,rect,windowText(draw.hwndItem,200),active?bold:normal,fg);
         }else label(draw.hDC,rect,windowText(draw.hwndItem,200),normal,fg,DT_CENTER);
         if(draw.itemState&ODS_FOCUS){InflateRect(&rect,-2,-2);DrawFocusRect(draw.hDC,&rect);}
     }
@@ -2233,6 +2232,7 @@ class Manager {
             paintBlock(dc,{left,scale(y+42),right,scale(y+42)+1},palette.line);
         };
         row(198,L"本机已安装");row(251,L"当前应用正在使用");
+        frame(dc,189,299);frame(dc,306,versionManagement?492:451);
         label(dc,{left,scale(303),right,scale(337)},
               versionManagement?L"更新记录":L"自动更新",bold,palette.blueText);
         paintBlock(dc,{left,scale(337),right,scale(337)+1},palette.line);
@@ -2250,7 +2250,7 @@ class Manager {
         int x=contentLeft(),end=contentRight(),base=scale(headingHeight());
         const auto blue=dark?palette.blueText:RGB(27,92,228);
         const auto sky=dark?RGB(28,41,66):RGB(231,241,255);
-        paintBlock(dc,{scale(200),0,right+scale(20),base},sky);
+        paintRounded(dc,{left-scale(10),scale(2),right+scale(10),base},scale(21),sky,sky);
         label(dc,{x,scale(4),end,scale(30)},L"账户与同步",detailFont,blue);
         label(dc,{x,scale(27),end,base-scale(25)},heading,titleFont,palette.ink);
         label(dc,{x,base-scale(31),end-scale(207),base-scale(6)},L"在电脑和手机之间同步你的输入习惯",detailFont,palette.muted);
@@ -2285,7 +2285,7 @@ class Manager {
         paintRounded(dc,first,scale(9),palette.blue,palette.blue);
         label(dc,first,L"1 闪电",detailFont,palette.onAccent,DT_CENTER);
         label(dc,box(-36,22,114,29),L"2 闪点   3 山巅",detailFont,palette.ink,DT_CENTER);
-        label(dc,box(77,22,20,24),L"⌄",bold,blue,DT_CENTER);
+        label(dc,box(77,22,20,24),L"\uE70D",icons,blue,DT_CENTER);
         RestoreDC(dc,saved);
     }
     void renderAuth(HDC dc){
@@ -2293,6 +2293,7 @@ class Manager {
         authBanner(dc,reg?L"注册账号":consent?L"同步内容":L"登录账号");
         const int x=contentLeft(),end=contentRight(),top=headingHeight(),y=formStart(),gap=formGap();
         auto region=[&](int a,int b)->RECT{return {x,scale(a),end,scale(b)};};
+        frame(dc,top+45,formBottom()+80,11);
         auto green=dark?RGB(113,224,190):RGB(0,127,91);
         auto red=dark?RGB(255,147,154):RGB(201,36,61);
         auto server=wide(consent?account.server():account.candidate());
@@ -2372,6 +2373,49 @@ class Manager {
         if(!formNotice.empty()&&(formIssue=="notice"||formIssue=="maintenance"))
             label(dc,region(formBottom()-36,formBottom()-4),formNotice,detailFont,red);
     }
+    void frame(HDC dc,int top,int bottom,int pad=12){
+        paintRounded(dc,{left-scale(pad),scale(top),right+scale(pad),scale(bottom)},scale(22),palette.bg,palette.line);
+    }
+    void serverPanel(HDC dc){
+        const bool switching=account.signedIn()&&!account.server().empty();
+        const int top=serverTop(),bottom=serverEnd(),x=left+scale(22),end=right-scale(22);
+        auto sky=dark?RGB(36,54,84):RGB(231,241,255);
+        paintRounded(dc,{left,scale(75),right,scale(top-17)},scale(24),sky,sky);
+        const int art=right-scale(right-left>=scale(575)?189:116);
+        label(dc,{x,scale(85),art,scale(119)},switching?L"切换服务器":L"让输入习惯随你切换设备",bold,palette.ink);
+        if(!switching)label(dc,{x,scale(120),art,scale(149)},L"登录后，可选择同步个人词库和常用短语。",normal,palette.muted);
+        // Draw at the window's actual DPI; keep the address and controls native.
+        int cx=right-scale(60),cy=scale((top+58)/2);
+        auto tile=[&](int dx,int dy,int w,int h)->RECT{
+            return {cx+scale(dx),cy+scale(dy),cx+scale(dx+w),cy+scale(dy+h)};
+        };
+        if(right-left>=scale(575)){
+            label(dc,tile(-83,-44,42,31),L"\uE753",icons,palette.blue,DT_CENTER);
+            for(int i=0;i<5;++i)paintRounded(dc,tile(-72+i*12,-10,3,3),scale(3),palette.blue,palette.blue);
+            paintRounded(dc,tile(-104,0,51,40),scale(14),palette.line,palette.line);
+            paintRounded(dc,tile(-104,-5,51,40),scale(14),palette.bg,palette.bg);
+            auto icon=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(101));
+            if(icon)DrawIconEx(dc,cx-scale(90),cy+scale(3),icon,scale(24),scale(24),0,nullptr,DI_NORMAL);
+        }
+        paintRounded(dc,tile(-20,-34,39,69),scale(12),palette.bg,palette.blue);
+        label(dc,tile(-20,-28,39,52),L"\uE945",icons,palette.blueText,DT_CENTER);
+        paintBlock(dc,tile(-6,28,12,2),palette.blue);
+        frame(dc,top,bottom,0);
+        auto row=[&](int a,int b)->RECT{return {x,scale(top+a),end,scale(top+b)};};
+        label(dc,{x,scale(top+12),x+scale(23),scale(top+49)},L"\uE968",icons,palette.blueText);
+        label(dc,{x+scale(31),scale(top+12),end,scale(top+49)},switching?L"新服务器":L"连接服务器",bold,palette.ink);
+        bool error=detectDraft&&account.candidateState()=="error";
+        label(dc,row(12,49),candidateWorking()?L"检测中":candidateReady()?L"已连接":error?L"检测失败":L"待检测",
+              detailFont,error?palette.warning:candidateReady()?(dark?RGB(134,225,193):RGB(9,118,89)):palette.muted,DT_RIGHT);
+        label(dc,row(58,89),L"服务器地址",normal,palette.ink);
+        auto box=row(98,142);box.right-=scale(133);
+        paintRounded(dc,box,scale(14),palette.bg,error?palette.warning:GetFocus()==child(window,accountServerAddress)?palette.blue:palette.line);
+        label(dc,{x+scale(10),box.top,x+scale(33),box.bottom},L"\uE72E",icons,palette.muted);
+        if(switching)paintRounded(dc,row(200,243),scale(9),dark?RGB(64,52,35):RGB(255,243,220),palette.line);
+        else paintBlock(dc,{x,scale(top+222),end,scale(top+222)+1},palette.line);
+        if(!switching&&!account.configuring())
+            label(dc,{x,scale(bottom-59),end-scale(144),scale(bottom-19)},candidateReady()?L"可以登录或注册了":L"检测通过后继续",detailFont,palette.muted);
+    }
     void renderAccount(HDC dc){
         using zapaccountui::Page;
         const auto current=account.page;
@@ -2392,26 +2436,25 @@ class Manager {
         auto profile=[&](){
             auto name=accountText(account.snapshot,"account");
             paintRounded(dc,{left,scale(72),left+scale(49),scale(121)},scale(49),palette.blue,palette.blue);
-            label(dc,{left,scale(72),left+scale(49),scale(121)},name.empty()?L"♙":name.substr(0,1),titleFont,palette.onAccent,DT_CENTER);
+            label(dc,{left,scale(72),left+scale(49),scale(121)},name.empty()?L"云":name.substr(0,1),titleFont,palette.onAccent,DT_CENTER);
             rule(128);
         };
         switch(current){
-        case Page::server:{
-            const bool switching=account.signedIn()&&!account.server().empty();
-            label(dc,{left,scale(73),right,scale(106)},switching?L"切换服务器":L"连接服务器",bold,palette.ink);
-            if(switching)label(dc,{left,scale(151),right,scale(180)},L"新服务器地址",normal,palette.ink);
-            else label(dc,{left,scale(100),right,scale(124)},L"服务器地址",detailFont,palette.muted);
-            if(switching)paintRounded(dc,{left-scale(4),scale(305),right+scale(4),scale(388)},scale(9),
-                dark?RGB(64,52,35):RGB(255,243,220),palette.line);
-            break;}
+        case Page::server:serverPanel(dc);break;
         case Page::forgot:
+            frame(dc,69,374);
+            if(account.snapshot.value("mailEnabled",false))
+                paintRounded(dc,{left,scale(140),right,scale(182)},scale(14),palette.bg,GetFocus()==child(window,accountUsername)?palette.blue:palette.line);
             if(account.snapshot.value("mailEnabled",false))
                 label(dc,{left,scale(115),right,scale(140)},L"用户名",normal,palette.ink);
             break;
         case Page::password:
+            frame(dc,120,317);
+            paintRounded(dc,{left,scale(233),right-scale(72),scale(274)},scale(14),palette.bg,GetFocus()==child(window,accountPassword)?palette.blue:palette.line);
             label(dc,{left,scale(204),right,scale(235)},L"当前账号密码",normal,palette.ink);
             break;
         case Page::switchPending:
+            frame(dc,76,427);
             label(dc,{left,scale(124),right,scale(154)},L"切换前有待发资料",bold,palette.gold);break;
         case Page::login:{
             paintRounded(dc,{left,scale(80),right,scale(181)},scale(13),palette.pale,palette.pale);
@@ -2439,6 +2482,7 @@ class Manager {
                 paintRounded(dc,bar,scale(9),palette.line,palette.line);
                 if(workTotal&&done){bar.right=bar.left+MulDiv(bar.right-bar.left,done,workTotal);paintRounded(dc,bar,scale(9),palette.blue,palette.blue);}
             }
+            frame(dc,234,469);
             label(dc,{left,scale(236),right,scale(266)},L"同步内容",bold,palette.blueText);
             static const char *counts[]={"wordsCount","phrasesCount","favoritesCount","clipboardCount"};
             static const char *states[]={"wordsStatus","phrasesStatus","favoritesStatus","clipboardStatus"};
@@ -2460,6 +2504,7 @@ class Manager {
             if(account.copies().empty())label(dc,{left+scale(130),scale(476),right,scale(510)},L"临时剪贴板记录仅本机。",detailFont,palette.muted);
             break;}
         case Page::devices:{
+            frame(dc,68,417);
             label(dc,{left,scale(76),right,scale(108)},L"这些设备可以同步当前账户的资料。",normal,palette.muted);rule(111);
             auto rows=accountDeviceRows();
             for(size_t i=0;i<4&&devicePage*4+i<rows.size();++i){
@@ -2488,7 +2533,7 @@ class Manager {
             label(dc,{left+scale(8),scale(430),right,scale(457)},account.keepBoth()?L"另一条将另存为副本。":L"有一端已删除，请明确选择保留或删除。",detailFont,palette.muted);rule(466);
             break;}
         case Page::recovery:
-            profile();card(135,233,L"◇");
+            profile();card(135,233,L"!");frame(dc,245,449);
             label(dc,{left,scale(261),left+scale(95),scale(297)},L"恢复文件",normal,palette.ink);
             paintRounded(dc,{left+scale(88),scale(257),right-scale(120),scale(301)},scale(9),palette.bg,palette.line);
             label(dc,{left,scale(323),left+scale(95),scale(362)},L"恢复码",normal,palette.ink);
@@ -2505,6 +2550,13 @@ class Manager {
         if(settingsPage==updatePage){renderUpdate(dc);return;}
         if(settingsPage==accountPage){renderAccount(dc);return;}
         label(dc,{left,scale(17),right-scale(111),scale(67)},settingsTitles[settingsPage],titleFont,palette.ink);
+        switch(settingsPage){
+        case 0:frame(dc,65,291);frame(dc,302,495);break;
+        case 1:frame(dc,267,500);break;
+        case 2:frame(dc,67,268);frame(dc,274,403);frame(dc,409,497);break;
+        case 3:frame(dc,67,297);frame(dc,305,495);break;
+        case 4:frame(dc,143,387);break;
+        }
         auto section=[&](int y,const wchar_t *captionText){
             label(dc,{left,scale(y),right,scale(y+34)},captionText,bold,palette.blueText);
             paintBlock(dc,{left,scale(y+34),right,scale(y+34)+1},palette.line);
@@ -2514,7 +2566,8 @@ class Manager {
             label(dc,{left,scale(y-(desc?8:0)),right-scale(reserve),scale(y+(desc?18:34))},
                   captionText,bold,palette.ink);
             if(desc)label(dc,{left,scale(y+19),right-scale(reserve),scale(y+43)},help,detailFont,palette.muted);
-            paintBlock(dc,{left,scale(y+47),right,scale(y+47)+1},palette.line);
+            if(y!=240&&y!=440&&y!=451&&y!=218&&y!=368&&y!=438&&y!=430&&y!=324)
+                paintBlock(dc,{left,scale(y+47),right,scale(y+47)+1},palette.line);
         };
         auto value=[&](int y, const wchar_t *s){
             label(dc,{left+scale(201),scale(y),right,scale(y+34)},s,normal,palette.muted,DT_RIGHT);
@@ -2524,7 +2577,6 @@ class Manager {
             section(70,L"输入习惯");
             rowText(112,L"默认输入模式",L"",230);rowText(176,L"中文模式下的标点",L"",230);
             rowText(240,L"拼音方案");value(240,L"全拼");
-            section(278,L"拼音输入");
             rowText(312,L"简拼与混拼",L"输入 nh 可以找到“你好”",117);
             rowText(376,L"拼音纠错",L"输入 nihso 时也能找到“你好”",117);
             rowText(440,L"模糊音",L"可逐组选取读音",162);
@@ -2545,7 +2597,7 @@ class Manager {
             section(273,L"候选操作");
             rowText(315,L"上一页 / 下一页",L"",250);value(315,L"− / = 或 PgUp / PgDn");
             rowText(368,L"展开 / 收起",L"",137);value(368,L"↓ / ↑");
-            section(407,L"剪贴板");rowText(438,L"打开快捷浮窗",L"",217);
+            section(410,L"剪贴板");rowText(438,L"打开快捷浮窗",L"",217);
             break;
         case 3:
             section(72,L"输入学习");
@@ -2553,12 +2605,15 @@ class Manager {
             rowText(176,L"密码和私密输入",L"识别到私密输入时，禁用学习、个人候选和快捷浮窗",115);
             value(176,L"始终保护");
             rowText(240,L"学习记录",L"清除学习词，保留手动词条",112);
-            section(302,L"本地剪贴板");
+            section(310,L"本地剪贴板");
             rowText(354,L"保存方式",L"只在点击「保存当前文本」时读取纯文本",108);value(354,L"手动保存");
             rowText(430,L"临时记录与收藏",L"临时记录保留 7 天，收藏独立保留",112);
             break;
         case 4:
-            label(dc,{left,scale(69),right,scale(113)},L"闪电输入法　·　Windows x64",bold,palette.ink);
+            paintRounded(dc,{left-scale(12),scale(66),right+scale(12),scale(139)},scale(18),palette.pale,palette.pale);
+            if(auto logo=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(101)))
+                DrawIconEx(dc,left,scale(78),logo,scale(48),scale(48),0,nullptr,DI_NORMAL);
+            label(dc,{left+scale(64),scale(72),right,scale(109)},L"闪电输入法　·　Windows x64",bold,palette.ink);
             section(151,L"版本信息");
             rowText(200,L"本机已安装",L"",246);
             rowText(262,L"当前应用已加载",L"接入组件",246);
@@ -2582,13 +2637,15 @@ class Manager {
         Ellipse(dc,center.x-scale(6),center.y-scale(6),center.x+scale(6),center.y+scale(6));
         MoveToEx(dc,center.x+scale(4),center.y+scale(4),nullptr);LineTo(dc,center.x+scale(9),center.y+scale(9));
         SelectObject(dc,oldPen);SelectObject(dc,oldBrush);DeleteObject(pen);
-        if(clip)label(dc,{left+scale(307),scale(128),right,scale(165)},L"临时记录保留 7 天",detailFont,palette.muted,DT_RIGHT);
-        paintBlock(dc,{left,scale(165),right,scale(165)+1},palette.line);
+        if(clip&&!favoritePage())label(dc,{left+scale(307),scale(128),right,scale(165)},L"临时记录保留 7 天",detailFont,palette.muted,DT_RIGHT);
+        int cardBottom=firstY+std::max(scale(142),static_cast<int>(records.size())*rowHeight);
+        cardBottom=std::min(cardBottom,height-scale(message.empty()?51:94));
+        paintRounded(dc,{left-scale(3),scale(169),right+scale(3),cardBottom},scale(18),palette.bg,palette.line);
         auto width=right-left;
         if(!clip){
             label(dc,{left+scale(10),scale(173),right,scale(204)},snippet?L"短语":L"词条",detailFont,palette.muted);
             label(dc,{left+width*28/100,scale(173),right,scale(204)},snippet?L"快捷码":L"拼音",detailFont,palette.muted);
-            label(dc,{left+width*62/100,scale(173),right,scale(204)},snippet?L"状态":L"来源",detailFont,palette.muted);
+            label(dc,{left+width*55/100,scale(173),right,scale(204)},snippet?L"状态":L"来源",detailFont,palette.muted);
             label(dc,{right-scale(84),scale(173),right,scale(204)},L"操作",detailFont,palette.muted);
         }
         if(!ready||records.empty()){
@@ -2602,15 +2659,15 @@ class Manager {
             int y=firstY+static_cast<int>(i)*rowHeight;
             auto &row=records.at(i);
             if(selected(row,i))paintRounded(dc,{left,y,right,y+rowHeight},scale(9),palette.pale,palette.pale);
-            paintBlock(dc,{left,y+rowHeight-1,right,y+rowHeight},palette.line);
+            if(i+1<records.size())paintBlock(dc,{left+scale(8),y+rowHeight-1,right-scale(8),y+rowHeight},palette.line);
             if(clip){
                 label(dc,{left+scale(10),y+rowHeight/2,right-scale(140),y+rowHeight-scale(3)},
                       age(row.value("created",uint64_t{}),row.value("expires",uint64_t{})),detailFont,palette.muted);
             }else{
                 auto spell=field(row,"spelling");
                 if(spell.empty())spell=field(row,"code");
-                label(dc,{left+width*28/100,y,left+width*60/100,y+rowHeight},spell,normal,palette.muted);
-                label(dc,{left+width*62/100,y,right-scale(90),y+rowHeight},
+                label(dc,{left+width*28/100,y,left+width*54/100,y+rowHeight},spell,normal,palette.muted);
+                label(dc,{left+width*55/100,y,right-scale(130),y+rowHeight},
                     snippet?(spell.empty()?L"待补码":L"已设置"):row.value("learned",false)?L"输入学习":L"手动添加",detailFont,palette.muted);
             }
         }
@@ -2659,11 +2716,12 @@ class Manager {
         int x=scale(24),end=area.right-x;
         if(dialogEdit){
             int textEnd=dialogSnippet?scale(166):dialogWord?scale(83):area.bottom-scale(94);
-            paintRounded(dc,{x+scale(61),scale(42),end,textEnd},scale(9),palette.bg,palette.line);
+            paintRounded(dc,{x+scale(61),scale(42),end,textEnd},scale(14),palette.bg,
+                GetFocus()==child(dialog,dlgText)?palette.blue:palette.line);
             label(dc,{x,scale(42),x+scale(61),scale(80)},dialogSnippet?L"短语":dialogWord?L"词条":L"文本",normal,palette.ink);
             if(dialogWord){
                 int codeY=dialogSnippet?176:96;
-                paintRounded(dc,{x+scale(61),scale(codeY),end,scale(codeY+42)},scale(9),palette.bg,palette.line);
+                paintRounded(dc,{x+scale(61),scale(codeY),end,scale(codeY+42)},scale(14),palette.bg,GetFocus()==child(dialog,dlgCode)?palette.blue:palette.line);
                 label(dc,{x,scale(codeY),x+scale(61),scale(codeY+42)},dialogSnippet?L"快捷码":L"拼音",normal,palette.ink);
             }
             auto note=dialogSaving?L"正在保存…":dialogNote.empty()&&dialogWord?
@@ -2934,7 +2992,7 @@ class Manager {
                 SetTextColor(dc,settingsRetryable?palette.warning:palette.blueText);
                 return reinterpret_cast<LRESULT>(brush);
             }
-            if(id==374){
+            if(id==374||id==373){
                 SetBkColor(dc,palette.pale);SetDCBrushColor(dc,palette.pale);
                 return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
             }
@@ -3052,7 +3110,7 @@ public:
         }
         accountWorker.reset();
         worker.reset();
-        for(auto font:{normal,detailFont,bold,titleFont})if(font)DeleteObject(font);
+        for(auto font:{normal,detailFont,bold,titleFont,icons})if(font)DeleteObject(font);
         if(brush)DeleteObject(brush);
     }
     int run(){

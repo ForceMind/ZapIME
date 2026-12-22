@@ -35,6 +35,7 @@ namespace ZapIME
         private const string PriorPaste = "2db710c";
         private const string PriorBrowser = "93e5702";
         private const string PriorS7 = "3d23ff0";
+        private const string PriorManager = "365f558";
         private const string PriorRegistration = "0449a64";
         private const string PriorS7Original = "f628b0bc1eb9c99ca034a9513a724209d2325eec8d9dd04bea3c54948a599065";
         private const string PriorS7Hot = "7bf6bac711355fba2c8c907883717b38866277375f1e10cfb041f7b61e15e842";
@@ -699,7 +700,14 @@ namespace ZapIME
         private static bool VerifiedPriorPointer(string dir, string originalHash)
         {
             string file = Path.Combine(dir, "current.txt");
-            if (Sha(file) == originalHash) return true;
+            string hash = Sha(file);
+            if (hash == originalHash) return true;
+            // Exact pointer pairs produced by the verified 365f558 migration.
+            // Never accept arbitrary mutable pointers from retained directories.
+            if (Path.GetFileName(dir) == PriorRegistration &&
+                hash == "6a2f9b16884023d799abd76e73b2e8e65e1497b0612a60a6105c59de3b91b8e6") return true;
+            if (Path.GetFileName(dir) == PriorS7 &&
+                hash == "79d6417ca3f6002e6122821753b8d3bde32f3fc162aaaa8eb4f388605afc5eec") return true;
             return Path.GetFileName(dir) == PriorS7 &&
                    new FileInfo(file).Length == 129 &&
                    ApprovedS7HotPointer(File.ReadAllText(file, Utf8));
@@ -754,6 +762,11 @@ namespace ZapIME
                 manifestHash = "7950ccef7091743cf6ba3e195f066f2725be534f0016794a6c543aad93086605";
                 setupHash = "b5aebdbca8b3e524e2bf55c54bf16de89a9f522ebcc8344ccf451296a1021165";
             }
+            if (Path.GetFileName(dir) == PriorManager)
+            {
+                manifestHash = "dd9b020947c90e239b9696c21333a5e17c6b2cd979a1fc7bce5c67ab13d6ed04";
+                setupHash = "9de02eca02b130a1cf77cbf4bc230f25302257a447403a694384fde00f8ef762";
+            }
 #endif
             var files = ReadPayload(dir, manifestHash);
             if (Sha(Path.Combine(dir, Setup)) != setupHash ||
@@ -770,12 +783,12 @@ namespace ZapIME
                         throw new CryptographicException("原 S7 安装文件已经变化，无法升级。");
             }
             if (!retainedS7) TransferMaintenance(dir, null, null);
-            else if (Path.GetFileName(dir) != PriorS7) throw new IOException("旧目录不属于兼容版本。");
+            else if (Path.GetFileName(dir) != PriorS7 && Path.GetFileName(dir) != PriorRegistration) throw new IOException("旧目录不属于兼容版本。");
         }
 
         private static bool CompatibleLegacy(string dir)
         {
-            return Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
+            return Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
         }
 
         private static void SwapPointer(string path, string expected, string value)
@@ -952,7 +965,7 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration })
+            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager })
             {
                 string ranked = Path.Combine(BaseDirectory(), id);
                 if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
@@ -1063,9 +1076,13 @@ namespace ZapIME
                         });
                     }
                     BridgeLegacy(previous, target, undo);
-                    string legacy = Path.Combine(BaseDirectory(), PriorS7);
-                    if (Path.GetFileName(previous) == PriorRegistration && Directory.Exists(legacy))
+                    string[] retained = Path.GetFileName(previous) == PriorManager
+                        ? new[] { PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorRegistration ? new[] { PriorS7 } : new string[0];
+                    foreach (string priorId in retained)
                     {
+                        string legacy = Path.Combine(BaseDirectory(), priorId);
+                        if (!Directory.Exists(legacy)) continue;
                         VerifyPreviousW7(legacy, true);
                         BridgeLegacy(legacy, target, undo);
                     }

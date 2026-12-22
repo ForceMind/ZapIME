@@ -37,9 +37,35 @@ void checkWindow(const fs::path &dir,int page){
         }
     }else{
         waitFor([&]{return prop(window,L"ZapIME.SettingsPage")==1&&IsWindowEnabled(GetDlgItem(window,307));},"settings");
+        expect(prop(window,L"ZapIME.ActiveNav")==301,"initial general selection");
         SendMessageW(window,WM_COMMAND,MAKEWPARAM(307,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(window,307)));
         waitFor([&]{return prop(window,L"ZapIME.AccountReady")==1;},"account not ready");
         expect(prop(window,L"ZapIME.AccountStatus")==3&&prop(window,L"ZapIME.AccountPage")==8,"live signed-out account response");
+        expect(prop(window,L"ZapIME.ActiveNav")==307,"account selection");
+        auto checkServer=[&]{
+            RECT edit{},detect{},next{};
+            auto control=[&](int id,RECT &box){
+                HWND item=GetDlgItem(window,id);
+                expect(item&&IsWindowVisible(item)&&GetWindowRect(item,&box),"server form control");
+            };
+            control(452,edit);control(456,detect);control(410,next);
+            expect(edit.right-edit.left>140&&edit.right<detect.left&&edit.top>=detect.top&&
+                   edit.bottom<=detect.bottom&&detect.bottom<next.top,"server row alignment");
+            expect(!IsWindowEnabled(GetDlgItem(window,410)),"next enabled before detection");
+        };
+        checkServer();
+        auto dpi=GetDpiForWindow(window);
+        expect(SetWindowPos(window,nullptr,0,0,MulDiv(747,dpi,96),MulDiv(578,dpi,96),
+                            SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE)!=FALSE,"compact size");
+        checkServer();
+        for(int id:{302,303,304,301}){
+            waitFor([&]{return IsWindowEnabled(GetDlgItem(window,id));},"settings navigation enabled");
+            SendMessageW(window,WM_COMMAND,MAKEWPARAM(id,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(window,id)));
+            waitFor([&]{return prop(window,L"ZapIME.SettingsPage")==static_cast<uintptr_t>(id-300)&&
+                               prop(window,L"ZapIME.ActiveNav")==static_cast<uintptr_t>(id)&&
+                               !IsWindowVisible(GetDlgItem(window,452));},"selected setting and hidden account form");
+        }
+        waitFor([&]{return IsWindowEnabled(GetDlgItem(window,307));},"settings settled");
     }
     PostMessageW(window,WM_CLOSE,0,0);
     expect(WaitForSingleObject(process.h,5000)==WAIT_OBJECT_0,"manager shutdown");

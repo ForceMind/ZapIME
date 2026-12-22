@@ -620,14 +620,14 @@ class QuickClipboard {
         }
         const int w = dipWidth();
         bolt(dc,palette.accent);
-        label(dc,rect(49,9,w-175,36),L"剪贴板",title.value,palette.fg);
+        label(dc,rect(49,9,w-175,36),L"已保存的文本",title.value,palette.fg);
         if(hovered == manage) rounding(dc,control(manage),palette.hover,palette.hover);
         label(dc,control(manage),L"管理",normal.value,palette.accent,DT_CENTER);
         if(hovered == dismiss) rounding(dc,control(dismiss),palette.hover,palette.hover);
         segment(dc,w-40,21,w-29,32,palette.number,2);
         segment(dc,w-29,21,w-40,32,palette.number,2);
 
-        rounding(dc,control(searchBox),night ? RGB(32,34,39) : palette.inactive,palette.border);
+        rounding(dc,control(searchBox),night ? RGB(32,34,39) : RGB(246,249,255),palette.accent);
         searchIcon(dc,palette.number);
         const bool placeholder = query.empty() && reading.empty();
         auto searchText = placeholder ? L"搜索已保存的文本" : query + reading;
@@ -664,10 +664,11 @@ class QuickClipboard {
         label(dc,control(mode),chinese ? L"中" : L"英",detailFont.value,palette.accent,DT_CENTER);
         const wchar_t *names[]{L"临时记录",L"已置顶",L"收藏夹"};
         for(int i=0; i<3; ++i) {
+            if(i==static_cast<int>(tab))rounding(dc,control(firstTab+i),palette.hover,palette.hover);
             label(dc,control(firstTab+i),names[i],normal.value,i == static_cast<int>(tab) ? palette.accent : palette.fg,DT_CENTER);
         }
         fill(dc,rect(15,135,w-30,1),palette.border);
-        rounding(dc,rect(22+static_cast<int>(tab)*86,133,67,3),palette.accent,palette.accent,2);
+
 
         if(!reading.empty()) {
             const size_t base = choice/visibleChoices*visibleChoices;
@@ -709,7 +710,7 @@ class QuickClipboard {
             }
         }
         fill(dc,rect(15,305,w-30,1),palette.border);
-        std::wstring footer = status.empty() ? L"仅本机" : status;
+        std::wstring footer = status.empty() ? L"↑ ↓ 选择  Esc 关闭" : status;
         if(status.empty() && total > visibleRows) {
             const int index = selected >= 0 ? selected : first;
             footer += L"  ·  " + std::to_wstring(offset+index+1) + L" / " + std::to_wstring(total);
