@@ -1450,7 +1450,7 @@ class Manager {
         }
         if((id>=accountScope0&&id<=accountScope2)||id==accountScope3){
             const size_t i=id==accountScope3?3:static_cast<size_t>(id-accountScope0);
-            if(account.page==Page::login||account.page==Page::consent){account.selection[i]=!account.selection[i];layout();return;}
+            if(account.page==Page::login||account.page==Page::consent){account.toggleSelection(i,ctrl);layout();return;}
             if(account.page!=Page::home)return;
             auto request=account.changeScope(i);
             auto apply=[this,request,basis=account.snapshot]{
