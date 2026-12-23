@@ -179,6 +179,17 @@ inline void accountViews(){
         }
     }
     DestroyWindow(row);
+    native.toggleAll();
+    native.page=Page::devices;native.read(a);
+    expect(native.firstSync()&&native.page==Page::devices&&native.selectionCount()==4,"consent_devices_draft");
+    native.page=Page::consent;
+    for(auto key:scopes)expect(native.consent().at(key)==true,"all_scopes_selected");
+    native.toggleAll();
+    expect(!native.anySelected()&&native.selectionCount()==0,"all_scopes_cleared");
+    auto enrolled=native;
+    auto updated=a;updated["firstConsent"]=false;
+    enrolled.read(updated);
+    expect(enrolled.page==Page::home,"no_obsolete_consent");
     native.selection[3]=true;
     expect(native.consent().at("clipboard")==true&&native.consent().at("words")==false,"s7_explicit_clipboard_scope");
     native.firstConsentDismissed=true;native.page=Page::home;

@@ -35,6 +35,7 @@ namespace ZapIME
         private const string PriorPaste = "2db710c";
         private const string PriorBrowser = "93e5702";
         private const string PriorS7 = "3d23ff0";
+        private const string PriorConsent = "d8f40bd";
         private const string PriorSingleton = "0d75ef6";
         private const string PriorCenter = "8e6ee92";
         private const string PriorManager = "365f558";
@@ -707,6 +708,9 @@ namespace ZapIME
             // All three retained directories received the same primary/fallback
             // pair during the verified 8e6ee92 upgrade.
             string id = Path.GetFileName(dir);
+            // Verified d8f40bd primary and 0d75ef6 fallback.
+            if ((id == PriorSingleton || id == PriorCenter || id == PriorManager || id == PriorRegistration || id == PriorS7) &&
+                hash == "3aff358d17b48499a8fb7e4fac628c8464996bf629cc8a98301e0f8c683495aa") return true;
             // Exact shared pointer written to the four retained hosts by 0d75ef6.
             if ((id == PriorCenter || id == PriorManager || id == PriorRegistration || id == PriorS7) &&
                 hash == "f11e8b4a0058a6c0a5f25c2f7f6bcab11c4121071ad82ab3a18c86c88ae834ac") return true;
@@ -777,6 +781,11 @@ namespace ZapIME
                 manifestHash = "dd9b020947c90e239b9696c21333a5e17c6b2cd979a1fc7bce5c67ab13d6ed04";
                 setupHash = "9de02eca02b130a1cf77cbf4bc230f25302257a447403a694384fde00f8ef762";
             }
+            if (Path.GetFileName(dir) == PriorConsent)
+            {
+                manifestHash = "6078c9911ef7ad4674025680f5d12fa070699ff8025991b30ea4fc3265961e11";
+                setupHash = "03e4f7f68d65d304f1d5883e894a0b1ea234c412830becf21a2f726993033777";
+            }
             if (Path.GetFileName(dir) == PriorSingleton)
             {
                 manifestHash = "02b43f8a2e4e52b9098da53a86951f57a7235cefde62ad80cd567efbf6a397d0";
@@ -804,12 +813,12 @@ namespace ZapIME
             }
             if (!retainedS7) TransferMaintenance(dir, null, null);
             else if (Path.GetFileName(dir) != PriorS7 && Path.GetFileName(dir) != PriorRegistration &&
-                     Path.GetFileName(dir) != PriorCenter && Path.GetFileName(dir) != PriorManager) throw new IOException("旧目录不属于兼容版本。");
+                     Path.GetFileName(dir) != PriorSingleton && Path.GetFileName(dir) != PriorCenter && Path.GetFileName(dir) != PriorManager) throw new IOException("旧目录不属于兼容版本。");
         }
 
         private static bool CompatibleLegacy(string dir)
         {
-            return Path.GetFileName(dir) == PriorSingleton || Path.GetFileName(dir) == PriorCenter || Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
+            return Path.GetFileName(dir) == PriorConsent || Path.GetFileName(dir) == PriorSingleton || Path.GetFileName(dir) == PriorCenter || Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
         }
 
         private static void SwapPointer(string path, string expected, string value)
@@ -986,7 +995,7 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton })
+            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent })
             {
                 string ranked = Path.Combine(BaseDirectory(), id);
                 if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
@@ -1097,7 +1106,9 @@ namespace ZapIME
                         });
                     }
                     BridgeLegacy(previous, target, undo);
-                    string[] retained = Path.GetFileName(previous) == PriorSingleton
+                    string[] retained = Path.GetFileName(previous) == PriorConsent
+                        ? new[] { PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorSingleton
                         ? new[] { PriorCenter, PriorManager, PriorRegistration, PriorS7 }
                         : Path.GetFileName(previous) == PriorCenter
                         ? new[] { PriorManager, PriorRegistration, PriorS7 }
