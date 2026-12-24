@@ -499,6 +499,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     bool composing() const {return view.contains("code") && !view["code"].get<std::string>().empty();}
     std::string typed(WPARAM key) const {
+        // The keypad decimal is a literal dot, independent of the layout's separator.
+        // Num Lock off delivers VK_DELETE and still uses normal editing.
+        if(key==VK_DECIMAL)return ".";
         BYTE state[256]{};wchar_t chars[4]{};
         if(!GetKeyboardState(state))return {};
         // 标志 4 保持死键状态不变，避免测试按键时改变系统键盘状态。
@@ -557,7 +560,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         const bool shift=GetKeyState(VK_SHIFT)<0;
         if(key==VK_SPACE&&shift)return true;
         if(english)return false;
-        if(toggleMark)return true;
+        if(toggleMark||key==VK_DECIMAL)return true;
         const bool active=activeContext.Get()==context&&composing();
         if(rawLetter(key))return active;
         const auto text=typed(key);
@@ -814,6 +817,7 @@ public:
                 }else if(zapmarks::hasChineseForm(text[0])&&!(text=="'"&&composing())){
                     op=composing()?highlighted():Json{{"op","mark"}};
                     op["mark"]=text;
+                    if(key==VK_DECIMAL)op["keypadDecimal"]=true;
                 }else op={{"op","key"},{"text",text}};
             }
             *eaten=editNow(context,std::move(op))==S_OK;
@@ -957,12 +961,12 @@ public:
             }
         }
         auto operation=op;
-        for(auto field:{"mark","suffix","epoch","editor"})operation.erase(field);
+        for(auto field:{"mark","keypadDecimal","suffix","epoch","editor"})operation.erase(field);
         const bool markOnly=op.at("op")=="mark";
         std::wstring mark;
         if(op.contains("mark")){
             auto ascii=op.at("mark").get<std::string>().at(0);
-            if(chineseMarks){
+            if(chineseMarks&&!op.value("keypadDecimal",false)){
                 const bool contextual=ascii=='.'||ascii=='"'||ascii=='\''||ascii==':'||ascii=='?'||ascii=='_';
                 auto before=contextual?beforeRange(cookie,range.Get()):std::wstring();
                 // A preceding digit belongs to the previous token if we're

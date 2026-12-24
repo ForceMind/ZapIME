@@ -165,15 +165,15 @@ class Host {
                 if(!check.contains("row")||check.at("row").at("text")!=entry.text)
                     return {{"error","stale_record"}};
             }
-            if(personal&&active.learning&&entry.complete&&rows.available&&!entry.snippet()){
+            if(personal&&active.learning&&rows.available&&entry.customizable()){
                 previousCode=rows.code;
                 chosen=entry.text;
                 exact=(entry.exact||entry.single)&&entry.source!=SIZE_MAX;
             }
             if(entry.source==SIZE_MAX){
-                if(!personal||entry.record.is_null())return {{"error","invalid_mapping"}};
+                if(!entry.symbol&&(!personal||entry.record.is_null()))return {{"error","invalid_mapping"}};
                 view=run({{"op","reset"}});
-                view["commit"]=entry.text;
+                if(!view.contains("error"))view["commit"]=entry.text;
             }else{
                 op["index"]=entry.source;
                 view=run(op);

@@ -70,7 +70,9 @@ struct PersonalRows {
         bool preferred=false;
         bool single=false;
         int strength=0;
+        bool symbol=false;
         bool snippet()const{return record.is_object()&&record.value("kind","")=="snippet";}
+        bool customizable()const{return complete&&!symbol&&!snippet();}
     };
     std::vector<Entry> entries;
     std::string code;
@@ -82,7 +84,7 @@ struct PersonalRows {
     std::vector<unsigned> flags()const{
         std::vector<unsigned> out;
         if(available)for(auto &entry:entries){
-            unsigned bits=entry.complete&&!entry.snippet()?4u:0u;
+            unsigned bits=entry.customizable()?4u:0u;
             if(!entry.record.is_null()){
                 if(entry.record.at("pinned").get<bool>())bits|=1;
                 if(entry.record.at("learned").get<bool>())bits|=2;
@@ -168,6 +170,9 @@ struct PersonalRows {
         }
         entries.insert(entries.begin()+std::min<size_t>(5,entries.size()),recent.begin(),recent.end());
         entries.insert(entries.begin(),priority.begin(),priority.end());
+        publish(state);
+    }
+    void publish(Json &state){
         if(entries.size()>40)entries.resize(40);
         auto &words=state.at("candidates");
         words=Json::array();state.erase("complete");
@@ -175,15 +180,31 @@ struct PersonalRows {
     }
     void project(Json &state,bool enabled,LibraryWorker &worker){
         initialize(state);
-        if(!enabled||code.empty())return;
-        Json lookup={{"op","lookup"},{"code",code}};
-        if(!singles.empty())lookup["singles"]=std::move(singles);
-        applyLookup(state,worker.bounded(std::move(lookup)));
+        if(enabled&&!code.empty()){
+            Json lookup={{"op","lookup"},{"code",code}};
+            if(!singles.empty())lookup["singles"]=std::move(singles);
+            applyLookup(state,worker.bounded(std::move(lookup)));
+        }
+        // Exact raw spelling only. Keep the leading words and the original
+        // decoder indices, even when a private session has no library.
+        if(code!="you"||state.at("code")!="you")return;
+        size_t slot=std::min<size_t>(3,entries.size());
+        for(auto text:{u8"\U0001F449",u8"\u2192"}){
+            auto found=std::find_if(entries.begin(),entries.end(),[&](const Entry &e){return e.text==text;});
+            if(found!=entries.end()){
+                if(static_cast<size_t>(found-entries.begin())<slot||!found->record.is_null())continue;
+                entries.erase(found);
+            }
+            Entry entry{text,SIZE_MAX,true};
+            entry.symbol=true;
+            entries.insert(entries.begin()+slot++,std::move(entry));
+        }
+        publish(state);
     }
     Json change(const std::string &action,size_t index)const{
         if(!available||index>=entries.size())return nullptr;
         auto &entry=entries[index];
-        if(entry.snippet())return nullptr;
+        if(entry.symbol||entry.snippet())return nullptr;
         if(action=="delete"&&!entry.record.is_null()&&entry.record.at("learned").get<bool>())
             return {{"op","delete"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}};
         if((action=="pin"||action=="unpin")&&entry.complete)
