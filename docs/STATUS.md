@@ -1,5 +1,9 @@
 # ZapIME 项目执行状态
 
+## Windows 设置中心 · Fluent 视觉稿待确认（2026-12-24 UTC）
+
+[常规](design/windows-fluent-general.png) · [账户与同步](design/windows-fluent-account.png) · [剪贴板](design/windows-fluent-clipboard.png)。三张概念图沿用闪电蓝，浅蓝表示选中，绿色表示连接成功，灰色表示未启用。拟采用 WinUI 3 / Fluent 和 MVVM，区分鼠标选中和键盘焦点。剪贴板示例展示用户主动开启本机历史后的分栏预览，云同步另行选择。现版只在手动保存时读取，未启用自动记录。图中资料均为合成示例，待视觉确认后再画交互线稿。
+
 ## Windows 账户与同步 · 蓝色账户页已安装验证
 
 视觉方向已确认。[15 页交互线稿](design/windows-account-blue-flow.pdf) 覆盖连接与登录、注册、首次同步、范围和设备管理。页面使用合成数据，已渲染检查和核对跳页目标。首次选择仅在确认后提交，日常调整需核对影响，撤销其他设备需验证本人。交互已确认。计划依次实现账户页及回归、验证 Windows Actions、从 d8f40bd 保留登录升级和实测。不替用户开启同步或撤销设备。
