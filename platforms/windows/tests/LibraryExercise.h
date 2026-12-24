@@ -161,6 +161,35 @@ inline void accountViews(){
         {"firstConsent",true},{"words",false},{"phrases",false},{"favorites",false},{"clipboard",false}};
     native.read(a);
     expect(native.page==Page::consent&&native.signedIn()&&!native.anySelected(),"s7_first_consent_default_off");
+    HWND row=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"BUTTON",L"scope",WS_POPUP|WS_VISIBLE|BS_OWNERDRAW,
+                             -30000,-30000,160,40,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    expect(row!=nullptr,"consent_row_fixture");
+    unsigned mask=0;
+    for(size_t i:{0,1,2,3,0,1,2,3}){
+        ValidateRect(row,nullptr);
+        native.toggleSelection(i,row);
+        expect(GetUpdateRect(row,nullptr,FALSE)!=FALSE,"consent_row_repaint");
+        mask^=1u<<i;
+        native.read(a); // passive status refresh before the user confirms
+        auto request=native.consent();
+        expect(native.page==Page::consent&&native.anySelected()==(mask!=0),"consent_submit_enabled");
+        for(size_t j=0;j<native.selection.size();++j){
+            const bool checked=(mask&(1u<<j))!=0;
+            expect(native.selection[j]==checked&&request.at(scopes[j])==checked,"consent_display_request");
+        }
+    }
+    DestroyWindow(row);
+    native.toggleAll();
+    native.page=Page::devices;native.read(a);
+    expect(native.firstSync()&&native.page==Page::devices&&native.selectionCount()==4,"consent_devices_draft");
+    native.page=Page::consent;
+    for(auto key:scopes)expect(native.consent().at(key)==true,"all_scopes_selected");
+    native.toggleAll();
+    expect(!native.anySelected()&&native.selectionCount()==0,"all_scopes_cleared");
+    auto enrolled=native;
+    auto updated=a;updated["firstConsent"]=false;
+    enrolled.read(updated);
+    expect(enrolled.page==Page::home,"no_obsolete_consent");
     native.selection[3]=true;
     expect(native.consent().at("clipboard")==true&&native.consent().at("words")==false,"s7_explicit_clipboard_scope");
     native.firstConsentDismissed=true;native.page=Page::home;

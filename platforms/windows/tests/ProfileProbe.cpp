@@ -525,7 +525,17 @@ static int editorTest(bool personal){
         require(body()==prior+L",!","english_marks");
         prior=body();compose();key(VK_OEM_COMMA);
         require(body()==prior+L"你好，"&&!popup(),"candidate_plus_mark");
+        prior=body();compose();key(VK_SPACE);key(VK_DECIMAL);key(VK_OEM_PERIOD);
+        require(body()==prior+L"你好.。","keypad_dot_and_main_period");
+        prior=body();compose();key(VK_DECIMAL);
+        require(body()==prior+L"你好."&&!popup(),"keypad_dot_after_preedit");
         std::cout<<"PASS W1 Chinese and English marks, decimal, operators and punctuation toggle\n";
+        std::cout<<"PASS keypad decimal after Chinese and during preedit, main period unchanged\n";
+        prior=body();typeCode("YOU");key('4');
+        require(body()==prior+L"\U0001F449"&&!popup(),"you_point_right");
+        typeCode("YOU");key('5');
+        require(body()==prior+L"\U0001F449\u2192"&&!popup(),"you_arrow_right");
+        std::cout<<"PASS you right-pointing hand and arrow selected by number\n";
         prior=body();typeCode("NIHSO");key(VK_HOME);require(cursor()==prior.size(),"caret_home");
         key(VK_END);key(VK_LEFT);key(VK_LEFT);require(cursor()==prior.size()+3,"move_to_typo");
         key(VK_DELETE);key('A');

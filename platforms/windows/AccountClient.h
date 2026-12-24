@@ -51,17 +51,22 @@ inline Json invoke(Json request)noexcept{
         if(GetEnvironmentVariableW(L"ZAPIME_TEST_LIBRARY_ID",nullptr,0))
             return {{"status","unconfigured"},{"nativeAvailable",true},{"configured",false},{"candidateState","idle"}};
         auto name=L"\\\\.\\pipe\\ZapIME-W8-"+std::to_wstring(session)+L"-"+home.filename().wstring();
-        Handle pipe;
+        Handle pipe,launcher;
+        int attempts=0;
         for(int i=0;i<80&&!pipe;++i){
             pipe.reset(CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
                 FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
             if(pipe)break;
-            if(i==0&&GetLastError()==ERROR_FILE_NOT_FOUND){
+            // The old account instance may hold the per-user mutex until
+            // its next tick. Only restart an exited launcher before any send.
+            if(GetLastError()==ERROR_FILE_NOT_FOUND&&i%10==0&&attempts<6&&
+               (!launcher||WaitForSingleObject(launcher.h,0)==WAIT_OBJECT_0)){
+                ++attempts;
                 std::wstring args=L"\""+exe+L"\" --account";
                 STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
                 if(!CreateProcessW(exe.c_str(),args.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
                                    home.c_str(),&si,&pi))throw std::runtime_error("launch");
-                CloseHandle(pi.hThread);CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);launcher.reset(pi.hProcess);
             }
             Sleep(40);
         }

@@ -141,6 +141,33 @@ int main(){
             std::cout<<"W3_rank "<<code<<" position="<<position<<" candidates="<<words.size()<<std::endl;
             return position;
         };
+        {
+            zaplib::LibraryWorker worker;
+            zaplib::PersonalRows rows;
+            rank("you","有");
+            auto original=view.at("candidates");
+            auto projected=view;
+            rows.project(projected,false,worker);
+            auto &list=projected.at("candidates");
+            require(list.size()>=6&&list.size()<=40&&list.size()==rows.entries.size()&&
+                    list[3]==u8"\U0001F449"&&list[4]==u8"\u2192","you symbol positions without learning");
+            for(size_t i=0;i<list.size();++i){
+                const auto &item=rows.entries[i];
+                if(i==3||i==4){
+                    require(item.symbol&&item.source==SIZE_MAX&&!item.customizable(),"static symbol");
+                }else require(original.at(item.source)==list.at(i)&&(i>=3||item.source==i),"you word mapping");
+            }
+            rows.available=true;
+            require(rows.flags()[3]==0&&rows.change("pin",4).is_null(),"no symbol library action");
+            auto word=request(handle,{{"op","select"},{"index",rows.entries.at(5).source},
+                                      {"generation",projected.at("generation")}});
+            require(word.at("commit")==list.at(5),"you word after symbols");
+            for(auto code:{"yo","youx","yo'u"}){
+                Json other={{"code",code},{"candidates",Json::array({"有"})}};
+                rows.project(other,false,worker);
+                require(rows.entries.size()==1&&!rows.entries.front().symbol,"only exact you gets symbols");
+            }
+        }
         // No registration or personal library. Exercise real dictionary order,
         // the exact homophone boundary, model worker, and engine index roundtrip.
         {

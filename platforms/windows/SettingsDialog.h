@@ -69,12 +69,12 @@ struct Dialog {
 
     COLORREF ink() const {
         if(highContrast) return GetSysColor(COLOR_WINDOWTEXT);
-        return dark ? RGB(243,247,255) : RGB(27,41,62);
+        return dark ? RGB(243,247,255) : RGB(19,38,65);
     }
 
     COLORREF accent() const {
         if(highContrast) return GetSysColor(COLOR_HIGHLIGHT);
-        return dark ? RGB(162,199,255) : RGB(32,94,192);
+        return dark ? RGB(162,199,255) : RGB(18,85,214);
     }
 
     COLORREF subtle() const {
@@ -89,7 +89,7 @@ struct Dialog {
 
     COLORREF outline() const {
         if(highContrast) return GetSysColor(COLOR_WINDOWTEXT);
-        return dark ? RGB(98,108,126) : RGB(160,175,196);
+        return dark ? RGB(98,108,126) : RGB(158,180,210);
     }
 
     void position(int id,int x,int y,int w,int h) const {

@@ -77,6 +77,7 @@ namespace ZapIME
             string old = Installation.PrepareManagedFixture();
             string dll = Path.Combine(old, "ZapIMETsf.dll");
             Require(Installation.SwitcherIconCurrent(old), "old input switcher icon");
+            Installation.TestBridgeRollback(old);
             string manifest = Path.Combine(old, "payload.txt");
             byte[] original = File.ReadAllBytes(manifest);
             bool refused = false;
@@ -96,10 +97,23 @@ namespace ZapIME
             try { Installation.Install(true, (n, text) => progress = n, () => progress >= 98); }
             catch (OperationCanceledException) { cancelled = true; }
             Require(cancelled && Installation.RegisteredPath() == dll && !Directory.Exists(dir), "upgrade rollback");
-            Require(Installation.SwitcherIconCurrent(old) && !File.Exists(Installation.StartShortcutPath()),
+            Require(Installation.SwitcherIconCurrent(old) && Installation.StartShortcutCurrent(old),
                 "upgrade icon and shortcut rollback");
-            // Retry also verifies all restored maintenance values, types and old files.
-            Require(Installation.Install(true, delegate { }, () => false) == dir, "managed upgrade");
+            var probe = new ProcessStartInfo(Path.Combine(Path.GetDirectoryName(typeof(Tests).Assembly.Location),
+                "ZapIMEManagerProbe.exe"), "\"" + old + "\" \"" + dir + "\"") {
+                UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true
+            };
+            using (var child = Process.Start(probe))
+            {
+                var ready = child.StandardOutput.ReadLineAsync();
+                Require(ready.Wait(8000) && ready.Result == "ready", "old session before upgrade");
+                // Retry also verifies all restored maintenance values, types and old files.
+                Require(Installation.Install(true, delegate { }, () => false) == dir, "managed upgrade");
+                child.StandardInput.WriteLine("check");
+                Require(child.WaitForExit(30000) && child.ExitCode == 0, "live manager handoff");
+            }
+            ZapIMEAccount.AccountServer.Stop();
+            Console.WriteLine("PASS retained session opens active word, clipboard and settings windows with live account pipe");
             CheckMaintenance(true);
             Require(File.Exists(dll) && File.ReadAllText(db) == "synthetic", "upgrade retention");
             foreach (string model in new[] { "msime-bigram.bin", "msime-trigram.bin",
@@ -189,7 +203,12 @@ namespace ZapIME
                 CheckIcons(dir);
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "installed version");
                 Console.WriteLine("PASS W7 per-user registration and repeated setup");
+                new Updates(dir).Preference("--auto-off");
                 ManagedUpgrade(dir, data);
+                var preferences = new Updates(dir);
+                Require(!preferences.Load().automatic && !preferences.Load().download, "preserve prior preferences");
+                preferences.Preference("--auto-on");
+                preferences.Preference("--download-on");
                 Exercise(dir);
                 Console.WriteLine("PASS W7 published service, replay rejection and recovery");
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "reopen after rollback");

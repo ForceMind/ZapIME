@@ -35,6 +35,12 @@ namespace ZapIME
         private const string PriorPaste = "2db710c";
         private const string PriorBrowser = "93e5702";
         private const string PriorS7 = "3d23ff0";
+        private const string PriorBlue = "83f7078";
+        private const string PriorConsent = "d8f40bd";
+        private const string PriorSingleton = "0d75ef6";
+        private const string PriorCenter = "8e6ee92";
+        private const string PriorManager = "365f558";
+        private const string PriorRegistration = "0449a64";
         private const string PriorS7Original = "f628b0bc1eb9c99ca034a9513a724209d2325eec8d9dd04bea3c54948a599065";
         private const string PriorS7Hot = "7bf6bac711355fba2c8c907883717b38866277375f1e10cfb041f7b61e15e842";
         private static readonly Regex Digest = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
@@ -698,13 +704,34 @@ namespace ZapIME
         private static bool VerifiedPriorPointer(string dir, string originalHash)
         {
             string file = Path.Combine(dir, "current.txt");
-            if (Sha(file) == originalHash) return true;
+            string hash = Sha(file);
+            if (hash == originalHash) return true;
+            // All three retained directories received the same primary/fallback
+            // pair during the verified 8e6ee92 upgrade.
+            string id = Path.GetFileName(dir);
+            // Verified 83f7078 primary and d8f40bd fallback on its six retained hosts.
+            if ((id == PriorConsent || id == PriorSingleton || id == PriorCenter || id == PriorManager || id == PriorRegistration || id == PriorS7) &&
+                hash == "772ffd0b02c521d36f8882c07c9f271def1278ca1291aec6558c92630e31e05b") return true;
+            // Verified d8f40bd primary and 0d75ef6 fallback.
+            if ((id == PriorSingleton || id == PriorCenter || id == PriorManager || id == PriorRegistration || id == PriorS7) &&
+                hash == "3aff358d17b48499a8fb7e4fac628c8464996bf629cc8a98301e0f8c683495aa") return true;
+            // Exact shared pointer written to the four retained hosts by 0d75ef6.
+            if ((id == PriorCenter || id == PriorManager || id == PriorRegistration || id == PriorS7) &&
+                hash == "f11e8b4a0058a6c0a5f25c2f7f6bcab11c4121071ad82ab3a18c86c88ae834ac") return true;
+            if ((id == PriorManager || id == PriorRegistration || id == PriorS7) &&
+                hash == "2b734c75ee0c687f38a2d45c45dd533babaf6c4ea5c9e08939d9418e275f827f") return true;
+            // Exact pointer pairs produced by the verified 365f558 migration.
+            // Never accept arbitrary mutable pointers from retained directories.
+            if (Path.GetFileName(dir) == PriorRegistration &&
+                hash == "6a2f9b16884023d799abd76e73b2e8e65e1497b0612a60a6105c59de3b91b8e6") return true;
+            if (Path.GetFileName(dir) == PriorS7 &&
+                hash == "79d6417ca3f6002e6122821753b8d3bde32f3fc162aaaa8eb4f388605afc5eec") return true;
             return Path.GetFileName(dir) == PriorS7 &&
                    new FileInfo(file).Length == 129 &&
                    ApprovedS7HotPointer(File.ReadAllText(file, Utf8));
         }
 
-        private static void VerifyPreviousW7(string dir)
+        private static void VerifyPreviousW7(string dir, bool retainedS7 = false)
         {
             // CI uses the current verified distribution as an isolated stand-in.
             // The shipping installer accepts only the archived W7 release.
@@ -748,6 +775,36 @@ namespace ZapIME
                 manifestHash = "255deb39ea2285944ec4cbdd2aa1b1035c4f58b3e79f87e09ff9f22606ed5a59";
                 setupHash = "bb71e2bfabb3fedc821147d1da18d660e37e9a64de1516e3e46ef18b9c934d55";
             }
+            if (Path.GetFileName(dir) == PriorRegistration)
+            {
+                manifestHash = "7950ccef7091743cf6ba3e195f066f2725be534f0016794a6c543aad93086605";
+                setupHash = "b5aebdbca8b3e524e2bf55c54bf16de89a9f522ebcc8344ccf451296a1021165";
+            }
+            if (Path.GetFileName(dir) == PriorManager)
+            {
+                manifestHash = "dd9b020947c90e239b9696c21333a5e17c6b2cd979a1fc7bce5c67ab13d6ed04";
+                setupHash = "9de02eca02b130a1cf77cbf4bc230f25302257a447403a694384fde00f8ef762";
+            }
+            if (Path.GetFileName(dir) == PriorBlue)
+            {
+                manifestHash = "c849f50d176f7baae5bd02f33693b990a93f123e7766f8aa25ab88ab5f74b7e2";
+                setupHash = "fffb56c41cf733d4d99b38e876fe288c04cf1f7fbe9ab39253650a1135df2f59";
+            }
+            if (Path.GetFileName(dir) == PriorConsent)
+            {
+                manifestHash = "6078c9911ef7ad4674025680f5d12fa070699ff8025991b30ea4fc3265961e11";
+                setupHash = "03e4f7f68d65d304f1d5883e894a0b1ea234c412830becf21a2f726993033777";
+            }
+            if (Path.GetFileName(dir) == PriorSingleton)
+            {
+                manifestHash = "02b43f8a2e4e52b9098da53a86951f57a7235cefde62ad80cd567efbf6a397d0";
+                setupHash = "d551ab8a49e1c894a0ac33df43d638aabd624618652e8487ed64ef8dd0bbc6b1";
+            }
+            if (Path.GetFileName(dir) == PriorCenter)
+            {
+                manifestHash = "9347deb6c6af92efd38aa3010e3c6b450a4d5b70f808d1472f69a59ac64ed5d2";
+                setupHash = "6b6b3d1e63b9f769f1060f60c446268e876abfee9dcebddc2cb97855034e8379";
+            }
 #endif
             var files = ReadPayload(dir, manifestHash);
             if (Sha(Path.Combine(dir, Setup)) != setupHash ||
@@ -757,26 +814,100 @@ namespace ZapIME
             ValidateCurrent(dir);
             // The installed S7 development bundle and the one verified hot swap
             // are both known. Verify every archived file except its mutable pointer.
-            if (Path.GetFileName(dir) == PriorS7)
+            if (CompatibleLegacy(dir))
             {
                 foreach (var entry in files)
                     if (entry.Key != "current.txt" && Sha(FullFile(dir, entry.Key)) != entry.Value)
                         throw new CryptographicException("原 S7 安装文件已经变化，无法升级。");
             }
-            TransferMaintenance(dir, null, null);
+            if (!retainedS7) TransferMaintenance(dir, null, null);
+            else if (Path.GetFileName(dir) != PriorS7 && Path.GetFileName(dir) != PriorRegistration &&
+                     Path.GetFileName(dir) != PriorConsent && Path.GetFileName(dir) != PriorSingleton && Path.GetFileName(dir) != PriorCenter && Path.GetFileName(dir) != PriorManager) throw new IOException("旧目录不属于兼容版本。");
+        }
+
+        private static bool CompatibleLegacy(string dir)
+        {
+            return Path.GetFileName(dir) == PriorBlue || Path.GetFileName(dir) == PriorConsent || Path.GetFileName(dir) == PriorSingleton || Path.GetFileName(dir) == PriorCenter || Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
+        }
+
+        private static void SwapPointer(string path, string expected, string value)
+        {
+            SafePath(path);
+            string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    byte[] bytes = Utf8.GetBytes(value);
+                    file.Write(bytes, 0, bytes.Length);
+                    file.Flush(true);
+                }
+                if (File.ReadAllText(path, Utf8) != expected) throw new IOException("旧版本已发生变化。");
+                File.Replace(tmp, path, null);
+            }
+            finally { if (File.Exists(tmp)) DeleteFile(tmp); }
+        }
+
+        // The old protocol-4 DLL reads this directory again on reactivation.
+        // Keep its previous verified primary as fallback. Never patch an image
+        // in place or replace arbitrary historical directories.
+        private static void BridgeLegacy(string old, string target, Stack<Action> undo)
+        {
+            if (!CompatibleLegacy(old)) throw new IOException("不能转接此版本。");
+            string id = CurrentHashes(target)[0], prior = CurrentHashes(old)[0];
+            if (id == prior) return;
+            string name = "ZapIMEHost-" + id + ".exe";
+            string host = Path.Combine(old, name);
+            SafePath(host);
+            if (!File.Exists(host))
+            {
+                CopyFile(Path.Combine(target, name), host, id);
+                undo.Push(delegate { if (Sha(host) == id) DeleteFile(host); });
+            }
+            if (Sha(host) != id) throw new CryptographicException("入口服务文件无法验证。");
+            string pointer = Path.Combine(old, "current.txt");
+            string before = File.ReadAllText(pointer, Utf8), next = id + "\n" + prior;
+            SwapPointer(pointer, before, next);
+            undo.Push(delegate { SwapPointer(pointer, next, before); });
+            ValidateCurrent(old);
         }
 
 #if W7_TEST
+        internal static void TestBridgeRollback(string old)
+        {
+            string pointer = Path.Combine(old, "current.txt"), before = File.ReadAllText(pointer, Utf8);
+            string[] ids = CurrentHashes(old);
+            string fixture = Path.Combine(BaseDirectory(), ".bridge-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(fixture);
+            string version = Path.Combine(fixture, "current.txt");
+            File.WriteAllText(version, ids[1], Utf8);
+            var undo = new Stack<Action>();
+            try
+            {
+                BridgeLegacy(old, fixture, undo);
+                if (File.ReadAllText(pointer, Utf8) != ids[1] + "\n" + ids[0])
+                    throw new IOException("legacy handoff failed");
+            }
+            finally
+            {
+                UndoChanges(undo);
+                File.Delete(version);
+                Directory.Delete(fixture);
+            }
+            if (File.ReadAllText(pointer, Utf8) != before) throw new IOException("legacy handoff rollback failed");
+        }
+
         internal static string PrepareManagedFixture()
         {
-            string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorBrowser);
+            string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorRegistration);
             RemoveStartShortcut(dir);
             Directory.Move(dir, old);
             SetRegistrationPath(Path.Combine(dir, "ZapIMETsf.dll"), Path.Combine(old, "ZapIMETsf.dll"));
             RefreshProfileIcons(Path.Combine(old, "ZapIMETsf.dll"), new Stack<Action>());
             RegisterMaintenance(old);
+            EnsureStartShortcut(old, new Stack<Action>());
             using (var key = Registry.CurrentUser.OpenSubKey(Removal, true))
-                key.SetValue("DisplayVersion", "开发版 " + PriorBrowser, RegistryValueKind.String);
+                key.SetValue("DisplayVersion", "开发版 " + PriorRegistration, RegistryValueKind.String);
             VerifyPreviousW7(old);
             return old;
         }
@@ -873,7 +1004,7 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7 })
+            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent, PriorBlue })
             {
                 string ranked = Path.Combine(BaseDirectory(), id);
                 if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
@@ -916,7 +1047,7 @@ namespace ZapIME
                     if (CurrentHashes(stage).Length != 2) throw new IOException("安装包缺少备用服务。");
                     ValidateCurrent(stage);
                     CheckCancel(cancelled);
-                    if (managed && Path.GetFileName(previous) == PriorS7)
+                    if (managed && CompatibleLegacy(previous))
                     {
                         var preference = new Updates(previous).PriorDevelopmentPreferences();
                         Program.Init(stage, preference.Item1);
@@ -967,6 +1098,41 @@ namespace ZapIME
                 {
                     maintenanceAttempted = true;
                     RegisterMaintenance(target);
+                }
+                if (managed && CompatibleLegacy(previous))
+                {
+                    // Only touch an exact product-owned shortcut. Keep custom links intact.
+                    if (StartShortcutCurrent(previous))
+                    {
+                        string link = StartShortcutPath();
+                        byte[] saved = File.ReadAllBytes(link);
+                        RemoveStartShortcut(previous);
+                        undo.Push(delegate
+                        {
+                            using (var output = new FileStream(link, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                                output.Write(saved, 0, saved.Length);
+                            if (!StartShortcutCurrent(previous)) throw new IOException("快捷方式恢复失败。");
+                        });
+                    }
+                    BridgeLegacy(previous, target, undo);
+                    string[] retained = Path.GetFileName(previous) == PriorBlue
+                        ? new[] { PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorConsent
+                        ? new[] { PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorSingleton
+                        ? new[] { PriorCenter, PriorManager, PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorCenter
+                        ? new[] { PriorManager, PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorManager
+                        ? new[] { PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorRegistration ? new[] { PriorS7 } : new string[0];
+                    foreach (string priorId in retained)
+                    {
+                        string legacy = Path.Combine(BaseDirectory(), priorId);
+                        if (!Directory.Exists(legacy)) continue;
+                        VerifyPreviousW7(legacy, true);
+                        BridgeLegacy(legacy, target, undo);
+                    }
                 }
                 EnsureStartShortcut(target, undo);
                 progress(98, "正在完成安装");
@@ -1245,10 +1411,15 @@ namespace ZapIME
 
         internal static void OpenSettings(string dir)
         {
-            if (!SamePath(dir, ProgramDirectory()) ||
-                !SamePath(RegisteredPath(), Path.Combine(dir, "ZapIMETsf.dll")))
+            if (!SamePath(dir, ProgramDirectory()) || !SamePath(SetupPath(), Path.Combine(dir, Setup)))
+                throw new IOException("只能从已安装的设置入口打开。");
+            string registered = RegisteredPath();
+            if (String.IsNullOrEmpty(registered)) throw new IOException("没有已注册的输入法。");
+            dir = Path.GetDirectoryName(registered);
+            if (!Id.IsMatch(Path.GetFileName(dir)) || !SamePath(Path.GetDirectoryName(dir), BaseDirectory()) ||
+                !SamePath(registered, Path.Combine(dir, "ZapIMETsf.dll")) || !File.Exists(registered) || !OwnsRemoval(dir))
                 throw new IOException("无法确认要打开的输入法版本。");
-            SafePath(dir);
+            SafePath(registered);
             foreach (string hash in CurrentHashes(dir))
             {
                 string host = Path.Combine(dir, "ZapIMEHost-" + hash + ".exe");

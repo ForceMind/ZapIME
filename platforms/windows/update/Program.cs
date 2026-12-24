@@ -111,12 +111,13 @@ namespace ZapIME
                         return 0;
                     }
                 }
+                // Only the read-only settings launcher can follow a newer installation.
+                if (action == "--settings") { Installation.OpenSettings(Home); return 0; }
                 if (!Installed()) return 2;
                 var updates = new Updates(Home);
                 switch (action)
                 {
                     case "--account": ZapIMEAccount.AccountServer.Run(); break;
-                    case "--settings": Installation.OpenSettings(Home); break;
                     case "--watch":
                         if (Installation.AccountConfigured(Home))
                             Start(Path.Combine(Home, "ZapIMESetup.exe"), "--account");
