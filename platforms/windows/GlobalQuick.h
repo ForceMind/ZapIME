@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-// Runs in the verified user-session host. No clipboard listener, global hook,
+#include "QuickRouting.h"
+// Runs in the verified user-session host. No clipboard listener, keyboard hook,
 // simulated keystrokes or text on a command line.
 namespace zapquick {
 using namespace zapipc;
@@ -65,14 +66,10 @@ struct Origin {
                probe.snapshot()&&pos==probe.pos&&length==probe.length;
     }
     bool route(int code) const {
-        HWND endpoint=nullptr;
-        while((endpoint=FindWindowExW(HWND_MESSAGE,endpoint,L"Static",nullptr))!=nullptr){
-            if(GetWindowThreadProcessId(endpoint,nullptr)==thread && GetPropW(endpoint,quickEndpoint)){
-                if(current())PostMessageW(endpoint,quickShortcut,reinterpret_cast<WPARAM>(field),code);
-                return true;
-            }
-        }
-        return false;
+        auto sink=endpoint(thread);
+        if(!sink)return false;
+        if(current())PostMessageW(sink,quickShortcut,reinterpret_cast<WPARAM>(field),code);
+        return true;
     }
 };
 
@@ -159,7 +156,16 @@ inline int run(){
             trace(11);
         } else trace(12);
     };
-    int bound=0,slot=1;
+    Handle changed(CreateEventW(nullptr,FALSE,FALSE,routeChanged));
+    if(!changed)return 4;
+    FocusChanges hooks(changed.h);
+    Binding binding;
+    int desired=0;
+    auto bind=[&]{
+        if(binding.update(desired)){
+            if(conflict&&binding.code())ResetEvent(conflict.h);
+        }else if(conflict)SetEvent(conflict.h);
+    };
     ULONGLONG reload=0;
     auto refresh=[&]{
         if(!sameName(activeManagerDir(dir.parent_path()),dir))return false;
@@ -167,21 +173,15 @@ inline int run(){
         if(value.contains("error"))return true;
         auto prefs=value.get<zapset::Settings>();
         popup.configure(prefs.theme);
-        if(bound!=prefs.clip) {
-            auto next=3-slot;
-            if(RegisterHotKey(nullptr,next,zapset::modifiers(prefs.clip),prefs.clip&255)){
-                if(bound)UnregisterHotKey(nullptr,slot);
-                slot=next;bound=prefs.clip;
-                if(conflict)ResetEvent(conflict.h);
-            } else if(conflict)SetEvent(conflict.h);
-        }
+        desired=prefs.clip;
+        bind();
         return true;
     };
     auto invoke=[&]{
         if(popup.activeList()){popup.close();return;}
         popup.close();
         origin={};
-        if(!zaplib::history::availableDesktop()||!origin.identify()||origin.route(bound))return;
+        if(!zaplib::history::availableDesktop()||!origin.identify()||legacyForeground()||origin.route(binding.code()))return;
         if(!origin.eligible()) {
             popup.message(origin.field,origin.anchor,L"此处无法安全粘贴");
             return;
@@ -197,19 +197,21 @@ inline int run(){
             if(!refresh())break;
             reload=now+1000;
         }
-        auto wait=MsgWaitForMultipleObjectsEx(1,&stop.h,1000,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        HANDLE events[]={stop.h,changed.h};
+        auto left=reload>now?static_cast<DWORD>(reload-now):0;
+        auto wait=MsgWaitForMultipleObjectsEx(2,events,hooks.watching()?left:std::min<DWORD>(left,60),
+                                              QS_ALLINPUT,MWMO_INPUTAVAILABLE);
         if(wait==WAIT_OBJECT_0||wait==WAIT_FAILED)break;
+        if(wait==WAIT_OBJECT_0+1||wait==WAIT_TIMEOUT)bind();
         MSG msg{};
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
             if(msg.message==WM_QUIT)return 0;
             if(msg.message==WM_HOTKEY){
-                if(!msg.hwnd&&bound&&msg.wParam==static_cast<WPARAM>(slot)&&HIWORD(msg.lParam)==(bound&255)&&
-                   LOWORD(msg.lParam)==(zapset::modifiers(bound)&~MOD_NOREPEAT))invoke();
+                if(binding.accepts(msg))invoke();
             }else DispatchMessageW(&msg);
             done();
         }
     }
-    if(bound)UnregisterHotKey(nullptr,slot);
     return 0;
 }
 } // namespace zapquick

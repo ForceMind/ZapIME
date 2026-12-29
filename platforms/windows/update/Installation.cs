@@ -35,6 +35,7 @@ namespace ZapIME
         private const string PriorPaste = "2db710c";
         private const string PriorBrowser = "93e5702";
         private const string PriorS7 = "3d23ff0";
+        private const string PriorQuick = "8f5ec8e";
         private const string PriorHistory = "e408dd2";
         private const string PriorWinUI = "28e488b";
         private const string PriorKeypad = "8fca44f";
@@ -714,9 +715,12 @@ namespace ZapIME
             string file = Path.Combine(dir, "current.txt");
             string hash = Sha(file);
             if (hash == originalHash) return true;
-            // All three retained directories received the same primary/fallback
-            // pair during the verified 8e6ee92 upgrade.
             string id = Path.GetFileName(dir);
+            // Never admit an older bridge pair for the 8f5ec8e installation itself.
+            if (id == PriorQuick) return false;
+            // Exact 8f5ec8e / e408dd2 primary and fallback written to ten retained directories.
+            if (CompatibleLegacy(dir) &&
+                hash == "2970909b58e090ac2dee87cc0e68a5787630e639f0e4671efab1e651e32de741") return true;
             // Exact e408dd2 / 28e488b pointer on the nine bridged installations.
             if (id != PriorHistory && CompatibleLegacy(dir) &&
                 hash == "d7f9a84c5ac63c7b4ea72a154d44b29c137ebb70e5822f37879ff5691f29b023") return true;
@@ -803,6 +807,11 @@ namespace ZapIME
                 manifestHash = "dd9b020947c90e239b9696c21333a5e17c6b2cd979a1fc7bce5c67ab13d6ed04";
                 setupHash = "9de02eca02b130a1cf77cbf4bc230f25302257a447403a694384fde00f8ef762";
             }
+            if (Path.GetFileName(dir) == PriorQuick)
+            {
+                manifestHash = "7197fb03f5e436bad92f9db1d58d7cf372a24a8d1d646c79d44be0852b16a9d4";
+                setupHash = "6e925708174c6c64907b4b8aec0e6fa76aa9c0f9ecebfba58b99b8125e60790c";
+            }
             if (Path.GetFileName(dir) == PriorHistory)
             {
                 manifestHash = "6beb900d7f6ff45adfd7d3059dc083713d6af9264c2cba71723f341921da0f18";
@@ -854,13 +863,13 @@ namespace ZapIME
                         throw new CryptographicException("原 S7 安装文件已经变化，无法升级。");
             }
             if (!retainedS7) TransferMaintenance(dir, null, null);
-            else if (Path.GetFileName(dir) != PriorWinUI && Path.GetFileName(dir) != PriorKeypad && Path.GetFileName(dir) != PriorS7 && Path.GetFileName(dir) != PriorRegistration &&
+            else if (Path.GetFileName(dir) != PriorHistory && Path.GetFileName(dir) != PriorWinUI && Path.GetFileName(dir) != PriorKeypad && Path.GetFileName(dir) != PriorS7 && Path.GetFileName(dir) != PriorRegistration &&
                      Path.GetFileName(dir) != PriorBlue && Path.GetFileName(dir) != PriorConsent && Path.GetFileName(dir) != PriorSingleton && Path.GetFileName(dir) != PriorCenter && Path.GetFileName(dir) != PriorManager) throw new IOException("旧目录不属于兼容版本。");
         }
 
         private static bool CompatibleLegacy(string dir)
         {
-            return Path.GetFileName(dir) == PriorHistory || Path.GetFileName(dir) == PriorWinUI || Path.GetFileName(dir) == PriorKeypad || Path.GetFileName(dir) == PriorBlue || Path.GetFileName(dir) == PriorConsent || Path.GetFileName(dir) == PriorSingleton || Path.GetFileName(dir) == PriorCenter || Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
+            return Path.GetFileName(dir) == PriorQuick || Path.GetFileName(dir) == PriorHistory || Path.GetFileName(dir) == PriorWinUI || Path.GetFileName(dir) == PriorKeypad || Path.GetFileName(dir) == PriorBlue || Path.GetFileName(dir) == PriorConsent || Path.GetFileName(dir) == PriorSingleton || Path.GetFileName(dir) == PriorCenter || Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
         }
 
         private static void SwapPointer(string path, string expected, string value)
@@ -1040,7 +1049,7 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent, PriorBlue, PriorKeypad, PriorWinUI, PriorHistory })
+            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent, PriorBlue, PriorKeypad, PriorWinUI, PriorHistory, PriorQuick })
             {
                 string ranked = Path.Combine(BaseDirectory(), id);
                 if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
@@ -1151,7 +1160,9 @@ namespace ZapIME
                         });
                     }
                     BridgeLegacy(previous, target, undo);
-                    string[] retained = Path.GetFileName(previous) == PriorHistory
+                    string[] retained = Path.GetFileName(previous) == PriorQuick
+                        ? new[] { PriorHistory, PriorWinUI, PriorKeypad, PriorBlue, PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorHistory
                         ? new[] { PriorWinUI, PriorKeypad, PriorBlue, PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
                         : Path.GetFileName(previous) == PriorWinUI
                         ? new[] { PriorKeypad, PriorBlue, PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }

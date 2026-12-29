@@ -135,6 +135,7 @@ def main():
             or "PASS continuous candidate updates without hiding, including backspace and explicit dismissal" not in lines
             or "PASS candidate expand and collapse, extra row selection and first row digits" not in lines
             or "PASS same editor and TSF image, service replacement and invalid release fallback" not in lines
+            or "PASS active protocol-4 legacy shortcut, same editor, new host preview and single TSF insert, global rebind" not in lines
             or "PASS W7 deferred switch and verified persistent rollback" not in lines
             or "PASS W7 update and version management status=19" not in lines
             or "PASS W7 install, signed updates, cancellation, retention and explicit removal" not in lines

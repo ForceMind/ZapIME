@@ -447,6 +447,7 @@ int wmain(int argc,wchar_t **argv){
         zapset::Monitor settings(frame);
         Host host(reinterpret_cast<HWND>(frame.target),frame.owner,settings);
         if(!host.open(fs::path(path).parent_path()))return 3;
+        zapquick::ActiveBridge activeBridge(frame);
         frame.write({{"image",fs::path(path).filename().u8string()}});
         frame.ready=1;SetEvent(reply.h);
         HANDLE events[]={stop.h,request.h,settings.updated.h};

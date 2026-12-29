@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include "../Identity.h"
 #include "../Session.h"
+#include "../QuickRouting.h"
 #include "LibraryExercise.h"
 #include "../ClipboardHistory.h"
 using Microsoft::WRL::ComPtr;
@@ -839,6 +840,51 @@ static int editorTest(bool personal){
             DWORD current=exercise(mainBuild);
             auto exited=WaitForSingleObject(old,1500);CloseHandle(old);
             require(original!=current&&exited==WAIT_OBJECT_0,"old_service_retired");
+            // Keep the actual TSF DLL, process and RichEdit HWND. Removing only
+            // our thread's forwarding property reproduces a pre-QuickEndpoint
+            // protocol-4 sink without a second registration or a test DLL.
+            {
+                constexpr int chord=0x300+VK_OEM_1;
+                zapquick::Binding binding;
+                HWND sink=zapquick::endpoint(GetCurrentThreadId());
+                require(sink&&binding.update(chord)&&binding.code()==chord,"quick_modern_bound");
+                MSG queued{};
+                queued.message=WM_HOTKEY;
+                queued.wParam=1;
+                queued.lParam=MAKELPARAM(MOD_CONTROL|MOD_SHIFT,VK_OEM_1);
+                require(binding.accepts(queued),"quick_fresh_registration");
+                HANDLE advertised=RemovePropW(sink,zapipc::quickEndpoint);
+                require(advertised!=nullptr,"quick_hide_forwarding");
+                struct RestoreEndpoint {
+                    HWND sink; HANDLE advertised;
+                    ~RestoreEndpoint(){if(advertised)SetPropW(sink,zapipc::quickEndpoint,advertised);}
+                } restoreEndpoint{sink,advertised};
+                require(zapquick::legacyForeground()&&!binding.accepts(queued)&&
+                        binding.update(chord)&&!binding.code(),"quick_yield_to_active_legacy");
+                require(zaplib::root().parent_path().filename()==L"isolated","quick_scope");
+                exercise::db({{"op","history_add"},{"text","切换回归"}});
+                auto before=body();
+                auto sequence=GetClipboardSequenceNumber();
+                verifyFocus();
+                exercise::combo(editWindow,VK_OEM_1,true);
+                auto clipboard=[](){return exercise::find(L"ZapIME.QuickClipboard");};
+                auto until=GetTickCount64()+3000;
+                while(!exercise::prop(clipboard(),L"ZapIME.ClipboardPreview")&&GetTickCount64()<until)pumpFor(20);
+                DWORD quickHost=0;
+                require(clipboard()&&GetWindowThreadProcessId(clipboard(),&quickHost)&&quickHost==current&&
+                        exercise::prop(clipboard(),L"ZapIME.ClipboardReady")&&
+                        exercise::prop(clipboard(),L"ZapIME.ClipboardPreview")&&body()==before,"quick_legacy_preview_new_host");
+                key(VK_RETURN);
+                until=GetTickCount64()+2000;
+                while(clipboard()&&GetTickCount64()<until)pumpFor(20);
+                pumpFor(100);
+                require(!clipboard()&&body()==before+L"切换回归"&&sequence==GetClipboardSequenceNumber()&&
+                        GetModuleHandleW(L"ZapIMETsf.dll")==bridge&&GetFocus()==editWindow,"quick_legacy_insert_once");
+                require(SetPropW(sink,zapipc::quickEndpoint,advertised)!=FALSE,"quick_restore_forwarding");
+                restoreEndpoint.advertised=nullptr;
+                require(binding.update(chord)&&binding.code()==chord&&!binding.accepts(queued),"quick_rebind_drop_old_event");
+                std::cout<<"PASS active protocol-4 legacy shortcut, same editor, new host preview and single TSF insert, global rebind\n";
+            }
             // Represent the update helper's published record for this intentionally
             // missing service. The C# gate verifies the signed download separately.
             auto metadata=root/L"update.json";
