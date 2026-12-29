@@ -21,7 +21,7 @@ inline int launch(Run run){
     if(!GetModuleFileNameW(nullptr,image,32768))return 2;
     auto root=fs::path(image).parent_path()/L"Fluent";
     safeLibraryDirectory(root);
-    if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)||!AddDllDirectory(root.c_str()))return 2;
+    if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32))return 2;
     auto lib=LoadLibraryExW((root/L"hostfxr.dll").c_str(),nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if(!lib)return 3;

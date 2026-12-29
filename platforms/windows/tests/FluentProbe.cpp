@@ -77,7 +77,19 @@ static int diagnose(){
 
 // No settings, database, network or clipboard. Exercise the exact bootstrap
 // and XAML layout in a dedicated native process before compiling the engine.
+static void activation(){
+    for(auto name:{L"Microsoft.UI.Dispatching.DispatcherQueueController",L"Microsoft.Windows.ApplicationModel.Resources.ResourceManager"}){
+        HSTRING key{};
+        WindowsCreateString(name,static_cast<UINT32>(wcslen(name)),&key);
+        IActivationFactory *factory=nullptr;
+        HRESULT hr=RoGetActivationFactory(key,IID_PPV_ARGS(&factory));
+        fprintf(stderr,"Probe factory %ls %08lx\n",name,hr);
+        if(factory)factory->Release();
+        WindowsDeleteString(key);
+    }
+}
 static int probe(zaplib::fluent::Publish render){
+    activation();
     HWND hwnd=CreateWindowExW(0,L"STATIC",L"ZapIME UI probe",WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,CW_USEDEFAULT,1000,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     if(!hwnd)return 10;
@@ -103,6 +115,7 @@ int wmain(int argc,wchar_t **argv){
     if(argc==2&&!wcscmp(argv[1],L"--diagnose"))return diagnose();
     if(FAILED(OleInitialize(nullptr)))return 9;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    activation();
     auto result=zaplib::fluent::launch(probe);
     OleUninitialize();
     std::cout<<"Fluent bootstrap result="<<result<<std::endl;
