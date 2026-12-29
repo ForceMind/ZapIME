@@ -23,7 +23,9 @@ public sealed partial class App : Application
                 Program.Trace($"PRI {path} entries {map.ResourceCount}");
             }catch(Exception ex){Program.Trace("PRI",ex);}
         }
-        InitializeComponent();
+        // Each page is built from controls. Register the dictionary directly
+        // so the native executable need not carry a separate App.xbf.
+        Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
     }
 }
 
