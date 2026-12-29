@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "Library.h"
+#include <roapi.h>
+#pragma comment(lib,"runtimeobject.lib")
 
 namespace zaplib::fluent {
 // The input workers never load the CLR or XAML. Only the manager that
@@ -13,6 +15,8 @@ inline Publish publish=nullptr;
 inline Dispatch dispatch=nullptr;
 constexpr UINT update=WM_APP+209;
 inline int launch(Run run){
+    if(FAILED(RoInitialize(RO_INIT_SINGLETHREADED)))return 5;
+    struct Apartment{~Apartment(){RoUninitialize();}} apartment;
     wchar_t image[32768]{};
     if(!GetModuleFileNameW(nullptr,image,32768))return 2;
     auto root=fs::path(image).parent_path()/L"Fluent";

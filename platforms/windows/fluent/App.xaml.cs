@@ -88,6 +88,28 @@ internal static class Program
     }
     private static T Export<T>(string name) where T:Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeLibrary.GetMainProgramHandle(),name));
+    // The DispatcherQueue types live in CoreMessagingXP rather than the
+    // Microsoft.UI namespace DLL used by CsWinRT's name-based fallback.
+    [DllImport("combase.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int WindowsCreateString(string value,int length,out nint result);
+    [DllImport("combase.dll", ExactSpelling=true)]
+    private static extern int WindowsDeleteString(nint value);
+    [DllImport("CoreMessagingXP.dll", ExactSpelling=true)]
+    private static extern int DllGetActivationFactory(nint name,out nint result);
+    private static nint DispatchFactory(string name,Guid iid)
+    {
+        if(!name.StartsWith("Microsoft.UI.Dispatching.",StringComparison.Ordinal))return 0;
+        Marshal.ThrowExceptionForHR(WindowsCreateString(name,name.Length,out nint key));
+        try{
+            int hr=DllGetActivationFactory(key,out nint factory);
+            if(hr<0){Trace("factory",Marshal.GetExceptionForHR(hr));return 0;}
+            try{
+                Marshal.ThrowExceptionForHR(Marshal.QueryInterface(factory,ref iid,out nint result));
+                Trace("queueFactory");
+                return result;
+            }finally{Marshal.Release(factory);}
+        }finally{WindowsDeleteString(key);}
+    }
     [STAThread]
     static int Main()
     {
@@ -100,6 +122,7 @@ internal static class Program
     {
         var run=Export<NativeRun>("ZapFluentRun");
         WinRT.ComWrappersSupport.InitializeComWrappers();
+        WinRT.ActivationFactory.ActivationHandler=DispatchFactory;
         Trace("start");
         var controller=DispatcherQueueController.CreateOnCurrentThread();
         try{
