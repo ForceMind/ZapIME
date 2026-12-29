@@ -88,9 +88,9 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-host
     $env:GITHUB_RUN_ID -match '^[0-9]+$' -and $env:GITHUB_RUN_ATTEMPT -match '^[0-9]+$') {
     Checked { cmake --build target/windows-native --config Release --target ZapIMEFluentProbe }
     Set-ManagerManifest "$Stage/ZapIMEFluentProbe.exe"
-    $dump = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+    $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
     foreach ($module in 'dcompi.dll','dwmcorei.dll','DwmSceneI.dll','marshal.dll') {
-        & $dump /nologo /dependents "$Stage/$module" | Where-Object {$_ -match '\.dll$' -and $_ -notmatch '(api-ms-|ext-ms-)'}
+        & $dumpbin /nologo /dependents "$Stage/$module" | Where-Object {$_ -match '\.dll$' -and $_ -notmatch '(api-ms-|ext-ms-)'}
     }
     try {
         & "$Stage/ZapIMEFluentProbe.exe"
