@@ -25,6 +25,22 @@ inline int launch(Run run){
     auto main=reinterpret_cast<Entry>(GetProcAddress(lib,"hostfxr_main_startupinfo"));
     if(!main)return 4;
     auto dll=root/L"ZapIME.Fluent.dll",exe=root/L"ZapIME.Fluent.exe";
+    // Use the generated apphost's embedded registration-free WinRT manifest.
+    // The actual process image is the single-instance native host.
+    ACTCTXW spec{sizeof(spec)};
+    spec.dwFlags=ACTCTX_FLAG_RESOURCE_NAME_VALID|ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID;
+    spec.lpSource=exe.c_str();
+    spec.lpResourceName=MAKEINTRESOURCEW(1);
+    spec.lpAssemblyDirectory=root.c_str();
+    struct Activation {
+        HANDLE context;
+        ULONG_PTR cookie=0;
+        ~Activation(){
+            if(cookie)DeactivateActCtx(0,cookie);
+            if(context!=INVALID_HANDLE_VALUE)ReleaseActCtx(context);
+        }
+    } activation{CreateActCtxW(&spec)};
+    if(activation.context==INVALID_HANDLE_VALUE||!ActivateActCtx(activation.context,&activation.cookie))return 6;
     const wchar_t *args[]={exe.c_str()};
     enter=run;
     int code=main(1,args,exe.c_str(),root.c_str(),dll.c_str());

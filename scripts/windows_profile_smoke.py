@@ -5,6 +5,64 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import ctypes
+import tempfile
+import time
+import uuid
+
+
+def print_trace():
+    trace = Path(tempfile.gettempdir()) / f"zapime-ui-{os.environ['GITHUB_RUN_ID']}.log"
+    if trace.is_file():
+        with trace.open("r", encoding="utf-8") as stream:
+            print(stream.read(4096), flush=True)
+
+
+def fluent_pages(directory):
+    from ctypes import wintypes
+    ui = ctypes.WinDLL("user32")
+    ui.FindWindowW.restype = wintypes.HWND
+    ui.GetDlgItem.restype = wintypes.HWND
+    manager = "ZapIME.LibraryManager"
+    if ui.FindWindowW(manager, None):
+        raise SystemExit("Unexpected existing manager")
+    image = directory / ("ZapIMEHost-" + (directory / "current.txt").read_text().splitlines()[0] + ".exe")
+    proc = subprocess.Popen([str(image), "--settings"], cwd=directory,
+                            env={**os.environ, "ZAPIME_TEST_LIBRARY_ID": uuid.uuid4().hex})
+    window = None
+    try:
+        for page in (301, 102, 307):
+            if window:
+                target = ui.GetDlgItem(window, page)
+                if not target or not ui.PostMessageW(window, 0x111, page, wintypes.HWND(target)):
+                    raise SystemExit("Navigation target not available")
+            end = time.monotonic() + 8
+            while time.monotonic() < end:
+                if proc.poll() is not None:
+                    raise SystemExit(f"Manager exited before layout {page} code={proc.returncode:#x}")
+                found = ui.FindWindowW(manager, None)
+                if found:
+                    owner = wintypes.DWORD()
+                    ui.GetWindowThreadProcessId(wintypes.HWND(found), ctypes.byref(owner))
+                    if owner.value != proc.pid or (window and found != window.value):
+                        raise SystemExit("Unexpected manager owner")
+                    window = wintypes.HWND(found)
+                    if (ui.GetPropW(window, "ZapIME.FluentReady") == page
+                            and ui.IsWindowVisible(window) and ui.IsWindowEnabled(wintypes.HWND(ui.GetDlgItem(window, 307)))):
+                        break
+                time.sleep(0.05)
+            else:
+                raise SystemExit(f"Manager layout timed out {page}")
+            print(f"PASS WinUI layout {page}", flush=True)
+    finally:
+        if window and proc.poll() is None:
+            ui.PostMessageW(window, 0x10, 0, 0)
+        try:
+            proc.wait(timeout=5)
+        finally:
+            print_trace()
+    if proc.returncode:
+        raise SystemExit(f"Manager shutdown failed {proc.returncode:#x}")
 
 
 def main():
@@ -14,6 +72,7 @@ def main():
             and os.environ.get("GITHUB_RUN_ATTEMPT", "").isdigit()):
         raise SystemExit("Dedicated GitHub-hosted Windows runner required; no profile changes made")
     directory = Path(__file__).resolve().parents[1] / "target/windows-native/Release"
+    fluent_pages(directory)
     executable = directory / "ZapIMEWindowsProfileProbe.exe"
     refused = subprocess.run([str(executable)], cwd=directory,
                              env={**os.environ, "RUNNER_ENVIRONMENT": "self-hosted"},
@@ -48,11 +107,7 @@ def main():
     (directory / "profile-probe.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     print(result.stdout + result.stderr, end="", flush=True)
-    import tempfile
-    trace = Path(tempfile.gettempdir()) / f"zapime-ui-{os.environ['GITHUB_RUN_ID']}.log"
-    if trace.is_file():
-        with trace.open("r", encoding="utf-8") as stream:
-            print(stream.read(4096), flush=True)
+    print_trace()
     lines = set(result.stdout.splitlines())
     if (result.returncode != 0 or "profile_probe cleanup=PASS" not in lines
             or "profile_probe editor_cleanup=PASS" not in lines
