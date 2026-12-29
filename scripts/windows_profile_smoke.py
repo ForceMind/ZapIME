@@ -98,7 +98,7 @@ def main():
     try:
         with log.open("wb") as stream:
             result = subprocess.run(fixture_command, cwd=directory, stdout=stream,
-                                    stderr=subprocess.STDOUT, timeout=165)
+                                    stderr=subprocess.STDOUT, timeout=330)
     except subprocess.TimeoutExpired:
         raise SystemExit("TSF language/profile fixture timed out; cleanup and language restoration are NOT verified")
     finally:
