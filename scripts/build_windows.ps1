@@ -43,6 +43,9 @@ function Set-ManagerManifest([string]$Image) {
     $probe = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Resolve-Path $Image).Path))
     if (!$probe.Contains("Microsoft.UI.Dispatching.DispatcherQueueController")) { throw 'Missing dispatcher registration in native manifest' }
 }
+Get-ChildItem -File -LiteralPath $publish -Filter *.dll |
+    Where-Object { $_.Name -notmatch '^(System\.|api-ms-|Microsoft\.Extensions)' -and $_.Name -notin $activated } |
+    ForEach-Object { Write-Output "Support file $($_.Name)" }
 foreach ($name in $activated) {
     Move-Item -LiteralPath "$publish\$name" -Destination "$Stage/$name" -Force
 }
