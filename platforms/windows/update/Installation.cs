@@ -138,6 +138,7 @@ namespace ZapIME
             return name == "ZapIMETsf.dll" || name == "current.txt" || name == "LICENSE" ||
                    name == "nlohmann-json-LICENSE.MIT" || HostName(name) ||
                    name == "ZapIMEAccountData.exe" || name == "account-config.json" ||
+                   Regex.IsMatch(name, @"\A(?:resources|ZapIME\.Fluent|Microsoft\.[A-Za-z0-9._-]+)\.pri\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
                    name.StartsWith("Fluent/", StringComparison.Ordinal) ||
                    name.StartsWith("EngineResources/", StringComparison.Ordinal) ||
                    name.StartsWith("third_party/", StringComparison.Ordinal) ||
@@ -1323,6 +1324,8 @@ namespace ZapIME
                                   Path.Combine(data, "material.dat"), Path.Combine(data, "material.dat.tmp"),
                                   Path.Combine(data, "settings", "input.json"),
                                   Path.Combine(data, "settings", "pending.json"),
+                                  Path.Combine(data, "settings", "clipboard-history.json"),
+                                  Path.Combine(data, "settings", "clipboard-history.pending.json"),
                                   Path.Combine(data, "settings", "write.lock") };
             string accounts=Path.Combine(data,"accounts");
             SafePath(accounts);

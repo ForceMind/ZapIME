@@ -39,7 +39,7 @@ std::wstring key() {
     return L"Local\\ZapIME.ClipboardHistory.v1."+std::to_wstring(id.HighPart)+L"."+std::to_wstring(id.LowPart);
 }
 
-void notifyManager(const LUID own) noexcept {
+void notifyManager(const LUID own,bool recorded=false) noexcept {
     for(HWND window=nullptr;(window=FindWindowExW(nullptr,window,managerClass,nullptr));) {
         DWORD pid=0;
         if(!GetWindowThreadProcessId(window,&pid)||!pid)continue;
@@ -48,7 +48,7 @@ void notifyManager(const LUID own) noexcept {
         try {
             const auto peer=logon(process.h);
             if(own.HighPart==peer.HighPart&&own.LowPart==peer.LowPart)
-                PostMessageW(window,changed,0,0);
+                PostMessageW(window,changed,recorded,0);
         } catch(...) {}
     }
 }
@@ -297,7 +297,7 @@ class Listener {
            PeekMessageW(&transition,window,WM_WTSSESSION_CHANGE,WM_WTSSESSION_CHANGE,PM_NOREMOVE)||
            GetClipboardSequenceNumber()!=observed)return;
         auto result=request({{"op","history_add"},{"text",utf8(text)}},expected.profile);
-        if(result.contains("id")&&!result.contains("error"))notifyManager(auth);
+        if(result.contains("id")&&!result.contains("error"))notifyManager(auth,true);
     }
 
     static LRESULT CALLBACK handle(HWND window,UINT message,WPARAM w,LPARAM l) {

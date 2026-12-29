@@ -216,6 +216,8 @@ namespace ZapIME
                 string db = Path.Combine(data, "library.sqlite3"), settings = Path.Combine(data, "settings", "input.json");
                 File.WriteAllText(db, "synthetic");
                 File.WriteAllText(settings, "{}");
+                string history = Path.Combine(data, "settings", "clipboard-history.json");
+                File.WriteAllText(history, "{}");
                 bool occupied = false;
                 using (File.Open(Path.Combine(dir, "current.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
                 {
@@ -227,13 +229,13 @@ namespace ZapIME
                 Installation.Uninstall(dir, false, delegate { });
                 CheckMaintenance(false);
                 Console.WriteLine("PASS W7 uninstall without erasure");
-                Require(File.ReadAllText(db) == "synthetic" && File.ReadAllText(settings) == "{}", "retain by default");
+                Require(File.ReadAllText(db) == "synthetic" && File.ReadAllText(settings) == "{}" && File.ReadAllText(history) == "{}", "retain by default");
                 dir = Installation.Install(false, delegate { }, () => false);
                 CheckMaintenance(true);
                 Require(!new Updates(dir).Load().automatic, "opt out");
                 Installation.Uninstall(dir, true, delegate { });
                 CheckMaintenance(false);
-                Require(!File.Exists(db) && !File.Exists(settings), "explicit erase");
+                Require(!File.Exists(db) && !File.Exists(settings) && !File.Exists(history), "explicit erase");
                 Console.WriteLine("PASS W7 install, signed updates, cancellation, retention and explicit removal");
                 return 0;
             }

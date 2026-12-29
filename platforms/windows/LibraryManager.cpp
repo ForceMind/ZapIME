@@ -1800,6 +1800,7 @@ class Manager {
         const int nextNav=settingsPage>=0?settingsNav+settingsPage:snippet?snippetNav:clip?clipNav:wordNav;
         if(activeNav!=nextNav){
             for(int id:{activeNav,nextNav})if(id>=0)if(auto hwnd=child(window,id))InvalidateRect(hwnd,nullptr,FALSE);
+            RemovePropW(window,L"ZapIME.FluentReady");
             activeNav=nextNav;
             SetPropW(window,L"ZapIME.ActiveNav",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(activeNav)));
         }
@@ -1923,7 +1924,9 @@ class Manager {
             libraryProfile=std::move(profile);
             // Previous IDs, undo receipts, and selection belong to another library.
             for(auto &entry:pages){entry.part=0;entry.id.clear();}
-            undoToken.clear();highlight.clear();
+            undoToken.clear();highlight.clear();preview=nullptr;newHistory=false;
+            localCount=localPins=0;
+            ++profileEpoch;
         }
         const char *filter=page().tab==1?"pinned":(!clip&&page().tab==2?"recent":"all");
         Json query={{"op","list"},{"kind",kind()},{"filter",filter},{"query",utf8(page().query)},
@@ -3095,9 +3098,9 @@ class Manager {
         case fluent::update:if(main)publishView();return 0;
         case history::changed:
             if(main&&clipVisible()){
+                if(w&&!highlight.empty())newHistory=true;
                 if(dialog||busy){historyDirty=true;return 0;}
                 historyDirty=false;
-                newHistory=!highlight.empty();
                 refresh();
             }
             return 0;
@@ -3294,7 +3297,8 @@ public:
                 PostMessageW(dialog,WM_COMMAND,dlgCancel,0);continue;
             }
             bool islandKey=!dialog&&(settingsPage==0||settingsPage==accountPage||clipVisible())&&
-                msg.message>=WM_KEYFIRST&&msg.message<=WM_KEYLAST&&msg.hwnd&&GetDlgCtrlID(msg.hwnd)<=0;
+                msg.message>=WM_KEYFIRST&&msg.message<=WM_KEYLAST&&msg.hwnd&&
+                (GetParent(msg.hwnd)!=window||GetDlgCtrlID(msg.hwnd)<=0||GetDlgCtrlID(msg.hwnd)>accountEnd);
             if(islandKey){TranslateMessage(&msg);DispatchMessageW(&msg);continue;}
             if(!dialog&&settingsPage==accountPage&&authKey(msg))continue;
             if(!dialog&&settingsPage==accountPage&&msg.message==WM_KEYDOWN&&msg.wParam==VK_RETURN){

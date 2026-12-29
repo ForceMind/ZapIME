@@ -3,7 +3,7 @@
 // account and record controllers remain the owners of transactions and drafts.
     history::Monitor clipboardMonitor;
     Json preview=nullptr,recording=Json::object();
-    uint64_t secretEpoch=0;
+    uint64_t secretEpoch=0,profileEpoch=0;
     size_t localCount=0,localPins=0;
     bool publishPending=false,newHistory=false,historyDirty=false;
     bool clipVisible()const{return settingsPage<0&&clip;}
@@ -56,7 +56,7 @@
         }
         vm["account"]=std::move(a);
         if(clipVisible()){
-            vm["clip"]={{"history",recording},{"rows",ready?records:Json::array()},
+            vm["clip"]={{"profileEpoch",profileEpoch},{"history",recording},{"rows",ready?records:Json::array()},
                 {"preview",ready?preview:Json(nullptr)},{"tab",page().tab},{"query",utf8(page().query)},
                 {"message",utf8(message)},{"warning",warning},{"page",page().part},{"total",total},
                 {"size",pageSize},{"new",newHistory},{"localCount",localCount},{"ready",ready},
@@ -68,13 +68,18 @@
             RemovePropW(window,L"ZapIME.FluentReady");
             ShowWindow(window,SW_HIDE);
             PostMessageW(window,WM_CLOSE,0,0);
-        }else SetPropW(window,L"ZapIME.FluentReady",reinterpret_cast<HANDLE>(static_cast<uintptr_t>(activeNav)));
+        }
     }
     void toggleHistory(bool on){
         send(Task::historyToggle,[on]{return history::enable(on);});
     }
     void onFluent(int id,const wchar_t *value){
-        if(!window||dialog||!IsWindowEnabled(window))return;
+        if(!window)return;
+        if(id<0){
+            if(id==-activeNav)SetPropW(window,L"ZapIME.FluentReady",reinterpret_cast<HANDLE>(static_cast<uintptr_t>(activeNav)));
+            return;
+        }
+        if(dialog||!IsWindowEnabled(window))return;
         if(id==search||id==accountServerAddress||id==accountUsername||id==accountEmail||
             id==accountPassword||id==accountRecoveryCode||id==accountCopyCode){
             auto control=child(window,id);

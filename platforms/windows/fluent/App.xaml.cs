@@ -11,7 +11,9 @@ namespace ZapIME.Fluent;
 
 public sealed partial class App : Application
 {
-    public App() => InitializeComponent();
+    // A native process owns the window. Avoid resolving App.xaml against
+    // the native executable's resource base when bootstrapping XAML.
+    public App() => Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
 }
 
 internal static class Program
@@ -69,10 +71,18 @@ internal static class Program
     {
         Trace("main");
         AppDomain.CurrentDomain.UnhandledException+=(_,e)=>Trace("unhandled",e.ExceptionObject as Exception);
+        try{return Start();}
+        catch(Exception ex){Trace("start",ex);return 1;}
+    }
+    private static int Start()
+    {
         int code=1;
         var run=Export<NativeRun>("ZapFluentRun");
         WinRT.ComWrappersSupport.InitializeComWrappers();
+        Trace("start");
         Application.Start(_=>{
+            Trace("dispatcher");
+            try{
             var queue=DispatcherQueue.GetForCurrentThread();
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
             var app=new App();
@@ -82,6 +92,7 @@ internal static class Program
                 try { code=run(Render); }
                 finally { Update(0,0,0,0); app.Exit(); }
             });
+            }catch(Exception ex){Trace("bootstrap",ex);throw;}
         });
         return code;
     }

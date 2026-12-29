@@ -52,7 +52,7 @@ internal sealed partial class Surface
     internal Grid Root {get;}=new(){RequestedTheme=ElementTheme.Light,Background=Brush(0xF3F7FC)};
     private readonly ScrollViewer side=new(){Background=Brush(0xECF3FE),HorizontalScrollMode=ScrollMode.Disabled};
     private readonly ScrollViewer main=new(){HorizontalScrollMode=ScrollMode.Disabled,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
-    private int nav=-1,accountPage=-1;
+    private int nav=-1,accountPage=-1,arrangedNav=-1;
     private string sideLabel="",lastData="";
     private bool manage=false,updating=false;
     private TextBox? search;
@@ -70,6 +70,15 @@ internal sealed partial class Surface
             bool compact=e.NewSize.Width<850;
             Root.ColumnDefinitions[0].Width=new GridLength(e.NewSize.Width<300?e.NewSize.Width:compact?166:212);
             main.Padding=new Thickness(compact?14:28,22,compact?14:28,22);
+        };
+        // The native handoff probe waits for real XAML layout, including the
+        // destination content, rather than just for a successful state update.
+        Root.LayoutUpdated+=(_,_)=>{
+            if(arrangedNav==nav||nav<0||!Root.IsLoaded||side.ActualWidth<=0)return;
+            if((nav is 301 or 307 or 102) &&
+               main.Content is not FrameworkElement { IsLoaded:true, ActualWidth:>0, ActualHeight:>0 })return;
+            arrangedNav=nav;
+            Send(-nav);
         };
         Root.KeyDown+=(_,e)=>{
             if(nav!=102)return;
@@ -105,6 +114,9 @@ internal sealed partial class Surface
                 Background=Brush(on?0xD8E8FFu:0xECF3FEu),BorderThickness=new Thickness(on?4:0,0,0,0),
                 BorderBrush=Brush(Blue),CornerRadius=new CornerRadius(8),Padding=new Thickness(on?10:14,8,7,8)};
             AutomationProperties.SetAutomationId(button,"zap"+id);
+            if(on&&id==301)button.Loaded+=(_,_)=>{
+                if(nav==301)button.Focus(FocusState.Programmatic);
+            };
             button.Click+=(_,_)=>Send(id);
             col.Children.Add(button);
         }
@@ -121,7 +133,7 @@ internal sealed partial class Surface
         view=doc.RootElement.Clone();
         var next=Num(view,"nav");var a=view.GetProperty("account");
         var page=Num(a,"page");bool change=next!=nav;
-        if(change){manage=false;previewTag="";currentId="";main.ChangeView(null,0,null,true);}
+        if(change){arrangedNav=-1;manage=false;previewTag="";currentId="";main.ChangeView(null,0,null,true);}
         nav=next;
         Navigation(a);
         updating=true;
@@ -149,9 +161,12 @@ internal sealed partial class Surface
             manage=!manage;BuildClip();
         })));
         header=Stack(9);body.Children.Add(header);
-        if(!manage){
+        if(manage){items=categories=null;preview=null;search=null;}
+        else{
             search=new TextBox{PlaceholderText="搜索记录",Width=169,MaxLength=256,CornerRadius=new CornerRadius(8)};
             AutomationProperties.SetAutomationId(search,"HistorySearch");
+            var input=search;
+            input.Loaded+=(_,_)=>{if(nav==102&&input==search)input.Focus(FocusState.Programmatic);};
             search.TextChanged+=(_,_)=>{if(!updating)Send(104,search.Text);};
             var top=categories=new StackPanel{Orientation=Orientation.Horizontal,Spacing=3};
             for(int i=0;i<3;i++){
@@ -169,9 +184,16 @@ internal sealed partial class Surface
         main.Content=body;previewTag="";
         RenderClip();
     }
+    private int profileEpoch=-1;
     private StackPanel? categories;
     private void RenderClip(){
         var data=Clip;var hist=data.GetProperty("history");
+        if(profileEpoch!=Num(data,"profileEpoch")){
+            profileEpoch=Num(data,"profileEpoch");
+            items?.Children.Clear();
+            if(preview!=null)preview.Child=null;
+            currentId=previewTag="";
+        }
         var on=Flag(hist,"enabled");var active=Flag(hist,"active");
         var head=header!;head.Children.Clear();
         var status=Stack(3);status.Children.Add(Text("自动记录",18,Ink,true));
