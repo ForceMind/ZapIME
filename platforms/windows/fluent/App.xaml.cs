@@ -11,8 +11,10 @@ namespace ZapIME.Fluent;
 
 public sealed partial class App : Application
 {
+    internal WindowsXamlManager Manager {get;}
     public App()
     {
+        Manager=WindowsXamlManager.InitializeForCurrentThread();
         Program.Trace("resources");
         if(System.IO.Path.GetFileName(Environment.ProcessPath)=="ZapIMEFluentProbe.exe"){
             try{
@@ -63,15 +65,19 @@ internal static class Program
             if(source==null){
                 Trace("initialize");
                 source=new DesktopWindowXamlSource();
+                Trace("attach");
                 source.Initialize(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(window));
+                Trace("surface");
                 surface=new Surface(Export<ActionCallback>("ZapFluentAction"));
                 source.Content=surface.Root;
                 surface.Root.Loaded+=(_,_)=>Trace("loaded");
             }
             if(width<=0 || height<=0){source.SiteBridge.Hide();return 1;}
-            surface!.Update(Marshal.PtrToStringUTF8(state)!);
+            if(!surface!.Root.IsLoaded)Trace("content");
+            surface.Update(Marshal.PtrToStringUTF8(state)!);
             source.SiteBridge.MoveAndResize(new RectInt32(0,0,width,height));
             source.SiteBridge.Show();
+            if(!surface.Root.IsLoaded)Trace("shown");
             return 1;
         }
         catch(Exception ex){
@@ -95,21 +101,16 @@ internal static class Program
         var run=Export<NativeRun>("ZapFluentRun");
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Trace("start");
-        int result=1;
-        Application.Start(_=>{
-            try{
-                Trace("dispatcher");
-                var app=new App();
-                app.UnhandledException+=(_,e)=>Trace("xaml",e.Exception);
-                Trace("app");
-                var queue=DispatcherQueue.GetForCurrentThread();
-                SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
-                queue.TryEnqueue(()=>{
-                    try{result=run(Render);}
-                    finally{Update(0,0,0,0);app.Exit();}
-                });
-            }catch(Exception ex){Trace("start",ex);throw;}
-        });
-        return result;
+        var controller=DispatcherQueueController.CreateOnCurrentThread();
+        try{
+            Trace("dispatcher");
+            var queue=controller.DispatcherQueue;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
+            var app=new App();
+            app.UnhandledException+=(_,e)=>Trace("xaml",e.Exception);
+            Trace("app");
+            try{return run(Render);}
+            finally{Update(0,0,0,0);app.Manager.Dispose();GC.KeepAlive(app);}
+        }finally{controller.ShutdownQueue();}
     }
 }

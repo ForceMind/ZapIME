@@ -46,37 +46,24 @@ function Set-ManagerManifest([string]$Image) {
 foreach ($name in $activated) {
     Move-Item -LiteralPath "$publish\$name" -Destination "$Stage/$name" -Force
 }
-# WinUI resolves unpackaged ms-appx paths against the process, not hostfxr.
+# The managed runtime resolves the application map in AppContext.BaseDirectory.
+# MSBuild's Publish target omits the merged WinUI theme map and compiled App.xaml.
 $bin = Split-Path ((Get-ChildItem platforms/windows/fluent/bin -Filter ZapIME.Fluent.exe -Recurse -File | Select-Object -First 1).FullName)
-# Publish omits the project PRI and compiled App.xaml even though VS
-# generated both. Unpackaged XAML uses a PRI named for the process image.
-foreach ($required in 'ZapIME.Fluent.pri','App.xbf') {
-    if (!(Test-Path -LiteralPath "$bin\$required" -PathType Leaf)) { throw "Missing XAML asset $required" }
-}
 $appPri = Join-Path $bin 'ZapIME.Fluent.pri'
 $makepri = Join-Path $mt.Directory.FullName 'makepri.exe'
 $index = Join-Path $PWD 'target\windows-native\index.xml'
 Checked { & $makepri dump /if $appPri /of $index /o }
-$theme = Select-String -Path $index -Pattern 'themeresources\.(xbf|xaml)' | Select-Object -First 2
-Write-Output "App PRI bytes $((Get-Item $appPri).Length), theme matches $($theme.Count)"
-$theme | ForEach-Object { Write-Output $_.Line.Trim().Substring(0,[Math]::Min(180,$_.Line.Trim().Length)) }
-Copy-Item -LiteralPath $appPri -Destination "$publish\ZapIME.Fluent.pri" -Force
-Copy-Item -LiteralPath $appPri -Destination "$publish\resources.pri" -Force
-Copy-Item -LiteralPath "$bin\App.xbf" -Destination $Stage -Force
-$activated += 'App.xbf'
-$pri = Get-ChildItem -LiteralPath $publish -File -Filter '*.pri'
-foreach ($asset in $pri) {
-    if ($asset.Name -notmatch '^(resources|ZapIME\.Fluent|Microsoft\.[A-Za-z0-9._-]+)\.pri$') { throw "Unexpected PRI name $($asset.Name)" }
-    Copy-Item -LiteralPath $asset.FullName -Destination "$Stage/$($asset.Name)" -Force
-    $activated += $asset.Name
+if (!(Select-String -Path $index -Quiet -SimpleMatch 'Microsoft.UI.Xaml/Themes/themeresources.xbf')) {
+    throw 'The merged application resource map is missing the WinUI theme'
 }
+Copy-Item -LiteralPath $appPri -Destination "$publish\resources.pri" -Force
+Copy-Item -LiteralPath "$bin\App.xbf" -Destination $publish -Force
 [IO.File]::WriteAllLines("$PWD\target\windows-native\activated.txt", [string[]]$activated)
 Checked { cmake -S platforms/windows -B target/windows-native -A x64 }
 if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
     $env:GITHUB_RUN_ID -match '^[0-9]+$' -and $env:GITHUB_RUN_ATTEMPT -match '^[0-9]+$') {
     Checked { cmake --build target/windows-native --config Release --target ZapIMEFluentProbe }
     Set-ManagerManifest "$Stage/ZapIMEFluentProbe.exe"
-    Copy-Item -LiteralPath $appPri -Destination "$Stage/ZapIMEFluentProbe.pri" -Force
     try {
         & "$Stage/ZapIMEFluentProbe.exe"
         if ($LASTEXITCODE) { throw ("Fluent native probe failed 0x{0:X8}" -f $LASTEXITCODE) }
@@ -96,7 +83,6 @@ $Versions = foreach ($Name in 'ZapIMEHost','ZapIMEHostBaseline') {
     Set-ManagerManifest $Path
     $Hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
     Move-Item -LiteralPath $Path -Destination (Join-Path $Stage "ZapIMEHost-$Hash.exe") -Force
-    Copy-Item -LiteralPath $appPri -Destination "$Stage/ZapIMEHost-$Hash.pri" -Force
     $Hash
 }
 if ($Versions[0] -eq $Versions[1]) { throw 'Service builds must differ' }
