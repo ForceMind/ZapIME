@@ -43,9 +43,12 @@ function Set-ManagerManifest([string]$Image) {
     $probe = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Resolve-Path $Image).Path))
     if (!$probe.Contains("Microsoft.UI.Dispatching.DispatcherQueueController")) { throw 'Missing dispatcher registration in native manifest' }
 }
-Get-ChildItem -File -LiteralPath $publish -Filter *.dll |
-    Where-Object { $_.Name -notmatch '^(System\.|api-ms-|Microsoft\.Extensions)' -and $_.Name -notin $activated } |
-    ForEach-Object { Write-Output "Support file $($_.Name)" }
+# These implementation libraries are resolved relative to the native XAML
+# and compositor DLLs, not through CLR assembly probing.
+$activated += @('dwmcorei.dll','DwmSceneI.dll','DWriteCore.dll','Microsoft.DirectManipulation.dll',
+    'Microsoft.InputStateManager.dll','Microsoft.Internal.FrameworkUdk.dll','Microsoft.UI.Composition.OSSupport.dll',
+    'Microsoft.UI.Xaml.Internal.dll','Microsoft.ui.xaml.resources.19h1.dll','Microsoft.ui.xaml.resources.common.dll',
+    'MRM.dll','Microsoft.WindowsAppRuntime.Insights.Resource.dll','WebView2Loader.dll')
 foreach ($name in $activated) {
     Move-Item -LiteralPath "$publish\$name" -Destination "$Stage/$name" -Force
 }
