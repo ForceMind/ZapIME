@@ -10,11 +10,15 @@
 
 升级基线（SHA256）为安装器 b740f8f59e38c59546b60c49c4daee10fa8b878dea6243ec8ac0fec3606e4d44，payload.txt f57e76d2bc9e1766531fb639abe6bb15aa326b2f939fce77d6c39be48bc45ac0。
 
-## Windows 设置中心 · 交互已确认，实施中
+## Windows 设置中心 · WinUI 3 三页与本机剪贴板通过 Windows Actions（2026-12-29 UTC）
 
 依据 e04d74a 的 46 页线稿，构建和运行测试使用已有 Actions。本次依次落实本机历史与同步隔离、显式开启的会话监听、WinUI 3 单实例设置页（剪贴板、常规、账户与同步）以及打包和合成验收。现有 clip 记录受同步触发器管理，本机自动记录和仅本机手动保存使用独立表。未获本轮安装指令，不改变用户当前安装和登录。
 
-本机历史表、独立监听器和 WinUI 3 宿主已接入。合成 Rust 词库测试初检通过 8 项。桌面界面复用现有作用域校验与设置控制器，在设置进程内加载自包含运行库。新增 8fca44f 升级校验，Actions 首轮 97b2820 报 Grid 附加属性类型错误，5585df0 缺 PRI 生成任务。改用 VS MSBuild 后，d677a5e 的 [Windows CI](https://github.com/ForceMind/ZapIME/actions/runs/52444038685) 通过编译、合成剪贴板 opt-in、不追溯、真实消息入库、避免回录及关闭检查，设置启动失败，未打包。后续排除了 SDK 组件激活、主题资源、合成器依赖 marshal.dll 和 MUI 语言文件缺失。[2023723 的 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52461065891) 中常规、剪贴板和账户实际布局均通过，但先执行页面测试导致 TSF 空目录检查拒绝。保留检查并将独立页面验收移至清理确认后。待完整验收，未安装。
+本机历史表、独立监听器和 WinUI 3 宿主已接入。合成 Rust 词库测试初检通过 8 项。桌面界面复用现有作用域校验与设置控制器，在设置进程内加载自包含运行库。新增 8fca44f 升级校验，Actions 首轮 97b2820 报 Grid 附加属性类型错误，5585df0 缺 PRI 生成任务。改用 VS MSBuild 后，d677a5e 的 [Windows CI](https://github.com/ForceMind/ZapIME/actions/runs/52444038685) 通过编译、合成剪贴板 opt-in、不追溯、真实消息入库、避免回录及关闭检查，设置启动失败，未打包。后续排除了 SDK 组件激活、主题资源、合成器依赖 marshal.dll 和 MUI 语言文件缺失。[2023723 的 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52461065891) 中常规、剪贴板和账户实际布局均通过，但先执行页面测试导致 TSF 空目录检查拒绝。保留检查并将独立页面验收移至清理确认后。
+
+[Windows Actions 52462593701](https://github.com/ForceMind/ZapIME/actions/runs/52462593701) 完整通过。源提交 7c07fc6，PR #153 合成构建 28e488b。覆盖三页 WinUI 实际加载与布局、单实例复用、旧入口唤醒、合成账户双站与范围选择、剪贴板新复制入库与关闭、不回录自身复制、手动保存与管理、Chrome / Edge 输入、安装升级、回退、卸载保留与显式清除。[共享核心检查](https://github.com/ForceMind/ZapIME/actions/runs/52462593743) 的 Windows、Linux、macOS 工作区格式、测试与 Clippy 均通过。
+
+[下载 x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52462593701/artifacts/18119639651)。895 个安装文件已逐项校验。解开外层 Actions 归档，内部安装 ZIP 的 SHA256 为 `ec0aee54883533f513155c0ef2839fcb39b2bbe518952eba4fae4f1d811ea992`。完整解压后运行 ZapIMESetup.exe，不能单独复制安装器。[三页操作](WINDOWS_NATIVE.md)。仅使用合成数据，未对 46 页逐项实机点按或截图比对，未验证个人设备登录与双端同步。未发布、未更新用户安装、未开启本机自动记录。
 
 ### 设计确认记录（2026-12-24 UTC）
 
