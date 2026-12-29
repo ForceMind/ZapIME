@@ -36,7 +36,7 @@ if ($AccountConfig) {
 }
 foreach ($hash in [IO.File]::ReadAllLines("$dir\current.txt")) {
     if ($hash -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid service hash' }
-    $files += "ZapIMEHost-$hash.exe"
+    $files += "ZapIMEHost-$hash.exe","ZapIMEHost-$hash.pri"
 }
 $files += [IO.File]::ReadAllLines("$build\activated.txt")
 foreach ($tree in 'Fluent','EngineResources','third_party','rust-licenses') {

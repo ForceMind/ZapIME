@@ -36,8 +36,8 @@ internal static class Program
            !ulong.TryParse(Environment.GetEnvironmentVariable("GITHUB_RUN_ID"), out var id))return;
         try {
             string method="";
-            if(ex!=null&&stage=="start"&&System.IO.Path.GetFileName(Environment.ProcessPath)=="ZapIMEFluentProbe.exe")
-                method=ex.Message.Split('\n')[0];
+            if(ex!=null&&System.IO.Path.GetFileName(Environment.ProcessPath)=="ZapIMEFluentProbe.exe")
+                method=ex.Message.Replace('\r',' ').Replace('\n',' ');
             if(ex!=null)foreach(var frame in new System.Diagnostics.StackTrace(ex,false).GetFrames()){
                 var call=frame.GetMethod();
                 method+=$" {call?.DeclaringType?.Name}.{call?.Name}";

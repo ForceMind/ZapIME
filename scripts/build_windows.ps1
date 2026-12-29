@@ -49,11 +49,12 @@ foreach ($name in $activated) {
 # WinUI resolves unpackaged ms-appx paths against the process, not hostfxr.
 $bin = Split-Path ((Get-ChildItem platforms/windows/fluent/bin -Filter ZapIME.Fluent.exe -Recurse -File | Select-Object -First 1).FullName)
 # Publish omits the project PRI and compiled App.xaml even though VS
-# generated both. Unpackaged Win32 MRT resolves the app map as resources.pri.
+# generated both. Unpackaged XAML uses a PRI named for the process image.
 foreach ($required in 'ZapIME.Fluent.pri','App.xbf') {
     if (!(Test-Path -LiteralPath "$bin\$required" -PathType Leaf)) { throw "Missing XAML asset $required" }
 }
-Copy-Item -LiteralPath "$bin\ZapIME.Fluent.pri" -Destination "$publish\resources.pri" -Force
+$appPri = Join-Path $bin 'ZapIME.Fluent.pri'
+Write-Output "Application PRI bytes $((Get-Item -LiteralPath $appPri).Length)"
 Copy-Item -LiteralPath "$bin\App.xbf" -Destination $Stage -Force
 $activated += 'App.xbf'
 $pri = Get-ChildItem -LiteralPath $publish -File -Filter '*.pri'
@@ -68,6 +69,7 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-host
     $env:GITHUB_RUN_ID -match '^[0-9]+$' -and $env:GITHUB_RUN_ATTEMPT -match '^[0-9]+$') {
     Checked { cmake --build target/windows-native --config Release --target ZapIMEFluentProbe }
     Set-ManagerManifest "$Stage/ZapIMEFluentProbe.exe"
+    Copy-Item -LiteralPath $appPri -Destination "$Stage/ZapIMEFluentProbe.pri" -Force
     try {
         & "$Stage/ZapIMEFluentProbe.exe"
         if ($LASTEXITCODE) { throw ("Fluent native probe failed 0x{0:X8}" -f $LASTEXITCODE) }
@@ -87,6 +89,7 @@ $Versions = foreach ($Name in 'ZapIMEHost','ZapIMEHostBaseline') {
     Set-ManagerManifest $Path
     $Hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
     Move-Item -LiteralPath $Path -Destination (Join-Path $Stage "ZapIMEHost-$Hash.exe") -Force
+    Copy-Item -LiteralPath $appPri -Destination "$Stage/ZapIMEHost-$Hash.pri" -Force
     $Hash
 }
 if ($Versions[0] -eq $Versions[1]) { throw 'Service builds must differ' }

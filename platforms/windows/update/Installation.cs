@@ -140,6 +140,7 @@ namespace ZapIME
                    name == "ZapIMEAccountData.exe" || name == "account-config.json" ||
                    Regex.IsMatch(name, @"\A(?:resources|ZapIME\.Fluent|Microsoft\.[A-Za-z0-9._-]+)\.pri\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
                    Regex.IsMatch(name, @"\A(?:Microsoft\.[A-Za-z0-9._-]+|CoreMessagingXP|dcompi|wuceffectsi|SessionHandleIPCProxyStub|WinUIEdit)\.dll\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+                   (name.EndsWith(".pri", StringComparison.Ordinal) && HostName(Path.ChangeExtension(name, ".exe"))) ||
                    name == "App.xbf" ||
                    name.StartsWith("Fluent/", StringComparison.Ordinal) ||
                    name.StartsWith("EngineResources/", StringComparison.Ordinal) ||
