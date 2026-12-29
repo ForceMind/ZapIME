@@ -41,7 +41,11 @@ internal static class Program
            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
            !ulong.TryParse(Environment.GetEnvironmentVariable("GITHUB_RUN_ID"), out var id))return;
         try {
-            var method=ex?.TargetSite?.Name;
+            string method="";
+            if(ex!=null)foreach(var frame in new System.Diagnostics.StackTrace(ex,false).GetFrames()){
+                var call=frame.GetMethod();
+                method+=$" {call?.DeclaringType?.Name}.{call?.Name}";
+            }
             System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"zapime-ui-{id}.log"),
                 $"Fluent {stage} {ex?.GetType().Name} {ex?.HResult:X8} {method}\n");
         }catch(System.IO.IOException){}

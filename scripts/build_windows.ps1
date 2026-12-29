@@ -24,17 +24,25 @@ $binary = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$publish\ZapI
 $manifest = [regex]::Match($binary, '(?s)<assembly\s.*?</assembly>').Value
 if (!$manifest) { throw 'Missing WinUI apphost manifest' }
 [xml]$source = $manifest
-[xml]$native = '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"/>'
 $activated = @()
 foreach ($node in $source.SelectNodes('//*[local-name()="file"]')) {
     $name = $node.GetAttribute('name')
     if ($name -notmatch '^[A-Za-z0-9._-]+\.dll$') { throw "Unexpected runtime component $name" }
     $activated += $name
-    [void]$native.DocumentElement.AppendChild($native.ImportNode($node,$true))
+    if ($node.OuterXml.Contains("Microsoft.UI.Dispatching.DispatcherQueueController")) { Write-Output "WinRT dispatcher $name" }
     Write-Output "WinRT component $name"
 }
 Write-Output "WinRT registration count $($source.SelectNodes('//*[local-name()="activatableClass"]').Count)"
-$native.Save("$PWD\target\windows-native\Settings.manifest")
+$kit = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+$mt = Get-ChildItem "$kit\bin\10.*\x64\mt.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+if (!$mt) { throw 'Missing Windows SDK manifest tool' }
+function Set-ManagerManifest([string]$Image) {
+    $xml = "$PWD\target\windows-native\Settings.manifest"
+    Checked { & $mt.FullName -nologo "-inputresource:$publish\ZapIME.Fluent.exe;#1" "-out:$xml" }
+    Checked { & $mt.FullName -nologo -manifest $xml "-outputresource:$Image;#1" }
+    $probe = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Resolve-Path $Image).Path))
+    if (!$probe.Contains("Microsoft.UI.Dispatching.DispatcherQueueController")) { throw 'Missing dispatcher registration in native manifest' }
+}
 foreach ($name in $activated) {
     Copy-Item -LiteralPath "$publish\$name" -Destination $Stage -Force
 }
@@ -44,6 +52,7 @@ Checked { cmake -S platforms/windows -B target/windows-native -A x64 }
 if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
     $env:GITHUB_RUN_ID -match '^[0-9]+$' -and $env:GITHUB_RUN_ATTEMPT -match '^[0-9]+$') {
     Checked { cmake --build target/windows-native --config Release --target ZapIMEFluentProbe }
+    Set-ManagerManifest "$Stage/ZapIMEFluentProbe.exe"
     try { Checked { & "$Stage/ZapIMEFluentProbe.exe" } }
     finally {
         $trace = Join-Path ([IO.Path]::GetTempPath()) "zapime-ui-$env:GITHUB_RUN_ID.log"
@@ -57,6 +66,7 @@ Copy-Item 'target/release/zapime-account-data.exe' "$Stage/ZapIMEAccountData.exe
 Checked { cmake --build target/windows-native --config Release }
 $Versions = foreach ($Name in 'ZapIMEHost','ZapIMEHostBaseline') {
     $Path = Join-Path $Stage "$Name.exe"
+    Set-ManagerManifest $Path
     $Hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
     Move-Item -LiteralPath $Path -Destination (Join-Path $Stage "ZapIMEHost-$Hash.exe") -Force
     $Hash
