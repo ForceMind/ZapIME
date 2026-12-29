@@ -44,9 +44,14 @@ function Set-ManagerManifest([string]$Image) {
     if (!$probe.Contains("Microsoft.UI.Dispatching.DispatcherQueueController")) { throw 'Missing dispatcher registration in native manifest' }
 }
 foreach ($name in $activated) {
-    Copy-Item -LiteralPath "$publish\$name" -Destination $Stage -Force
+    Move-Item -LiteralPath "$publish\$name" -Destination "$Stage/$name" -Force
 }
-Copy-Item "$publish\*.pri" -Destination $Stage -Force
+$pri = Get-ChildItem -LiteralPath $publish -File -Filter '*.pri'
+foreach ($asset in $pri) {
+    if ($asset.Name -notmatch '^(resources|ZapIME\.Fluent|Microsoft\.[A-Za-z0-9._-]+)\.pri$') { throw "Unexpected PRI name $($asset.Name)" }
+    Move-Item -LiteralPath $asset.FullName -Destination "$Stage/$($asset.Name)" -Force
+    $activated += $asset.Name
+}
 [IO.File]::WriteAllLines("$PWD\target\windows-native\activated.txt", [string[]]$activated)
 Checked { cmake -S platforms/windows -B target/windows-native -A x64 }
 if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and

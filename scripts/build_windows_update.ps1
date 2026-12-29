@@ -39,12 +39,6 @@ foreach ($hash in [IO.File]::ReadAllLines("$dir\current.txt")) {
     $files += "ZapIMEHost-$hash.exe"
 }
 $files += [IO.File]::ReadAllLines("$build\activated.txt")
-# Unpackaged XAML resolves PRI assets beside the process executable.
-foreach ($pri in (Get-ChildItem -LiteralPath "$dir\Fluent" -File -Filter '*.pri')) {
-    if ($pri.Name -notmatch '^(resources|ZapIME\.Fluent|Microsoft\.[A-Za-z0-9._-]+)\.pri$') { throw "Unexpected PRI name $($pri.Name)" }
-    $files += $pri.Name
-    Write-Output "Manager resource $($pri.Name)"
-}
 foreach ($tree in 'Fluent','EngineResources','third_party','rust-licenses') {
     $files += Get-ChildItem -LiteralPath "$dir\$tree" -Recurse -File | ForEach-Object {
         $_.FullName.Substring($dir.Length+1).Replace('\','/')
