@@ -206,6 +206,11 @@ namespace ZapIME
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
         static void Stroke(byte vk,bool up) { keybd_event(vk,0,up?2u:0u,UIntPtr.Zero); }
+        static int RecallStage()
+        {
+            var popup=FindWindow("ZapIME.QuickClipboard",null);
+            return popup==IntPtr.Zero?0:GetProp(popup,"ZapIME.RecallStage").ToInt32();
+        }
         static void PumpUntil(Func<bool> ready,string label)
         {
             var clock=Stopwatch.StartNew();
@@ -214,7 +219,7 @@ namespace ZapIME
                 if(ready())return;
                 System.Threading.Thread.Sleep(10);
             } while(clock.ElapsedMilliseconds < 6000);
-            throw new Exception("global recall " + label);
+            throw new Exception("global recall " + label + " stage=" + RecallStage());
         }
         static void QuickRecall()
         {
@@ -248,13 +253,13 @@ namespace ZapIME
                 Console.WriteLine("global_recall step=preview");
                 box.Select(0,0);
                 Stroke(13,false);Stroke(13,true);
-                PumpUntil(()=>box.Focused&&GetForegroundWindow()==form.Handle,"restore after changed selection");
+                PumpUntil(()=>box.Focused&&GetForegroundWindow()==form.Handle&&RecallStage()==5,"restore after changed selection");
                 Require(box.Text=="A|B","no stale write");
                 Console.WriteLine("global_recall step=stale_caret_refused");
                 box.Select(1,0);
                 open();
                 Stroke(13,false);Stroke(13,true);
-                PumpUntil(()=>box.Focused&&box.Text=="A合成独立记录样本|B","exact caret and single insert");
+                PumpUntil(()=>box.Focused&&RecallStage()==12&&box.Text=="A合成独立记录样本|B","exact caret and single insert");
                 box.PasswordChar='*';
                 box.Select(1,0);
                 chord();

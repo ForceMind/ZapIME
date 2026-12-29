@@ -229,6 +229,7 @@ class QuickClipboard {
     Font title, normal, detailFont;
     Worker worker;
     std::function<void(Json)> notify;
+    std::function<bool()> originValid;
 
     int s(int value) const { return px(value, dpi); }
     static uint64_t nowMs() {
@@ -542,6 +543,9 @@ class QuickClipboard {
         if(!zaplib::history::availableDesktop()||zaplib::wide(row->at("text").get<std::string>())!=preview){
             finish({{"kind","close"}});return;
         }
+        // Recheck before asking Windows to reactivate a native edit. Restoring
+        // focus can itself change a selection, so the host checks again afterwards.
+        if(standalone&&(!originValid||!originValid())){finish({{"kind","changed"}});return;}
         finish({{"kind","paste"}, {"id",row->at("id")}, {"rev",row->at("rev")},
                 {"text",row->at("text")}, {"expires",expires}});
     }
@@ -1138,6 +1142,10 @@ public:
             HWND dying = std::exchange(window,nullptr);
             DestroyWindow(dying);
         }
+    }
+    void guardOrigin(std::function<bool()> validate){originValid=std::move(validate);}
+    void probeStage(uintptr_t stage) const {
+        if(window)SetPropW(window,L"ZapIME.RecallStage",reinterpret_cast<HANDLE>(stage));
     }
     bool activeList() const { return state == State::list; }
     bool ownsFocus() const { return window && GetForegroundWindow()==window; }

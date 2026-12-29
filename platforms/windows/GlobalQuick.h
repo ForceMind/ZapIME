@@ -39,7 +39,7 @@ struct Origin {
         }else anchor.bottom=anchor.top+24;
         return true;
     }
-    bool eligible() {
+    bool snapshot() {
         wchar_t name[64]{};
         if(!GetClassNameW(field,name,64))return false;
         // Native Win32 (including Windows Forms) EDIT/RichEdit only. No
@@ -53,13 +53,16 @@ struct Origin {
         DWORD end=0;
         return send(EM_GETPASSWORDCHAR,0,0,password)&&password==0&&send(WM_GETTEXTLENGTH,0,0,length)&&
                send(EM_GETSEL,reinterpret_cast<WPARAM>(&pos),reinterpret_cast<LPARAM>(&end),ignored)&&
-               pos==end&&pos<=length&&current();
+               pos==end&&pos<=length;
     }
-    bool unchanged() const {
-        Origin now;
-        return current() && now.identify() && now.field==field && now.pid==pid && now.thread==thread &&
-            EqualRect(&bounds,&now.bounds) && now.eligible() && pos==now.pos && length==now.length &&
-            EqualRect(&anchor,&now.anchor);
+    bool eligible() {return snapshot()&&current();}
+    bool sameSelection() const {
+        DWORD owner=0;
+        Origin probe;
+        probe.field=field;
+        return GetWindowThreadProcessId(field,&owner)==thread&&owner==pid&&
+               GetAncestor(field,GA_ROOT)==root&&IsWindowEnabled(field)&&IsWindowVisible(field)&&
+               probe.snapshot()&&pos==probe.pos&&length==probe.length;
     }
     bool route(int code) const {
         HWND endpoint=nullptr;
@@ -97,33 +100,64 @@ inline int run(){
     Origin origin;
     Json result;
     zapui::QuickClipboard popup([&](Json op){ result=std::move(op); });
+    popup.guardOrigin([&]{return popup.ownsFocus()&&origin.sameSelection()&&popup.ownsFocus();});
+    // The isolated installer gate observes only phase numbers, never HWNDs,
+    // caret positions, queries or clipboard contents.
+    wchar_t runId[32]{},fixture[32]{},runner[32]{};
+    auto n=GetEnvironmentVariableW(L"GITHUB_RUN_ID",runId,32);
+    const bool probe=n&&n<32&&wcsspn(runId,L"0123456789")==n&&
+        GetEnvironmentVariableW(L"ZAPIME_EMPTY_ZH_FIXTURE",fixture,32)==n&&!wcscmp(fixture,runId)&&
+        GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",runner,32)==13&&!wcscmp(runner,L"github-hosted");
+    auto trace=[&](uintptr_t phase){if(probe)popup.probeStage(phase);};
     auto restore=[&]{
-        // Closing a popup must never take focus back from a third application.
-        if(!origin.root||!IsWindow(origin.root))return false;
-        auto foreground=GetForegroundWindow();
-        if(foreground && foreground!=origin.root)return false;
-        if(!foreground&&!SetForegroundWindow(origin.root))return false;
-        DWORD_PTR sync=0;
-        return origin.send(WM_NULL,0,0,sync)&&origin.current();
+        // SetForegroundWindow is asynchronous across input queues. Allow
+        // activation to finish, without targeting another field or writing twice.
+        const auto until=GetTickCount64()+250;
+        do {
+            if(!origin.root||!IsWindow(origin.root))return false;
+            auto foreground=GetForegroundWindow();
+            if(foreground&&foreground!=origin.root&&!popup.ownsFocus())return false;
+            if(foreground==origin.root){
+                DWORD_PTR sync=0;
+                if(!origin.send(WM_NULL,0,0,sync))return false;
+                if(origin.current())return true;
+                GUITHREADINFO info{sizeof(info)};
+                if(GetGUIThreadInfo(0,&info)&&info.hwndFocus&&info.hwndFocus!=origin.root&&
+                   info.hwndFocus!=origin.field)return false;
+            }
+            if(WaitForSingleObject(stop.h,8)!=WAIT_TIMEOUT)return false;
+        }while(GetTickCount64()<until);
+        return false;
     };
     auto done=[&]{
         if(result.is_null())return;
         const auto event=std::exchange(result,Json{});
         const auto kind=event.value("kind","");
         if(kind=="manageClip"){manage(image);return;}
-        if(!restore()||kind!="paste")return;
+        if(kind!="paste"&&kind!="changed"){trace(2);return;}
+        trace(3);
+        if(!restore()){trace(4);return;}
         auto fail=[&](const wchar_t *message){popup.message(origin.field,origin.anchor,message);};
-        if(!origin.unchanged()){fail(L"原插入点已变化，未粘贴");return;}
+        if(kind=="changed"){fail(L"原插入点已变化，未粘贴");trace(5);return;}
+        Origin nowField;
+        if(!nowField.identify()||origin.field!=nowField.field||origin.thread!=nowField.thread||
+           origin.pid!=nowField.pid||!EqualRect(&origin.bounds,&nowField.bounds)){trace(6);return;}
+        if(!origin.sameSelection()){fail(L"原插入点已变化，未粘贴");trace(7);return;}
+        if(!EqualRect(&origin.anchor,&nowField.anchor)){fail(L"原光标已移动，未粘贴");trace(8);return;}
+        trace(9);
         const auto text=zaplib::wide(event.at("text").get<std::string>());
         const auto expires=event.at("expires").get<uint64_t>();
         FILETIME ft{};GetSystemTimeAsFileTime(&ft);
         const uint64_t now=(((uint64_t(ft.dwHighDateTime)<<32)|ft.dwLowDateTime)-116444736000000000ULL)/10000;
         if(text.empty()||text.find(L'\0')!=text.npos||(expires&&expires<=now)){fail(L"记录已失效，未粘贴");return;}
-        if(!origin.current()||!zaplib::history::availableDesktop())return;
+        if(!zaplib::history::availableDesktop()||!origin.sameSelection()||!origin.current()){trace(10);return;}
         DWORD_PTR value=0;
         if(!origin.send(EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(text.c_str()),value)||
            !origin.send(WM_GETTEXTLENGTH,0,0,value)||value!=origin.length+text.size())
+        {
             fail(L"请核对原文，不会自动重发");
+            trace(11);
+        } else trace(12);
     };
     int bound=0,slot=1;
     ULONGLONG reload=0;
@@ -144,7 +178,7 @@ inline int run(){
         return true;
     };
     auto invoke=[&]{
-        if(popup.activeList()){popup.close();restore();return;}
+        if(popup.activeList()){popup.close();return;}
         popup.close();
         origin={};
         if(!zaplib::history::availableDesktop()||!origin.identify()||origin.route(bound))return;
@@ -155,6 +189,7 @@ inline int run(){
         auto root=zaplib::root();
         popup.open(origin.field,origin.anchor,{{"resources",(dir/L"EngineResources").u8string()},
                     {"data",(root/L"data").u8string()},{"cache",(root/L"cache").u8string()},{"private",true}},true);
+        trace(1);
     };
     for(;;){
         auto now=GetTickCount64();
