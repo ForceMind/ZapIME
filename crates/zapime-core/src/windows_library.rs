@@ -358,6 +358,12 @@ fn is_kind(kind: &str) -> bool {
 fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Value> {
     let kind = string(request, "kind")?;
     let filter = request["filter"].as_str().unwrap_or("all");
+    let source = match request["source"].as_str() {
+        None | Some("all") => "",
+        Some("manual") if kind == "word" => " AND learned=0",
+        Some("learned") if kind == "word" => " AND learned=1",
+        _ => return Err("invalid"),
+    };
     let query = request["query"]
         .as_str()
         .unwrap_or("")
@@ -413,7 +419,7 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
     };
     let condition = format!(
         "kind=?1 AND (expires=0 OR expires>?2) AND (?5='' OR id=?5)
-          AND (?3='' OR instr(lower(text),?3)>0 OR (?1 IN ('word','snippet') AND instr(code,?4)>0)){filter_sql}"
+          AND (?3='' OR instr(lower(text),?3)>0 OR (?1 IN ('word','snippet') AND instr(code,?4)>0)){filter_sql}{source}"
     );
     let total: i64 = db
         .query_row(
@@ -426,6 +432,8 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
         "used DESC,id"
     } else if kind == "clip" {
         "created DESC,rev DESC,id"
+    } else if matches!(kind, "word" | "snippet") && request["modified"] == true {
+        "pinned DESC,rev DESC,id"
     } else {
         "pinned DESC,created DESC,id"
     };
@@ -1357,6 +1365,15 @@ mod tests {
         assert_eq!(search["total"], 2);
         assert_eq!(search["learned"], 1);
         assert_eq!(search["rows"][0]["text"], "铭天");
+        for (source, expected) in [("manual", "明天"), ("learned", "铭天")] {
+            let subset = run(
+                &mut library,
+                json!({"op":"list","kind":"word","source":source,"query":"ming tian","limit":1}),
+                NOW + 2,
+            );
+            assert_eq!(subset["total"], 1);
+            assert_eq!(subset["rows"][0]["text"], expected);
+        }
         let mut other = Library::open(&path).unwrap();
         let mut lookup = run(
             &mut library,

@@ -346,15 +346,18 @@ static void historyTest(HWND edit){
             Sleep(25);
         }
     };
+    std::cout<<"history_probe step=initial_empty\n";
     require(!history::status().at("enabled").get<bool>()&&list()["rows"].empty(),"history_default");
     history::Monitor monitor;
     seedClipboard(edit);
     require(history::enable(true).at("enabled").get<bool>(),"history_consent");
     struct Stop{~Stop(){history::enable(false);}} stop;
+    std::cout<<"history_probe step=wait_for_listener\n";
     wait([]{return history::status().value("active",false);},"history_listener");
     Sleep(100);
     require(list()["rows"].empty(),"history_no_backfill");
     seedClipboard(edit);
+    std::cout<<"history_probe step=wait_for_row\n";
     wait([&]{return list()["rows"].size()==1;},"history_receive");
     auto previous=list();
     require(previous["rows"][0].value("local",false),"history_local");

@@ -192,6 +192,7 @@ public:
 };
 
 class Manager {
+    int wordSource=0;
     struct Page { std::wstring query; size_t tab=0,part=0; std::string id; };
     HWND window=nullptr,dialog=nullptr;
     int settingsPage=-1;
@@ -1943,6 +1944,8 @@ class Manager {
         const char *filter=page().tab==1?"pinned":(!clip&&page().tab==2?"recent":"all");
         Json query={{"op","list"},{"kind",kind()},{"filter",filter},{"query",utf8(page().query)},
                     {"offset",page().part*pageSize},{"limit",pageSize}};
+        if(!clip)query["modified"]=true;
+        if(!clip&&!snippet&&wordSource)query["source"]=wordSource==1?"manual":"learned";
         if(!page().id.empty())query["id"]=page().id;
         send(Task::list,[query=std::move(query),profile=libraryProfile,isClip=clip,id=highlight]{
             auto data=request(query,profile);
@@ -1974,6 +1977,7 @@ class Manager {
         refresh();
     }
     void findId(std::string id,bool clipboard,size_t tab,bool shortPhrase=false){
+        if(!shortPhrase&&!clipboard)wordSource=0;
         snippet=shortPhrase;clip=clipboard&&!snippet;page().tab=tab;page().part=0;page().query.clear();
         page().id=std::move(id);highlight=page().id;
         setQueryText(L"");
@@ -3308,7 +3312,7 @@ public:
             if(dialog&&settingsPage==accountPage&&msg.message==WM_KEYDOWN&&msg.wParam==VK_ESCAPE){
                 PostMessageW(dialog,WM_COMMAND,dlgCancel,0);continue;
             }
-            bool islandKey=!dialog&&(settingsPage==0||settingsPage==accountPage||clipVisible())&&
+            bool islandKey=!dialog&&fluent::publish&&
                 msg.message>=WM_KEYFIRST&&msg.message<=WM_KEYLAST&&msg.hwnd&&
                 (GetParent(msg.hwnd)!=window||GetDlgCtrlID(msg.hwnd)<=0||GetDlgCtrlID(msg.hwnd)>accountEnd);
             if(islandKey){TranslateMessage(&msg);DispatchMessageW(&msg);continue;}

@@ -31,7 +31,7 @@ def fluent_pages(directory):
                             env={**os.environ, "ZAPIME_TEST_LIBRARY_ID": uuid.uuid4().hex})
     window = None
     try:
-        for page in (301, 102, 307):
+        for page in (301, 302, 303, 304, 306, 305, 101, 308, 102, 307):
             if window:
                 target = ui.GetDlgItem(window, page)
                 if not target or not ui.PostMessageW(window, 0x111, page, wintypes.HWND(target)):

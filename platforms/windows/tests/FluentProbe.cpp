@@ -8,18 +8,27 @@ static int probe(zaplib::fluent::Publish render){
     HWND hwnd=CreateWindowExW(0,L"STATIC",L"ZapIME UI probe",WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,CW_USEDEFAULT,1000,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     if(!hwnd)return 10;
-    static bool loaded=false;
-    zaplib::fluent::dispatch=[](int id,const wchar_t*){if(id==-301)loaded=true;};
+    static int loaded=0;
+    zaplib::fluent::dispatch=[](int id,const wchar_t*){if(id<0)loaded=-id;};
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);
-    int result=11;
-    if(render(hwnd,980,650,R"({"nav":301,"account":{"page":0},"settings":{},"controls":{}})")){
+    int result=0;
+    // Layout every native route with synthetic data, including a theme transition.
+    for(int id:{301,302,303,101,308,102,304,306,305,307}){
+        const auto sample=std::string("{\"nav\":")+std::to_string(id)+
+            ",\"dark\":"+(id==302?"true":"false")+
+            R"(,"account":{"page":0},"settings":{},"controls":{},
+            "library":{"ready":true,"size":6,"total":1,"profileEpoch":1,
+              "rows":[{"id":"synthetic","rev":1,"text":"合成","created":1}]},
+            "clip":{"ready":true,"history":{},"rows":[],"preview":null}})";
+        if(!render(hwnd,980,650,sample.c_str())){result=11;break;}
         auto end=GetTickCount64()+5000;
-        while(!loaded&&GetTickCount64()<end){
+        while(loaded!=id&&GetTickCount64()<end){
             MsgWaitForMultipleObjects(0,nullptr,FALSE,100,QS_ALLINPUT);
             MSG m{};
             while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
         }
-        result=loaded?0:12;
+        if(loaded!=id){result=12;break;}
+        std::cout<<"PASS WinUI synthetic layout "<<id<<std::endl;
     }
     render(nullptr,0,0,nullptr);
     DestroyWindow(hwnd);

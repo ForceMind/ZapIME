@@ -87,13 +87,13 @@ internal sealed partial class Surface
             A = 255, R = (byte)(value >> 16), G = (byte)(value >> 8), B = (byte)value
         });
     }
-    private SolidColorBrush PgInk => PgBrush(0x162C4B, 0xEAF2FF);
-    private SolidColorBrush PgMuted => PgBrush(0x526881, 0xA9BED8);
-    private SolidColorBrush PgAccent => PgBrush(0x155ADC, 0x83B5FF);
-    private SolidColorBrush PgLine => PgBrush(0xCEDCED, 0x3D5574);
-    private SolidColorBrush PgPaper => PgBrush(0xFFFFFF, 0x233750);
-    private SolidColorBrush PgPale => PgBrush(0xE4EFFF, 0x203F67);
-    private SolidColorBrush PgBlueFill => PgBrush(0x155ADC, 0x185BB6);
+    private SolidColorBrush PgInk => PgBrush(0x152A47, 0xEAF2FF);
+    private SolidColorBrush PgMuted => PgBrush(0x556983, 0xA9BED8);
+    private SolidColorBrush PgAccent => PgBrush(0x1766ED, 0x83B5FF);
+    private SolidColorBrush PgLine => PgBrush(0xD8E3F2, 0x36465B);
+    private SolidColorBrush PgPaper => PgBrush(0xFFFFFF, 0x202735);
+    private SolidColorBrush PgPale => PgBrush(0xE6F0FF, 0x253F68);
+    private SolidColorBrush PgBlueFill => PgBrush(0x1766ED, 0x185BB6);
     private SolidColorBrush PgOnBlue => PgBrush(0xFFFFFF, 0xFFFFFF);
     private SolidColorBrush PgSuccess => PgBrush(0x057859, 0x82D7B8);
     private SolidColorBrush PgFailure => PgBrush(0xB33744, 0xFFAAAF);
@@ -245,8 +245,8 @@ internal sealed partial class Surface
 
     private StackPanel PgHeading(string title, params UIElement[] actions)
     {
-        var page = PgStack(18);
-        var heading = PgLabel(title, 30, true);
+        var page = PgStack(14);
+        var heading = PgLabel(title, 26, true);
         heading.VerticalAlignment = VerticalAlignment.Center;
         page.Children.Add(actions.Length == 0 ? heading : PgRow(heading, PgActions(actions)));
         return page;
@@ -417,7 +417,7 @@ internal sealed partial class Surface
     private FrameworkElement PgSettingRow(string title, UIElement action, string note = "")
     {
         var labels = PgStack(3);
-        labels.Children.Add(PgLabel(title, 17, true));
+        labels.Children.Add(PgLabel(title, 15, true));
         if (note.Length != 0)
             labels.Children.Add(PgLabel(note, 14, false, PgMuted));
         var row = PgRow(labels, action);
@@ -430,11 +430,11 @@ internal sealed partial class Surface
         PgBegin(0);
         var page = PgHeading("常规", PgButton(PgRestore));
         var candidate = PgStack(9);
-        candidate.Margin = new Thickness(26, 10, 26, 10);
+        candidate.Margin = new Thickness(18, 14, 8, 14);
         candidate.Children.Add(PgLabel("输入预览", 14, true, PgAccent));
         var bar = PgStack(7);
         bar.Children.Add(PgDerived(() => PgFlag(PgSettings, "english")
-            ? "Windows, hello!" : PgFlag(PgSettings, "chineseMarks", true) ? "shi'jie　，" : "shi'jie　,", 20, true));
+            ? "Windows, hello!" : PgFlag(PgSettings, "chineseMarks", true) ? "你好，shi'jie" : "你好, shi'jie", 20, true));
         var words = PgActions();
         var first = new Border
         {
@@ -444,7 +444,7 @@ internal sealed partial class Surface
             CornerRadius = new CornerRadius(6)
         };
         words.Children.Add(first);
-        foreach (string word in new[] { "2 师姐", "3 时节", "4 视界" })
+        foreach (string word in new[] { "2 师姐", "3 时节", "4 视界", "5 使节" })
         {
             var label = PgLabel(word, 15, false, PgMuted);
             label.VerticalAlignment = VerticalAlignment.Center;
@@ -454,9 +454,9 @@ internal sealed partial class Surface
             words.Visibility = PgFlag(PgSettings, "english") ? Visibility.Collapsed : Visibility.Visible);
         bar.Children.Add(words);
         candidate.Children.Add(PgCard(bar, 12));
-        var preview = PgRow(candidate, PgIcon("\uE765", 72), 14);
+        var preview = PgRow(candidate, PgIcon("\uE945", 44), 14);
         preview.Padding = new Thickness(0, 0, 28, 0);
-        page.Children.Add(PgCard(preview, 0, true));
+        page.Children.Add(PgCard(preview, 0));
 
         var input = PgStack(7);
         input.Children.Add(PgSettingRow("默认输入模式", PgActions(
@@ -471,9 +471,9 @@ internal sealed partial class Surface
         scheme.VerticalAlignment = VerticalAlignment.Center;
         input.Children.Add(PgSettingRow("拼音方案", scheme));
 
-        page.Children.Add(PgLabel("输入习惯", 20, true));
+        page.Children.Add(PgLabel("输入习惯", 17, true));
         page.Children.Add(PgCard(input));
-        page.Children.Add(PgLabel("拼音输入", 20, true));
+        page.Children.Add(PgLabel("拼音输入", 17, true));
 
         var pinyin = PgStack(7);
         pinyin.Children.Add(PgSettingRow("简拼与混拼",

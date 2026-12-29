@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// View model and commands for the three WinUI pages. The existing settings,
+// View model and commands for the WinUI settings and library pages. The existing settings,
 // account and record controllers remain the owners of transactions and drafts.
     Json preview=nullptr,recording=Json::object();
     uint64_t secretEpoch=0,profileEpoch=0;
@@ -54,6 +54,17 @@
                 a["emailError"]=formIssue=="email"?utf8(formNotice):"请核对邮箱格式。";
         }
         vm["account"]=std::move(a);
+        if(settingsPage==2){
+            zapipc::Handle conflict(OpenEventW(SYNCHRONIZE,FALSE,zapset::shortcutConflict));
+            vm["shortcutConflict"]=conflict&&WaitForSingleObject(conflict.h,0)==WAIT_OBJECT_0;
+        }
+        if(settingsPage<0&&!clip){
+            vm["library"]={{"profileEpoch",profileEpoch},{"rows",ready?records:Json::array()},
+                {"tab",page().tab},{"query",utf8(page().query)},{"source",wordSource},{"loading",loading},
+                {"message",utf8(message)},{"warning",warning},{"page",page().part},{"total",total},
+                {"size",pageSize},{"ready",ready},{"learned",learned},{"highlight",highlight},
+                {"undo",!undoToken.empty()},{"focused",!page().id.empty()}};
+        }
         if(clipVisible()){
             vm["clip"]={{"profileEpoch",profileEpoch},{"history",recording},{"rows",ready?records:Json::array()},
                 {"preview",ready?preview:Json(nullptr)},{"tab",page().tab},{"query",utf8(page().query)},
@@ -62,8 +73,7 @@
                 {"cloud",account.signedIn()&&account.enabled(3)}};
         }
         auto bytes=vm.dump(-1,' ',false,Json::error_handler_t::replace);
-        const bool full=settingsPage==0||settingsPage==accountPage||clipVisible();
-        if(!fluent::publish(window,full?area.right:scale(198),area.bottom,bytes.c_str())){
+        if(!fluent::publish(window,area.right,area.bottom,bytes.c_str())){
             RemovePropW(window,L"ZapIME.FluentReady");
             ShowWindow(window,SW_HIDE);
             PostMessageW(window,WM_CLOSE,0,0);
@@ -86,12 +96,37 @@
                 SetWindowTextW(control,value);
             publishLater();return;
         }
+        if(id==510&&settingsPage==1&&value&&!busy){
+            wchar_t *end=nullptr;
+            const auto font=std::wcstol(value,&end,10);
+            if(end&&!*end)applyFont(static_cast<int>(font));
+            publishLater();return;
+        }
+        if(id>=520&&id<=522&&activeNav==wordNav&&(!busy||loading)){
+            wordSource=id-520;switchPage(false,page().tab,true);return;
+        }
+        if(id>=523&&id<=525){
+            if(settingsPage>=0||clip||!value||!ready||busy||database()!=libraryProfile)return;
+            const auto key=utf8(value);
+            for(size_t i=0;i<records.size();++i){
+                auto row=records.at(i);
+                if(row.at("id").get<std::string>()+":"+row.at("rev").dump()+":"+std::to_string(profileEpoch)!=key)continue;
+                if(id==523&&!snippet)handleRow(rowBase+static_cast<int>(i)*3);
+                if(id==524&&!row.value("learned",false)){
+                    auto q=withRow("get",row);
+                    send(Task::get,[q,profile=libraryProfile]{return request(q,profile);});
+                }
+                if(id==525)remove(row);
+                break;
+            }
+            publishLater();return;
+        }
         if(id<500){
             if(id==clipNav||id==previous||id==next||id==locate||(id>=tab0&&id<=tab2)){
                 highlight.clear();newHistory=false;preview=nullptr;
                 setMessage(L"");
             }
-            if(id==primary&&clipVisible()&&busy)return;
+            if(id==primary&&(settingsPage>=0||busy))return;
             if(id>=accountPrimary&&id<=accountEnd){
                 auto h=child(window,id);
                 if(!h||!IsWindowVisible(h)||!IsWindowEnabled(h))return;
