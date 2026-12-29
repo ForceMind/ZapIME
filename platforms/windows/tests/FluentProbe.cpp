@@ -116,7 +116,6 @@ int wmain(int argc,wchar_t **argv){
     if(argc==2&&!wcscmp(argv[1],L"--diagnose"))return diagnose();
     if(FAILED(OleInitialize(nullptr)))return 9;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    activation();
     auto result=zaplib::fluent::launch(probe);
     OleUninitialize();
     std::cout<<"Fluent bootstrap result="<<result<<std::endl;
