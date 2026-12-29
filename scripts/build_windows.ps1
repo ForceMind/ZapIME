@@ -52,12 +52,30 @@ $bin = Split-Path ((Get-ChildItem platforms/windows/fluent/bin -Filter ZapIME.Fl
 $appPri = Join-Path $bin 'ZapIME.Fluent.pri'
 $makepri = Join-Path $mt.Directory.FullName 'makepri.exe'
 $index = Join-Path $PWD 'target\windows-native\index.xml'
-Checked { & $makepri dump /if $appPri /of $index /o }
+Checked { & $makepri dump /if $appPri /of $index /dt detailed /o }
 if (!(Select-String -Path $index -Quiet -SimpleMatch 'Microsoft.UI.Xaml/Themes/themeresources.xbf')) {
     throw 'The merged application resource map is missing the WinUI theme'
 }
 Copy-Item -LiteralPath $appPri -Destination "$publish\resources.pri" -Force
-Copy-Item -LiteralPath "$bin\App.xbf" -Destination $publish -Force
+# WinUI's native ms-appx resolver uses the native image directory, while
+# the managed MRT loader resolves against the CLR application base.
+Copy-Item -LiteralPath $appPri -Destination "$Stage/resources.pri" -Force
+$activated += "resources.pri"
+[xml]$dump = Get-Content -Raw -LiteralPath $index
+foreach ($resource in $dump.SelectNodes('//*[local-name()="NamedResource"]')) {
+    if ($resource.uri -notmatch '/Files/(Microsoft\.UI\.Xaml/Themes/[A-Za-z0-9._-]+\.xbf)$') { continue }
+    $name = $Matches[1]
+    $value = $resource.SelectSingleNode('.//*[local-name()="Base64Value"]')
+    if (!$value) {
+        Write-Output $resource.OuterXml.Substring(0,[Math]::Min(280,$resource.OuterXml.Length))
+        continue
+    }
+    $file = Join-Path (Resolve-Path $Stage).Path $name
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+    [IO.File]::WriteAllBytes($file,[Convert]::FromBase64String($value.InnerText))
+    Write-Output "WinUI theme $name"
+    $activated += $name
+}
 [IO.File]::WriteAllLines("$PWD\target\windows-native\activated.txt", [string[]]$activated)
 Checked { cmake -S platforms/windows -B target/windows-native -A x64 }
 if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
