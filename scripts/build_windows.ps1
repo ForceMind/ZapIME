@@ -54,13 +54,20 @@ foreach ($required in 'ZapIME.Fluent.pri','App.xbf') {
     if (!(Test-Path -LiteralPath "$bin\$required" -PathType Leaf)) { throw "Missing XAML asset $required" }
 }
 $appPri = Join-Path $bin 'ZapIME.Fluent.pri'
-Write-Output "Application PRI bytes $((Get-Item -LiteralPath $appPri).Length)"
+$makepri = Join-Path $mt.Directory.FullName 'makepri.exe'
+$index = Join-Path $PWD 'target\windows-native\index.xml'
+Checked { & $makepri dump /if $appPri /of $index /o }
+$theme = Select-String -Path $index -Pattern 'themeresources\.(xbf|xaml)' | Select-Object -First 2
+Write-Output "App PRI bytes $((Get-Item $appPri).Length), theme matches $($theme.Count)"
+$theme | ForEach-Object { Write-Output $_.Line.Trim().Substring(0,[Math]::Min(180,$_.Line.Trim().Length)) }
+Copy-Item -LiteralPath $appPri -Destination "$publish\ZapIME.Fluent.pri" -Force
+Copy-Item -LiteralPath $appPri -Destination "$publish\resources.pri" -Force
 Copy-Item -LiteralPath "$bin\App.xbf" -Destination $Stage -Force
 $activated += 'App.xbf'
 $pri = Get-ChildItem -LiteralPath $publish -File -Filter '*.pri'
 foreach ($asset in $pri) {
     if ($asset.Name -notmatch '^(resources|ZapIME\.Fluent|Microsoft\.[A-Za-z0-9._-]+)\.pri$') { throw "Unexpected PRI name $($asset.Name)" }
-    Move-Item -LiteralPath $asset.FullName -Destination "$Stage/$($asset.Name)" -Force
+    Copy-Item -LiteralPath $asset.FullName -Destination "$Stage/$($asset.Name)" -Force
     $activated += $asset.Name
 }
 [IO.File]::WriteAllLines("$PWD\target\windows-native\activated.txt", [string[]]$activated)

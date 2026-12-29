@@ -14,6 +14,13 @@ public sealed partial class App : Application
     public App()
     {
         Program.Trace("resources");
+        if(System.IO.Path.GetFileName(Environment.ProcessPath)=="ZapIMEFluentProbe.exe"){
+            try{
+                var path=Microsoft.Windows.ApplicationModel.Resources.ResourceLoader.GetDefaultResourceFilePath();
+                var map=new Microsoft.Windows.ApplicationModel.Resources.ResourceManager(path).MainResourceMap;
+                Program.Trace($"PRI {path} entries {map.ResourceCount}");
+            }catch(Exception ex){Program.Trace("PRI",ex);}
+        }
         InitializeComponent();
     }
 }
