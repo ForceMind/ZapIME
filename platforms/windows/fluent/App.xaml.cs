@@ -11,8 +11,6 @@ namespace ZapIME.Fluent;
 
 public sealed partial class App : Application
 {
-    // A native process owns the window. Avoid resolving App.xaml against
-    // the native executable's resource base when bootstrapping XAML.
     internal WindowsXamlManager Manager { get; }
 
     public App()
@@ -20,7 +18,7 @@ public sealed partial class App : Application
         Program.Trace("application");
         Manager=WindowsXamlManager.InitializeForCurrentThread();
         Program.Trace("resources");
-        Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+        InitializeComponent();
     }
 }
 

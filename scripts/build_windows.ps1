@@ -48,15 +48,14 @@ foreach ($name in $activated) {
 }
 # WinUI resolves unpackaged ms-appx paths against the process, not hostfxr.
 $bin = Split-Path ((Get-ChildItem platforms/windows/fluent/bin -Filter ZapIME.Fluent.exe -Recurse -File | Select-Object -First 1).FullName)
-foreach ($base in @($publish,$bin)) {
-    Write-Output "Resource inventory $base"
-    Get-ChildItem -LiteralPath $base -File -Recurse | Where-Object { $_.Extension -in '.xbf','.pri','.xaml' } |
-        Select-Object -First 30 | ForEach-Object { Write-Output $_.FullName.Substring($base.Length+1) }
+# Publish omits the project PRI and compiled App.xaml even though VS
+# generated both. Unpackaged Win32 MRT resolves the app map as resources.pri.
+foreach ($required in 'ZapIME.Fluent.pri','App.xbf') {
+    if (!(Test-Path -LiteralPath "$bin\$required" -PathType Leaf)) { throw "Missing XAML asset $required" }
 }
-if (!(Test-Path "$publish\resources.pri") -and (Test-Path "$bin\resources.pri")) {
-    Copy-Item -LiteralPath "$bin\resources.pri" -Destination $publish
-}
-foreach ($item in 'Microsoft.UI.Xaml','Microsoft.UI.Xaml.Controls','App.xbf') {
+Copy-Item -LiteralPath "$bin\ZapIME.Fluent.pri" -Destination "$publish\resources.pri" -Force
+Copy-Item -LiteralPath "$bin\App.xbf" -Destination $publish -Force
+foreach ($item in 'App.xbf') {
     $from = Join-Path $publish $item
     if (Test-Path -LiteralPath $from) {
         Copy-Item -LiteralPath $from -Destination $Stage -Recurse -Force
