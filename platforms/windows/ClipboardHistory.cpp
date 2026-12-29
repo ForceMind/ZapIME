@@ -16,7 +16,12 @@ constexpr size_t maxText=8192;
 using zapipc::Handle;
 
 bool isolated() noexcept {
+#ifdef ZAPIME_HISTORY_PROBE
+    // Only linked into the disposable hosted-runner probe, after its gates.
+    return false;
+#else
     return GetEnvironmentVariableW(L"ZAPIME_TEST_LIBRARY_ID",nullptr,0)!=0;
+#endif
 }
 
 LUID logon(HANDLE process) {
@@ -246,7 +251,9 @@ class Listener {
         }
         const auto next=scope(*option);
         if(!next||!sessionUnlocked()||!inputDesktop()) {
-            if(leaderHeld){release();notifyManager(auth);}
+            const bool wasActive=subscribed;
+            release();
+            if(wasActive)notifyManager(auth);
             return;
         }
         if(!registered) {
@@ -271,7 +278,14 @@ class Listener {
         if(!sequence.consume(observed))return;
         const Scope expected=*current;
         std::wstring text;
-        if(read(observed,true,text))return;
+        for(int attempt=0;;++attempt){
+            const auto error=read(observed,true,text);
+            if(!error)break;
+            if(attempt>=3||strcmp(error,"clipboard_busy")!=0||
+               WaitForSingleObject(stop,20)!=WAIT_TIMEOUT||GetClipboardSequenceNumber()!=observed)return;
+            refresh();
+            if(!subscribed||!current||!(*current==expected))return;
+        }
         // Serialize the final check with opting out and switching learning off.
         // A delayed clipboard read holds neither the settings lock nor the editor.
         settingsDirectory();

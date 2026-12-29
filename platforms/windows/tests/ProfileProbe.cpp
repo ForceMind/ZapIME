@@ -19,6 +19,7 @@
 #include "../Identity.h"
 #include "../Session.h"
 #include "LibraryExercise.h"
+#include "../ClipboardHistory.h"
 using Microsoft::WRL::ComPtr;
 namespace fs=std::filesystem;
 using Registration=HRESULT(__stdcall *)();
@@ -334,6 +335,40 @@ static bool seedClipboard(HWND edit){
     require(SetClipboardData(CF_UNICODETEXT,data)!=nullptr,"fixture_text");
     return true;
 }
+static void historyTest(HWND edit){
+    namespace history=zaplib::history;
+    require(zaplib::root().parent_path().filename()==L"isolated","history_scope");
+    auto list=[](){return exercise::db({{"op","list"},{"kind","clip"}});};
+    auto wait=[](auto condition,const char *why){
+        auto end=GetTickCount64()+3000;
+        while(!condition()){
+            require(GetTickCount64()<end,why);
+            Sleep(25);
+        }
+    };
+    require(!history::status().at("enabled").get<bool>()&&list()["rows"].empty(),"history_default");
+    history::Monitor monitor;
+    seedClipboard(edit);
+    require(history::enable(true).at("enabled").get<bool>(),"history_consent");
+    struct Stop{~Stop(){history::enable(false);}} stop;
+    wait([]{return history::status().value("active",false);},"history_listener");
+    Sleep(100);
+    require(list()["rows"].empty(),"history_no_backfill");
+    seedClipboard(edit);
+    wait([&]{return list()["rows"].size()==1;},"history_receive");
+    auto previous=list();
+    require(previous["rows"][0].value("local",false),"history_local");
+    require(history::copy(edit,L"合成再次复制").value("copied",false),"history_own_copy");
+    Sleep(150);
+    require(previous["version"]==list()["version"],"history_no_echo");
+    require(!history::enable(false).at("enabled").get<bool>(),"history_disable");
+    seedClipboard(edit);
+    Sleep(150);
+    require(previous["version"]==list()["version"],"history_stopped");
+    exercise::db({{"op","history_clear"},{"version",previous["version"]}});
+    require(list()["rows"].empty(),"history_cleanup");
+    std::cout<<"PASS hosted clipboard opt-in, no backfill, local capture, no echo and opt-out\n";
+}
 static int editorTest(bool personal){
     exercise::isolate();
     HRESULT init=OleInitialize(nullptr);if(FAILED(init))return 1;
@@ -397,6 +432,7 @@ static int editorTest(bool personal){
                  <<" stage="<<probeStage(L"ZapIME.Stage")
                  <<" launch="<<exercise::prop(window.focusEdit,L"ZapIME.ActivationProbe")<<"\n";
         if(personal){
+            historyTest(window.focusEdit);
             exercise::run(window.focusEdit,key,pumpFor,body,popup,[&]{return seedClipboard(window.focusEdit);});
         }else{
         std::optional<VisibilityTrace> continuity;

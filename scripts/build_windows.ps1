@@ -8,7 +8,12 @@ function Checked([scriptblock]$Command) {
 }
 Checked { python scripts/verify_upstream.py }
 # The unpackaged desktop UI ships with its runtime. Nothing is installed on the runner.
-Checked { dotnet publish platforms/windows/fluent/ZapIME.Fluent.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o target/windows-native/Release/Fluent }
+# PRI generation uses the Visual Studio packaging tasks, absent from dotnet MSBuild.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\MSBuild.exe' | Select-Object -First 1
+if (!$msbuild) { throw 'Visual Studio MSBuild is required for the WinUI settings center' }
+$publish = Join-Path $PWD 'target\windows-native\Release\Fluent'
+Checked { & $msbuild platforms/windows/fluent/ZapIME.Fluent.csproj /restore /t:Publish /v:minimal /p:Configuration=Release /p:Platform=x64 "/p:PublishDir=$publish" }
 foreach ($asset in 'ZapIME.Fluent.dll','hostfxr.dll','Microsoft.UI.Xaml.dll') {
     if (!(Test-Path -LiteralPath "target/windows-native/Release/Fluent/$asset")) { throw "Missing settings component $asset" }
 }

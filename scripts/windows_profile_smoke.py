@@ -74,6 +74,7 @@ def main():
             or "PASS W6 manager general, fuzzy, appearance, conflict and page reset" not in lines
             or "PASS W6 privacy management, active version and stale settings recovery" not in lines
             or "PASS W6 live vertical paging, DPI, remapping and pending learning opt-out" not in lines
+            or "PASS hosted clipboard opt-in, no backfill, local capture, no echo and opt-out" not in lines
             or "PASS W4 W5 manager add word, pin, favorite and clear temporary only" not in lines
             or "PASS Escape, Enter raw, Backspace and Caps Lock passthrough" not in lines
             or "PASS Shift+Left, Ctrl+A and no selection overwrite" not in lines
