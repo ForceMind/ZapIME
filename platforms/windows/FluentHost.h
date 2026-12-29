@@ -21,9 +21,13 @@ inline int launch(Run run){
     if(!GetModuleFileNameW(nullptr,image,32768))return 2;
     auto root=fs::path(image).parent_path()/L"Fluent";
     safeLibraryDirectory(root);
-    // Keep the current directory out of the Win32 search order. The app
-    // manifest resolves the SDK from the installation directory.
-    if(!SetDllDirectoryW(L""))return 2;
+    // Unpackaged WinRT can load dcompi.dll with LOAD_WITH_ALTERED_SEARCH_PATH.
+    // Its relative load is incompatible with SetDefaultDllDirectories. Give
+    // the manager the fixed app directory instead of the caller's CWD.
+    auto installed=root.parent_path();
+    if(!SetDllDirectoryW(installed.c_str()))return 2;
+    if(!LoadLibraryExW((installed/L"dcompi.dll").c_str(),nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32))return 6;
     auto lib=LoadLibraryExW((root/L"hostfxr.dll").c_str(),nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if(!lib)return 3;

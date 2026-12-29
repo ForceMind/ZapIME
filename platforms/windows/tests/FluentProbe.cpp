@@ -79,7 +79,7 @@ static int diagnose(){
 // No settings, database, network or clipboard. Exercise the exact bootstrap
 // and XAML layout in a dedicated native process before compiling the engine.
 static void activation(){
-    for(auto name:{L"Microsoft.UI.Dispatching.DispatcherQueueController",L"Microsoft.Windows.ApplicationModel.Resources.ResourceManager"}){
+    for(auto name:{L"Microsoft.UI.Dispatching.DispatcherQueueController",L"Microsoft.Windows.ApplicationModel.Resources.ResourceManager",L"Microsoft.UI.Composition.Compositor"}){
         HSTRING key{};
         WindowsCreateString(name,static_cast<UINT32>(wcslen(name)),&key);
         IActivationFactory *factory=nullptr;
