@@ -1,5 +1,7 @@
 # ZapIME（闪电输入法）完整产品与工程开发计划
 
+Windows 全部设置页与剪贴板快捷浮窗的[蓝色统一视觉稿](design/windows-unified-blue/README.md)待确认。此阶段仅审阅效果图，现行版本仍以下方已验收范围为准。
+
 Windows Fluent 设置中心按 [46 页交互线稿](design/windows-fluent-flow.pdf) 实施，范围为常规、账户与同步、剪贴板管理与本机自愿记录。[当前验收](STATUS.md) · [操作说明](WINDOWS_NATIVE.md)。
 
 S7 以 [双端已确认线稿](https://github.com/ForceMind/ZapIME/blob/e97bdace31237e5e2ff5c068b571f08a3741f048/docs/design/s7-server-flow.pdf) 为准。Windows 接入、双站与安装验收进度见 [STATUS](STATUS.md)。
