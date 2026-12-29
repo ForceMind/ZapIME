@@ -139,6 +139,7 @@ namespace ZapIME
                    name == "nlohmann-json-LICENSE.MIT" || HostName(name) ||
                    name == "ZapIMEAccountData.exe" || name == "account-config.json" ||
                    Regex.IsMatch(name, @"\A(?:Microsoft\.[A-Za-z0-9._-]+|CoreMessagingXP|marshal|dcompi|dwmcorei|DwmSceneI|DWriteCore|MRM|WebView2Loader|wuceffectsi|SessionHandleIPCProxyStub|WinUIEdit)\.dll\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+                   Regex.IsMatch(name, @"\A[A-Za-z0-9-]+/[A-Za-z0-9._-]+\.dll\.mui\z", RegexOptions.CultureInvariant) ||
                    name == "resources.pri" ||
                    Regex.IsMatch(name, @"\AMicrosoft\.UI\.Xaml/Themes/[A-Za-z0-9._-]+\.xbf\z", RegexOptions.CultureInvariant) ||
                    name.StartsWith("Fluent/", StringComparison.Ordinal) ||

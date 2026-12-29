@@ -52,6 +52,15 @@ $activated += @('marshal.dll','dwmcorei.dll','DwmSceneI.dll','DWriteCore.dll','M
 foreach ($name in $activated) {
     Move-Item -LiteralPath "$publish\$name" -Destination "$Stage/$name" -Force
 }
+# MUI satellite files must follow their corresponding native SDK module.
+foreach ($mui in (Get-ChildItem -LiteralPath $publish -Filter '*.mui' -Recurse -File)) {
+    $name = $mui.FullName.Substring($publish.Length+1).Replace('\','/')
+    if ($name -notmatch '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+\.dll\.mui$') { throw "Unexpected satellite $name" }
+    $path = Join-Path (Resolve-Path $Stage).Path $name
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+    Move-Item -LiteralPath $mui.FullName -Destination $path -Force
+    $activated += $name
+}
 # The managed runtime resolves the application map in AppContext.BaseDirectory.
 # MSBuild's Publish target omits the merged WinUI theme map and compiled App.xaml.
 $bin = Split-Path ((Get-ChildItem platforms/windows/fluent/bin -Filter ZapIME.Fluent.exe -Recurse -File | Select-Object -First 1).FullName)
