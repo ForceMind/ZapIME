@@ -18,6 +18,7 @@
 #include <thread>
 #include <atomic>
 #include <imm.h>
+#include "GlobalQuick.h"
 #pragma comment(lib,"imm32.lib")
 using namespace zapipc;
 namespace fs=std::filesystem;
@@ -402,6 +403,12 @@ public:
 int wmain(int argc,wchar_t **argv){
     try{
         const std::wstring mode=argc>1?argv[1]:L"";
+        if(argc==2&&mode==L"--quick-key"){
+            if(routeManager(true))return 2;
+            ImmDisableIME(static_cast<DWORD>(-1));
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            return zapquick::run();
+        }
         if(argc==2&&mode==L"--clipboard-history"){
             // Reject loose builds, stale paths and unverified hosts. Never route to a settings window.
             if(routeManager(true))return 2;

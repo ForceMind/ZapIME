@@ -1446,8 +1446,11 @@ namespace ZapIME
         {
             string consent = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ZapIME", "windows", "settings", "clipboard-history.json");
-            if (!File.Exists(consent) || !SamePath(dir, ProgramDirectory()) ||
+            if (!SamePath(dir, ProgramDirectory()) ||
                 !SamePath(RegisteredPath(), Path.Combine(dir, "ZapIMETsf.dll")) || !OwnsRemoval(dir)) return;
+            // Global recall is independent of clipboard monitoring and never subscribes to it.
+            LaunchVerifiedHost(dir, "--quick-key");
+            if (!File.Exists(consent)) return;
             SafePath(consent);
             // The worker is the sole parser of consent. Missing, malformed or
             // disabled settings exit before registering for clipboard changes.
@@ -1456,15 +1459,23 @@ namespace ZapIME
 
         internal static readonly string HistoryStop = @"Local\ZapIME.History." + Build.Id + ".stop";
 
+        internal static readonly string QuickStop = @"Local\ZapIME.Quick." + Build.Id + ".stop";
+
         private static void StopHistory()
         {
+            StopWorker(QuickStop);
+            StopWorker(HistoryStop);
+        }
+
+        private static void StopWorker(string name)
+        {
             System.Threading.EventWaitHandle stop;
-            if (!System.Threading.EventWaitHandle.TryOpenExisting(HistoryStop, out stop)) return;
+            if (!System.Threading.EventWaitHandle.TryOpenExisting(name, out stop)) return;
             using (stop) stop.Set();
             for (int i = 0; i < 50; i++)
             {
                 System.Threading.Thread.Sleep(100);
-                if (!System.Threading.EventWaitHandle.TryOpenExisting(HistoryStop, out stop)) return;
+                if (!System.Threading.EventWaitHandle.TryOpenExisting(name, out stop)) return;
                 stop.Dispose();
             }
             throw new IOException("剪贴板记录服务尚未退出，请稍后重试。");

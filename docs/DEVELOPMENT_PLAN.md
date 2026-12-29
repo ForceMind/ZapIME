@@ -1,6 +1,6 @@
 # ZapIME（闪电输入法）完整产品与工程开发计划
 
-Windows 设置中心与剪贴板快捷浮窗已确认[蓝色统一视觉稿](design/windows-unified-blue/Windows-Blue.pdf)。[42 页交互线稿](design/windows-unified-blue/interaction/Windows-Interaction.pdf)待确认，先看[全局唤起与粘贴](design/windows-unified-blue/interaction/02.png)。本轮只交付设计，当前软件仍以已验收范围为准。
+Windows 设置中心与剪贴板快捷浮窗已确认[蓝色统一视觉稿](design/windows-unified-blue/Windows-Blue.pdf)与[42 页交互线稿](design/windows-unified-blue/interaction/Windows-Interaction.pdf)。[实施进度](STATUS.md)按全局浮窗、统一设置中心、Windows 验收推进。
 
 Windows Fluent 设置中心按 [46 页交互线稿](design/windows-fluent-flow.pdf) 实施，范围为常规、账户与同步、剪贴板管理与本机自愿记录。[当前验收](STATUS.md) · [操作说明](WINDOWS_NATIVE.md)。
 

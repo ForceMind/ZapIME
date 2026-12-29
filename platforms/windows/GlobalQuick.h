@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+// Runs in the verified user-session host. No clipboard listener, global hook,
+// simulated keystrokes or text on a command line.
+namespace zapquick {
+using namespace zapipc;
+namespace fs=std::filesystem;
+
+struct Origin {
+    HWND field=nullptr,root=nullptr;
+    DWORD thread=0,pid=0;
+    RECT anchor{},bounds{};
+    DWORD pos=0;
+    DWORD_PTR length=0;
+
+    bool send(UINT msg, WPARAM w, LPARAM l, DWORD_PTR &result) const {
+        return SendMessageTimeoutW(field,msg,w,l,SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,200,&result)!=0;
+    }
+    bool current() const {
+        GUITHREADINFO gui{sizeof(gui)};
+        DWORD owner=0;
+        return field && GetWindowThreadProcessId(field,&owner)==thread && owner==pid &&
+               GetAncestor(field,GA_ROOT)==root && GetForegroundWindow()==root &&
+               GetGUIThreadInfo(0,&gui) && gui.hwndFocus==field && !gui.hwndCapture &&
+               !gui.hwndMenuOwner && !gui.hwndMoveSize && IsWindowEnabled(field) && IsWindowVisible(field);
+    }
+    bool identify() {
+        GUITHREADINFO gui{sizeof(gui)};
+        if(!GetGUIThreadInfo(0,&gui)||!gui.hwndFocus)return false;
+        field=gui.hwndFocus;
+        root=GetAncestor(field,GA_ROOT);
+        thread=GetWindowThreadProcessId(field,&pid);
+        if(!thread||pid==GetCurrentProcessId()||GetPropW(field,L"ZapIME.RecordShortcut")||
+           !GetWindowRect(field,&bounds)||!current())return false;
+        anchor=bounds;
+        if(gui.hwndCaret==field && gui.rcCaret.bottom>gui.rcCaret.top){
+            anchor=gui.rcCaret;
+            MapWindowPoints(field,HWND_DESKTOP,reinterpret_cast<POINT*>(&anchor),2);
+        }else anchor.bottom=anchor.top+24;
+        return true;
+    }
+    bool eligible() {
+        wchar_t name[64]{};
+        if(!GetClassNameW(field,name,64))return false;
+        // Native Win32 (including Windows Forms) EDIT/RichEdit only. No
+        // fallback to Ctrl+V when a framework supplies no usable caret.
+        const bool native=!_wcsicmp(name,L"Edit")||!_wcsicmp(name,L"RichEdit20W")||
+                          !_wcsicmp(name,L"RichEdit50W")||!_wcsicmp(name,L"RichEditD2DPT")||
+                          !_wcsnicmp(name,L"WindowsForms10.EDIT.",20)||
+                          !_wcsnicmp(name,L"WindowsForms10.RichEdit",23);
+        if(!native||!IsWindowUnicode(field)||(GetWindowLongPtrW(field,GWL_STYLE)&(ES_PASSWORD|ES_READONLY)))return false;
+        DWORD_PTR password=0,ignored=0;
+        DWORD end=0;
+        return send(EM_GETPASSWORDCHAR,0,0,password)&&password==0&&send(WM_GETTEXTLENGTH,0,0,length)&&
+               send(EM_GETSEL,reinterpret_cast<WPARAM>(&pos),reinterpret_cast<LPARAM>(&end),ignored)&&
+               pos==end&&pos<=length&&current();
+    }
+    bool unchanged() const {
+        Origin now;
+        return current() && now.identify() && now.field==field && now.pid==pid && now.thread==thread &&
+            EqualRect(&bounds,&now.bounds) && now.eligible() && pos==now.pos && length==now.length &&
+            EqualRect(&anchor,&now.anchor);
+    }
+    bool route(int code) const {
+        HWND endpoint=nullptr;
+        while((endpoint=FindWindowExW(HWND_MESSAGE,endpoint,L"Static",nullptr))!=nullptr){
+            if(GetWindowThreadProcessId(endpoint,nullptr)==thread && GetPropW(endpoint,quickEndpoint)){
+                if(current())PostMessageW(endpoint,quickShortcut,reinterpret_cast<WPARAM>(field),code);
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+inline bool manage(const fs::path &image){
+    SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+    Handle handoff(CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,sizeof(Channel),nullptr));
+    Handle source;
+    if(!handoff||!DuplicateHandle(GetCurrentProcess(),GetCurrentProcess(),GetCurrentProcess(),&source.h,
+                                  SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,TRUE,0))return false;
+    Mapping view;view.open(handoff.h);view.p->version=protocol;
+    view.p->write({{"clipboard",true},{"query",""},{"source",reinterpret_cast<uintptr_t>(source.h)}});
+    return !routeManager(true)&&forwardManager(image,handoff.h,source.h);
+}
+
+inline int run(){
+    wchar_t buf[32768]{};
+    auto size=GetModuleFileNameW(nullptr,buf,32768);
+    if(!size||size>=32768)return 2;
+    const fs::path image(buf),dir=image.parent_path();
+    const auto name=L"Local\\ZapIME.Quick."+dir.filename().wstring()+L".stop";
+    Handle stop(CreateEventW(nullptr,TRUE,FALSE,name.c_str()));
+    if(!stop)return 3;
+    if(GetLastError()==ERROR_ALREADY_EXISTS)return 0;
+    Handle conflict(CreateEventW(nullptr,TRUE,FALSE,zapset::shortcutConflict));
+    Origin origin;
+    Json result;
+    zapui::QuickClipboard popup([&](Json op){ result=std::move(op); });
+    auto restore=[&]{
+        // Closing a popup must never take focus back from a third application.
+        if(!origin.root||!IsWindow(origin.root))return false;
+        auto foreground=GetForegroundWindow();
+        if(foreground && foreground!=origin.root)return false;
+        if(!foreground&&!SetForegroundWindow(origin.root))return false;
+        DWORD_PTR sync=0;
+        return origin.send(WM_NULL,0,0,sync)&&origin.current();
+    };
+    auto done=[&]{
+        if(result.is_null())return;
+        const auto event=std::exchange(result,Json{});
+        const auto kind=event.value("kind","");
+        if(kind=="manageClip"){manage(image);return;}
+        if(!restore()||kind!="paste")return;
+        auto fail=[&](const wchar_t *message){popup.message(origin.field,origin.anchor,message);};
+        if(!origin.unchanged()){fail(L"原插入点已变化，未粘贴");return;}
+        const auto text=zaplib::wide(event.at("text").get<std::string>());
+        const auto expires=event.at("expires").get<uint64_t>();
+        FILETIME ft{};GetSystemTimeAsFileTime(&ft);
+        const uint64_t now=(((uint64_t(ft.dwHighDateTime)<<32)|ft.dwLowDateTime)-116444736000000000ULL)/10000;
+        if(text.empty()||text.find(L'\0')!=text.npos||(expires&&expires<=now)){fail(L"记录已失效，未粘贴");return;}
+        if(!origin.current())return;
+        DWORD_PTR value=0;
+        if(!origin.send(EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(text.c_str()),value)||
+           !origin.send(WM_GETTEXTLENGTH,0,0,value)||value!=origin.length+text.size())
+            fail(L"请核对原文，不会自动重发");
+    };
+    int bound=0,slot=1;
+    ULONGLONG reload=0;
+    auto refresh=[&]{
+        if(!sameName(activeManagerDir(dir.parent_path()),dir))return false;
+        auto value=zapset::load();
+        if(value.contains("error"))return true;
+        auto prefs=value.get<zapset::Settings>();
+        popup.configure(prefs.theme);
+        if(bound!=prefs.clip) {
+            auto next=3-slot;
+            if(RegisterHotKey(nullptr,next,zapset::modifiers(prefs.clip),prefs.clip&255)){
+                if(bound)UnregisterHotKey(nullptr,slot);
+                slot=next;bound=prefs.clip;
+                if(conflict)ResetEvent(conflict.h);
+            } else if(conflict)SetEvent(conflict.h);
+        }
+        return true;
+    };
+    auto invoke=[&]{
+        if(popup.activeList()){popup.close();restore();return;}
+        popup.close();
+        origin={};
+        if(!origin.identify()||origin.route(bound))return;
+        if(!origin.eligible()) {
+            popup.message(origin.field,origin.anchor,L"此处无法安全粘贴");
+            return;
+        }
+        auto root=zaplib::root();
+        popup.open(origin.field,origin.anchor,{{"resources",(dir/L"EngineResources").u8string()},
+                    {"data",(root/L"data").u8string()},{"cache",(root/L"cache").u8string()},{"private",true}},true);
+    };
+    for(;;){
+        auto now=GetTickCount64();
+        if(now>=reload){
+            if(!refresh())break;
+            reload=now+1000;
+        }
+        auto wait=MsgWaitForMultipleObjectsEx(1,&stop.h,1000,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        if(wait==WAIT_OBJECT_0||wait==WAIT_FAILED)break;
+        MSG msg{};
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+            if(msg.message==WM_QUIT)return 0;
+            if(msg.message==WM_HOTKEY){
+                if(!msg.hwnd&&bound&&msg.wParam==static_cast<WPARAM>(slot)&&HIWORD(msg.lParam)==(bound&255)&&
+                   LOWORD(msg.lParam)==(zapset::modifiers(bound)&~MOD_NOREPEAT))invoke();
+            }else DispatchMessageW(&msg);
+            done();
+        }
+    }
+    if(bound)UnregisterHotKey(nullptr,slot);
+    return 0;
+}
+} // namespace zapquick

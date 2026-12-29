@@ -198,6 +198,63 @@ namespace ZapIME
             return true;
         }
 
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        static extern IntPtr FindWindow(string cls,string name);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        static extern IntPtr GetProp(IntPtr h,string key);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
+        static void Stroke(byte vk,bool up) { keybd_event(vk,0,up?2u:0u,UIntPtr.Zero); }
+        static void PumpUntil(Func<bool> ready,string label)
+        {
+            var clock=Stopwatch.StartNew();
+            do {
+                System.Windows.Forms.Application.DoEvents();
+                if(ready())return;
+                System.Threading.Thread.Sleep(10);
+            } while(clock.ElapsedMilliseconds < 6000);
+            throw new Exception("global recall " + label);
+        }
+        static void QuickRecall()
+        {
+            using(var form=new System.Windows.Forms.Form())
+            using(var box=new System.Windows.Forms.TextBox())
+            {
+                box.ImeMode=System.Windows.Forms.ImeMode.Disable;
+                box.Text="A|B";
+                form.Controls.Add(box);
+                form.Show();
+                SetForegroundWindow(form.Handle);
+                form.Activate();
+                box.Focus();
+                box.Select(1,0);
+                PumpUntil(()=>box.Focused && GetForegroundWindow()==form.Handle,"editor focus");
+                Action open=delegate {
+                    Require(box.Focused && GetForegroundWindow()==form.Handle,"synthetic editor only");
+                    Stroke(0xA2,false);Stroke(0xA0,false);Stroke(0xBA,false);
+                    Stroke(0xBA,true);Stroke(0xA0,true);Stroke(0xA2,true);
+                    PumpUntil(delegate {
+                        var popup=FindWindow("ZapIME.QuickClipboard",null);
+                        return popup!=IntPtr.Zero && GetForegroundWindow()==popup &&
+                               GetProp(popup,"ZapIME.ClipboardPreview")!=IntPtr.Zero;
+                    },"open with recording disabled and preview");
+                };
+                open();
+                box.Select(0,0);
+                Stroke(13,false);Stroke(13,true);
+                PumpUntil(()=>box.Focused&&GetForegroundWindow()==form.Handle,"restore after changed selection");
+                Require(box.Text=="A|B","no stale write");
+                box.Select(1,0);
+                open();
+                Stroke(13,false);Stroke(13,true);
+                PumpUntil(()=>box.Focused&&box.Text=="A合成独立记录样本|B","exact caret and single insert");
+                Require(System.Windows.Forms.Clipboard.GetText()=="关闭后的合成文字","system clipboard unchanged");
+                form.Close();
+            }
+            Console.WriteLine("PASS global shortcut without TIP or recording, full preview, stale caret, direct insert, unchanged clipboard");
+        }
+
         static void LoginHistory(string dir, string data)
         {
             // Only called inside the hosted-runner + empty profile gate, without a manager or TIP worker.
@@ -230,6 +287,7 @@ namespace ZapIME
             System.Windows.Forms.Clipboard.SetText("关闭后的合成文字");
             System.Threading.Thread.Sleep(300);
             Require(CapturedOnce(db), "no capture after opt-out");
+            QuickRecall();
             Console.WriteLine("PASS independent clipboard: login, duplicate launch, no backfill, capture without UI or TIP, opt-out exit");
         }
 

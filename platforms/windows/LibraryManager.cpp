@@ -1654,7 +1654,15 @@ class Manager {
     void saveSettings(const zapset::Settings &draft){
         if(!settingsKnown||busy)return;
         retryDraft=draft;
-        beginSettings(Task::settingsSave,[draft]{return zapset::save(draft);});
+        beginSettings(Task::settingsSave,[draft,old=settings.clip]{
+            if(draft.clip != old){
+                constexpr int probe = 0x3832;
+                if(!RegisterHotKey(nullptr,probe,zapset::modifiers(draft.clip),draft.clip&255))
+                    return Json{{"error","occupied"}};
+                UnregisterHotKey(nullptr,probe);
+            }
+            return zapset::save(draft);
+        });
     }
     void completeSettings(Task task,const Json &reply){
         settingsBusy=false;settingsWriting=false;
@@ -1666,6 +1674,10 @@ class Manager {
             }else if(task==Task::settingsRead){
                 settingsKnown=false;retryDraft.reset();
                 settingsNotice=L"无法读取设置。请重新加载。";
+            }else if(error=="occupied"){
+                settingsNotice=L"快捷键已被占用，原设置已保留。请换一组按键。";
+                settingsRetryable=false;
+                retryDraft.reset();
             }else if(error=="stale"||error=="uncertain"){
                 settingsKnown=false;retryDraft.reset();
                 settingsNotice=error=="stale"?L"其他窗口已修改设置。请重新加载。":L"保存结果待核对，请重新加载。";
