@@ -4,6 +4,7 @@
 #include <iostream>
 #include <string>
 #include <psapi.h>
+#include <winstring.h>
 
 // Inspect exception codes in the probe's own synthetic child only. Stowed
 // WinRT errors are otherwise collapsed to STATUS_STOWED_EXCEPTION.
