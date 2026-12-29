@@ -7,6 +7,11 @@ function Checked([scriptblock]$Command) {
     if ($LASTEXITCODE -ne 0) { throw "Native command failed: $Command" }
 }
 Checked { python scripts/verify_upstream.py }
+# The unpackaged desktop UI ships with its runtime. Nothing is installed on the runner.
+Checked { dotnet publish platforms/windows/fluent/ZapIME.Fluent.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o target/windows-native/Release/Fluent }
+foreach ($asset in 'ZapIME.Fluent.dll','hostfxr.dll','Microsoft.UI.Xaml.dll') {
+    if (!(Test-Path -LiteralPath "target/windows-native/Release/Fluent/$asset")) { throw "Missing settings component $asset" }
+}
 $Stage = 'target/windows-native/Release'
 Checked { python scripts/fetch_resources.py --windows --stage "$Stage/EngineResources" }
 Checked { python scripts/windows_first_frame.py "$Stage/EngineResources/msime-pinyin.db" "target/windows-native/FirstFrame.inc" }

@@ -334,8 +334,8 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     auto list=[](const char *kind){return db({{"op","list"},{"kind",kind}}).at("rows");};
     std::wstring prefix=body();
     db({{"op","add"},{"kind","word"},{"text","闪电验收"},{"code","csy"}});
-    db({{"op","add"},{"kind","clip"},{"text","其他文本"}});
-    db({{"op","add"},{"kind","clip"},{"text","你好，会议室见。"}});
+    db({{"op","history_add"},{"text","其他文本"}});
+    db({{"op","history_add"},{"text","你好，会议室见。"}});
     type("CSY");
     // TSF may defer activation until it receives actual input.
     bool connected=false;

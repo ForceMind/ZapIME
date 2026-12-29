@@ -28,8 +28,12 @@ HWND checkWindow(const fs::path &dir,int page,bool close=true){
     wchar_t path[32768]{};DWORD len=32768;
     expect(process&&QueryFullProcessImageNameW(process.h,0,path,&len)&&!_wcsicmp(path,image.c_str()),"stale manager image");
     expect(GetClassLongPtrW(window,GCLP_HICONSM)!=0,"manager title icon");
+    auto rendered=[&](int id){
+        waitFor([&]{return prop(window,L"ZapIME.FluentReady")==static_cast<uintptr_t>(id);},"WinUI page not rendered");
+    };
     if(page){
         waitFor([&]{return prop(window,L"ZapIME.LibraryPage")==static_cast<uintptr_t>(page);},"manager page");
+        rendered(page==1?101:102);
         if(page==1){
             wchar_t query[32]{};
             SendMessageW(GetDlgItem(window,104),WM_GETTEXT,32,reinterpret_cast<LPARAM>(query));
@@ -37,6 +41,7 @@ HWND checkWindow(const fs::path &dir,int page,bool close=true){
         }
     }else{
         waitFor([&]{return prop(window,L"ZapIME.SettingsPage")==1&&IsWindowEnabled(GetDlgItem(window,307));},"settings");
+        rendered(301);
         expect(prop(window,L"ZapIME.ActiveNav")==301,"initial general selection");
         SendMessageW(window,WM_COMMAND,MAKEWPARAM(307,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(window,307)));
         try{
@@ -48,6 +53,7 @@ HWND checkWindow(const fs::path &dir,int page,bool close=true){
             throw;
         }
         expect(prop(window,L"ZapIME.AccountStatus")==3&&prop(window,L"ZapIME.AccountPage")==8,"live signed-out account response");
+        rendered(307);
         expect(prop(window,L"ZapIME.ActiveNav")==307,"account selection");
         auto checkServer=[&]{
             RECT edit{},detect{},next{};

@@ -16,6 +16,7 @@
 #include "../CandidateAnchor.h"
 #include "../Identity.h"
 #include "PersonalRanking.h"
+#include "HistoryTests.h"
 #include "../Ranking.h"
 #include "../../common/zapime.h"
 using Json=nlohmann::json;
@@ -78,6 +79,7 @@ static Json request(uint64_t handle,const Json &op){
 }
 int main(){
     try{
+        testHistory();
         testChineseMarks();
         using namespace zapaccountui;
         require(validUser(L"A._-9")&&validUser(std::wstring(64,L'b'))&&!validUser(std::wstring(65,L'b'))&&

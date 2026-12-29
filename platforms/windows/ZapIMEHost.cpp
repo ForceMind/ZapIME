@@ -3,6 +3,7 @@
 #include "Channel.h"
 #include "ManagerRoute.h"
 #include "SettingsMonitor.h"
+#include "ClipboardHistory.h"
 #include "CandidateBar.h"
 #include "PersonalRows.h"
 #include "Ranking.h"
@@ -435,6 +436,7 @@ int wmain(int argc,wchar_t **argv){
         if(!host.open(fs::path(path).parent_path()))return 3;
         frame.write({{"image",fs::path(path).filename().u8string()}});
         frame.ready=1;SetEvent(reply.h);
+        zaplib::history::Monitor clipboardHistory;
         HANDLE events[]={stop.h,request.h,settings.updated.h};
         uint32_t serial=0;
         for(;;){

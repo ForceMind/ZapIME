@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define NOMINMAX
 #include "Library.h"
+#include "ClipboardHistory.h"
+#include "FluentHost.h"
 #include "ManagerInstance.h"
 #include "Settings.h"
 #include "SettingsDialog.h"
@@ -129,47 +131,6 @@ std::wstring oneLine(std::wstring value){
     return value;
 }
 
-// Read only after the user requests a save. Keep the lock around a bounded
-// copy and release it before passing the text to the data store.
-bool clipboardFlagDeny(const wchar_t *format){
-    auto id=RegisterClipboardFormatW(format);
-    if(!id)return true;
-    if(!IsClipboardFormatAvailable(id))return false;
-    auto handle=GetClipboardData(id);
-    if(!handle||GlobalSize(handle)<sizeof(DWORD))return true;
-    auto *value=static_cast<const DWORD*>(GlobalLock(handle));
-    if(!value)return true;
-    bool denied=*value!=1;
-    GlobalUnlock(handle);
-    return denied;
-}
-Json saveClipboard(DWORD sequence,const fs::path &profile){
-    std::wstring value;
-    {
-        if(!OpenClipboard(nullptr))return {{"error","clipboard_busy"}};
-        struct Close { ~Close(){CloseClipboard();} } close;
-        if(GetClipboardSequenceNumber()!=sequence)return {{"error","clipboard_changed"}};
-        auto exclude=RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
-        if(!exclude||IsClipboardFormatAvailable(exclude)||
-           clipboardFlagDeny(L"CanIncludeInClipboardHistory")||
-           clipboardFlagDeny(L"CanUploadToCloudClipboard"))
-            return {{"error","sensitive"}};
-        if(!IsClipboardFormatAvailable(CF_UNICODETEXT))return {{"error","clipboard_empty"}};
-        auto handle=GetClipboardData(CF_UNICODETEXT);
-        if(!handle)return {{"error","clipboard_busy"}};
-        auto available=GlobalSize(handle)/sizeof(wchar_t);
-        auto *buffer=static_cast<const wchar_t*>(GlobalLock(handle));
-        if(!buffer)return {{"error","clipboard_busy"}};
-        struct Unlock { HGLOBAL handle; ~Unlock(){GlobalUnlock(handle);} } release{handle};
-        const auto end=std::find(buffer,buffer+std::min<size_t>(available,maxClipboard+1),L'\0');
-        if(end==buffer)return {{"error","clipboard_empty"}};
-        if(end==buffer+std::min<size_t>(available,maxClipboard+1))return {{"error","too_long"}};
-        value.assign(buffer,end);
-    }
-    try{return request({{"op","add"},{"kind","clip"},{"text",utf8(value)}},profile);}
-    catch(...){return {{"error","invalid"}};}
-}
-
 std::wstring issue(const Json &reply){
     auto error=reply.value("error","");
     if(error=="clipboard_empty")return L"剪贴板中没有可保存的纯文本。";
@@ -186,7 +147,7 @@ std::wstring issue(const Json &reply){
     return L"操作未完成，请重试。";
 }
 
-enum class Task { list, get, mutation, edit, clear, revert, clipboard, settingsRead, settingsSave, about,
+enum class Task { list, preview, historyToggle, copyText, get, mutation, edit, clear, revert, clipboard, settingsRead, settingsSave, about,
                   updateRead, updateCommand, accountRead, accountCommand };
 struct Result { Task kind; Json value; };
 class Worker {
@@ -370,6 +331,7 @@ class Manager {
         for(auto item:old)if(item)DeleteObject(item);
     }
     void setMessage(const std::wstring &value,bool fail=false){
+        publishLater();
         message=value;warning=fail;caption(window,status,value.c_str());
         if(window)InvalidateRect(window,nullptr,FALSE);
     }
@@ -530,6 +492,7 @@ class Manager {
         if(auto eye=child(window,accountShowPassword))InvalidateRect(eye,nullptr,TRUE);
     }
     void clearPassword(){
+        ++secretEpoch;
         if(auto edit=child(window,accountPassword)){
             SetWindowTextW(edit,L"");SendMessageW(edit,EM_SETPASSWORDCHAR,0x25cf,0);
             SendMessageW(edit,EM_EMPTYUNDOBUFFER,0,0);
@@ -592,8 +555,9 @@ class Manager {
         SetFocus(child(window,accountPassword));
     }
     void clearRecovery(){
+        ++secretEpoch;
         if(auto code=child(window,accountRecoveryCode)){
-            SetWindowTextW(code,L"");SendMessageW(code,EM_SETPASSWORDCHAR,0x25cf,0);
+            SetWindowTextW(code,L"");SendMessageW(code,EM_EMPTYUNDOBUFFER,0,0);SendMessageW(code,EM_SETPASSWORDCHAR,0x25cf,0);
         }
         recoveryShown=false;recoveryFile.clear();
     }
@@ -1826,7 +1790,9 @@ class Manager {
         if(option&&!zapset::editOption(window,draft,option,dark))return;
         if(Json(draft)!=Json(settings))saveSettings(draft);
     }
+    #include "FluentController.inc"
     void layout(){
+        publishLater();
         RECT area{};GetClientRect(window,&area);
         left=scale(232);right=area.right-scale(33);height=area.bottom;
         // Owner-drawn children are clipped out of the parent paint. Repaint both
@@ -1963,7 +1929,20 @@ class Manager {
         Json query={{"op","list"},{"kind",kind()},{"filter",filter},{"query",utf8(page().query)},
                     {"offset",page().part*pageSize},{"limit",pageSize}};
         if(!page().id.empty())query["id"]=page().id;
-        send(Task::list,[query=std::move(query),profile=libraryProfile]{return request(query,profile);});
+        send(Task::list,[query=std::move(query),profile=libraryProfile,isClip=clip,id=highlight]{
+            auto data=request(query,profile);
+            if(isClip&&!data.contains("error")){
+                data["history"]=history::status();
+                const auto &rows=data.at("rows");
+                if(!rows.empty()){
+                    auto it=std::find_if(rows.begin(),rows.end(),[&](auto &r){return r.at("id")==id;});
+                    auto &row=it==rows.end()?rows.front():*it;
+                    auto item=request({{"op","get"},{"id",row.at("id")},{"rev",row.at("rev")}},profile);
+                    if(item.contains("row"))data["preview"]=item.at("row");
+                }
+            }
+            return data;
+        });
     }
     void switchPage(bool clipboard,size_t tab,bool forceTab=false,bool shortPhrase=false){
         if(busy&&!loading)return;
@@ -2003,6 +1982,18 @@ class Manager {
             return;
         }
         const bool failed=reply.contains("error");
+        if(result->kind==Task::historyToggle||result->kind==Task::copyText||result->kind==Task::preview){
+            if(libraryProfile!=database()||deferred){refresh();return;}
+            if(failed){setMessage(issue(reply),true);refresh();return;}
+            if(result->kind==Task::historyToggle){
+                recording=reply;
+                setMessage(reply.value("enabled",false)?L"已开启，从下次复制开始记录。":L"已关闭，已有记录仍可查看。");
+                refresh();return;
+            }
+            if(result->kind==Task::preview)preview=reply.at("row");
+            else setMessage(L"已复制，可按 Ctrl+V 粘贴。");
+            layout();return;
+        }
         if(result->kind==Task::list){
             if(deferred){refresh();return;}
             if(libraryProfile!=database()){refresh();return;}
@@ -2010,6 +2001,15 @@ class Manager {
                 ready=false;records=Json::array();setMessage(L"读取本机资料失败，请重试。",true);
             }else{
                 records=reply.at("rows");
+                if(clip){
+                    recording=reply.at("history");
+                    preview=reply.value("preview",Json(nullptr));
+                    highlight=preview.is_object()?preview.value("id",""):"";
+                    localCount=reply.value("localCount",size_t{0});
+                    localPins=reply.value("localPins",size_t{0});
+                    if(!records.empty()&&page().tab==0&&!page().part&&page().query.empty()&&
+                       highlight==records.front().at("id"))newHistory=false;
+                }
                 total=reply.at("total").get<size_t>();count=reply.at("count").get<size_t>();
                 pins=reply.at("pins").get<size_t>();learned=reply.at("learned").get<size_t>();
                 version=reply.at("version").get<uint64_t>();ready=true;
@@ -2867,6 +2867,7 @@ class Manager {
              (dialogWord&&windowText(child(dialog,dlgCode),128)!=originalCode))&&
            MessageBoxW(dialog,L"修改尚未保存。确定放弃此处修改？",L"放弃修改",
                MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;
+        if(historyDirty)PostMessageW(window,history::changed,0,0);
         HWND closing=dialog;
         dialog=nullptr;
         EnableWindow(window,TRUE);
@@ -3005,7 +3006,7 @@ class Manager {
             if(clip){
                 pendingNotice=L"已保存当前文本。";
                 auto sequence=GetClipboardSequenceNumber();
-                send(Task::clipboard,[sequence,profile=libraryProfile]{return saveClipboard(sequence,profile);});
+                send(Task::clipboard,[sequence,profile=libraryProfile]{return history::save(sequence,profile);});
             }else openEdit(nullptr);
             break;
         case retry:refresh();break;
@@ -3017,12 +3018,12 @@ class Manager {
             break;
         case undo:if(!undoToken.empty())mutate(Task::revert,{{"op","undo"},{"token",undoToken}},L"已撤销本次操作。");break;
         case clearRecords:{
-            if(!ready||favoritePage()||snippet||(clip?count:learned)==0)break;
+            if(!ready||favoritePage()||snippet||(clip?localCount:learned)==0)break;
             std::wstring action=clip?L"清空 ":L"清除 ";
-            std::wstring title=action+std::to_wstring(clip?count:learned)+(clip?L" 条临时记录？":L" 条学习记录？");
-            auto details=clip?L"将移除全部临时记录，其中有 "+std::to_wstring(pins)+L" 条已置顶。\n\n收藏与系统剪贴板会保留。此操作无法撤销。":
+            std::wstring title=action+std::to_wstring(clip?localCount:learned)+(clip?L" 条临时记录？":L" 条学习记录？");
+            auto details=clip?L"将移除本机临时记录，其中有 "+std::to_wstring(localPins)+L" 条已置顶。\n\n收藏与系统剪贴板会保留。此操作无法撤销。":
                 L"将清除所有学习记录，包括已置顶的学习词。\n\n保留 "+std::to_wstring(count>=learned?count-learned:0)+L" 个手动词条。此操作不限于搜索结果。";
-            auto query=Json{{"op","clear"},{"kind",clip?"clip":"word"},{"version",version}};
+            auto query=Json{{"op",clip?"history_clear":"clear"},{"kind",clip?"clip":"word"},{"version",version}};
             auto success=clip?L"已清空临时记录，收藏仍在。":L"已清除 "+std::to_wstring(learned)+L" 条学习记录。";
             confirmDialog(std::move(title),std::move(details),[this,query,success=std::move(success)]{
                 mutate(Task::clear,query,success);
@@ -3091,6 +3092,15 @@ class Manager {
             }
             return 0;
         case focusRequest:if(main)followEntry();return 0;
+        case fluent::update:if(main)publishView();return 0;
+        case history::changed:
+            if(main&&clipVisible()){
+                if(dialog||busy){historyDirty=true;return 0;}
+                historyDirty=false;
+                newHistory=!highlight.empty();
+                refresh();
+            }
+            return 0;
         case WM_CREATE:if(main)create();return 0;
         case WM_ERASEBKGND:return 1;
         case WM_PAINT:paint(hwnd);return 0;
@@ -3196,7 +3206,7 @@ class Manager {
             if(main&&w==accountTimer&&!dialog&&!accountBusy&&(account.modern()||account.state()!="unconfigured")&&
                (accountVisited||account.signedIn()||account.state()=="waiting"))accountRequest({{"op","status"}},true);
             return 0;
-        case readyMessage:if(main){complete();if(pendingEntry)PostMessageW(window,focusRequest,0,0);}return 0;
+        case readyMessage:if(main){complete();if(historyDirty&&!busy&&!dialog)PostMessageW(window,history::changed,0,0);if(pendingEntry)PostMessageW(window,focusRequest,0,0);}return 0;
         case accountReadyMessage:if(main){completeAccount();if(pendingEntry)PostMessageW(window,focusRequest,0,0);}return 0;
         case confirmMessage:if(hwnd==dialog&&!dialogEdit)commitDialog();return 0;
         case WM_CLOSE:if(main){
@@ -3211,6 +3221,7 @@ class Manager {
             }else closeDialog(true);return 0;
         case WM_DESTROY:
             if(main){
+                if(fluent::publish)fluent::publish(nullptr,0,0,nullptr);
                 RemovePropW(hwnd,instance::ready);
                 clearRecovery();clearPassword();KillTimer(hwnd,searchTimer);KillTimer(hwnd,expiryTimer);KillTimer(hwnd,updateTimer);KillTimer(hwnd,accountTimer);PostQuitMessage(0);
             }
@@ -3242,7 +3253,14 @@ public:
         page().query=query.substr(0,256);
         if(session.value("general",false))settingsPage=0;
     }
+    static inline Manager *owner=nullptr;
+    int start(){
+        owner=this;
+        fluent::dispatch=[](int id,const wchar_t *value){if(owner)owner->onFluent(id,value);};
+        return fluent::launch([](fluent::Publish){return owner->run();});
+    }
     ~Manager(){
+        owner=nullptr;fluent::dispatch=nullptr;
         for(const char *key:{"code","password"})if(deferredAccount&&deferredAccount->contains(key)&&(*deferredAccount)[key].is_string()){
             auto &secret=(*deferredAccount)[key].get_ref<std::string&>();
             if(!secret.empty())SecureZeroMemory(secret.data(),secret.size());
@@ -3275,6 +3293,9 @@ public:
             if(dialog&&settingsPage==accountPage&&msg.message==WM_KEYDOWN&&msg.wParam==VK_ESCAPE){
                 PostMessageW(dialog,WM_COMMAND,dlgCancel,0);continue;
             }
+            bool islandKey=!dialog&&(settingsPage==0||settingsPage==accountPage||clipVisible())&&
+                msg.message>=WM_KEYFIRST&&msg.message<=WM_KEYLAST&&msg.hwnd&&GetDlgCtrlID(msg.hwnd)<=0;
+            if(islandKey){TranslateMessage(&msg);DispatchMessageW(&msg);continue;}
             if(!dialog&&settingsPage==accountPage&&authKey(msg))continue;
             if(!dialog&&settingsPage==accountPage&&msg.message==WM_KEYDOWN&&msg.wParam==VK_RETURN){
                 auto focus=GetFocus();
@@ -3304,7 +3325,7 @@ int runManager(bool clipboard,const std::wstring &query,const Json &session,HAND
         instance::Gate gate;
         const int result=gate.enter(managerClass,handoff);
         if(result<=0)return result==0?0:1;
-        return Manager(clipboard,query,session).run();
+        return Manager(clipboard,query,session).start();
     }catch(...){return 1;}
 }
 }
