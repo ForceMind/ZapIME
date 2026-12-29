@@ -90,7 +90,11 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-host
     Set-ManagerManifest "$Stage/ZapIMEFluentProbe.exe"
     try {
         & "$Stage/ZapIMEFluentProbe.exe"
-        if ($LASTEXITCODE) { throw ("Fluent native probe failed 0x{0:X8}" -f $LASTEXITCODE) }
+        if ($LASTEXITCODE) {
+            $failure = $LASTEXITCODE
+            & "$Stage/ZapIMEFluentProbe.exe" --diagnose
+            throw ("Fluent native probe failed 0x{0:X8}" -f $failure)
+        }
     }
     finally {
         $trace = Join-Path ([IO.Path]::GetTempPath()) "zapime-ui-$env:GITHUB_RUN_ID.log"
