@@ -119,7 +119,7 @@ inline int run(){
         FILETIME ft{};GetSystemTimeAsFileTime(&ft);
         const uint64_t now=(((uint64_t(ft.dwHighDateTime)<<32)|ft.dwLowDateTime)-116444736000000000ULL)/10000;
         if(text.empty()||text.find(L'\0')!=text.npos||(expires&&expires<=now)){fail(L"记录已失效，未粘贴");return;}
-        if(!origin.current())return;
+        if(!origin.current()||!zaplib::history::availableDesktop())return;
         DWORD_PTR value=0;
         if(!origin.send(EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(text.c_str()),value)||
            !origin.send(WM_GETTEXTLENGTH,0,0,value)||value!=origin.length+text.size())
@@ -147,7 +147,7 @@ inline int run(){
         if(popup.activeList()){popup.close();restore();return;}
         popup.close();
         origin={};
-        if(!origin.identify()||origin.route(bound))return;
+        if(!zaplib::history::availableDesktop()||!origin.identify()||origin.route(bound))return;
         if(!origin.eligible()) {
             popup.message(origin.field,origin.anchor,L"此处无法安全粘贴");
             return;

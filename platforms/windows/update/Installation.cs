@@ -35,6 +35,7 @@ namespace ZapIME
         private const string PriorPaste = "2db710c";
         private const string PriorBrowser = "93e5702";
         private const string PriorS7 = "3d23ff0";
+        private const string PriorHistory = "e408dd2";
         private const string PriorWinUI = "28e488b";
         private const string PriorKeypad = "8fca44f";
         private const string PriorBlue = "83f7078";
@@ -716,8 +717,11 @@ namespace ZapIME
             // All three retained directories received the same primary/fallback
             // pair during the verified 8e6ee92 upgrade.
             string id = Path.GetFileName(dir);
+            // Exact e408dd2 / 28e488b pointer on the nine bridged installations.
+            if (id != PriorHistory && CompatibleLegacy(dir) &&
+                hash == "d7f9a84c5ac63c7b4ea72a154d44b29c137ebb70e5822f37879ff5691f29b023") return true;
             // Verified 28e488b primary and 8fca44f fallback on eight retained hosts.
-            if (id != PriorWinUI && CompatibleLegacy(dir) &&
+            if (id != PriorHistory && id != PriorWinUI && CompatibleLegacy(dir) &&
                 hash == "2839bc19416c0edcfe28b563126bb9b83a1a43e67803e4c1817e433c6c18a028") return true;
             // Exact shared pointer written to the seven retained hosts by 8fca44f.
             if ((id == PriorBlue || id == PriorConsent || id == PriorSingleton || id == PriorCenter ||
@@ -799,6 +803,11 @@ namespace ZapIME
                 manifestHash = "dd9b020947c90e239b9696c21333a5e17c6b2cd979a1fc7bce5c67ab13d6ed04";
                 setupHash = "9de02eca02b130a1cf77cbf4bc230f25302257a447403a694384fde00f8ef762";
             }
+            if (Path.GetFileName(dir) == PriorHistory)
+            {
+                manifestHash = "6beb900d7f6ff45adfd7d3059dc083713d6af9264c2cba71723f341921da0f18";
+                setupHash = "96336516384d4e6afbbaf855d094c76ebca4dffd9ac36e01e3461e3833da2571";
+            }
             if (Path.GetFileName(dir) == PriorWinUI)
             {
                 manifestHash = "28df37e0fed2f6ff777e553ba2d2ca2d7350d5f777df57c42c8c6b8c74287721";
@@ -845,13 +854,13 @@ namespace ZapIME
                         throw new CryptographicException("原 S7 安装文件已经变化，无法升级。");
             }
             if (!retainedS7) TransferMaintenance(dir, null, null);
-            else if (Path.GetFileName(dir) != PriorKeypad && Path.GetFileName(dir) != PriorS7 && Path.GetFileName(dir) != PriorRegistration &&
+            else if (Path.GetFileName(dir) != PriorWinUI && Path.GetFileName(dir) != PriorKeypad && Path.GetFileName(dir) != PriorS7 && Path.GetFileName(dir) != PriorRegistration &&
                      Path.GetFileName(dir) != PriorBlue && Path.GetFileName(dir) != PriorConsent && Path.GetFileName(dir) != PriorSingleton && Path.GetFileName(dir) != PriorCenter && Path.GetFileName(dir) != PriorManager) throw new IOException("旧目录不属于兼容版本。");
         }
 
         private static bool CompatibleLegacy(string dir)
         {
-            return Path.GetFileName(dir) == PriorWinUI || Path.GetFileName(dir) == PriorKeypad || Path.GetFileName(dir) == PriorBlue || Path.GetFileName(dir) == PriorConsent || Path.GetFileName(dir) == PriorSingleton || Path.GetFileName(dir) == PriorCenter || Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
+            return Path.GetFileName(dir) == PriorHistory || Path.GetFileName(dir) == PriorWinUI || Path.GetFileName(dir) == PriorKeypad || Path.GetFileName(dir) == PriorBlue || Path.GetFileName(dir) == PriorConsent || Path.GetFileName(dir) == PriorSingleton || Path.GetFileName(dir) == PriorCenter || Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
         }
 
         private static void SwapPointer(string path, string expected, string value)
@@ -923,6 +932,9 @@ namespace ZapIME
 
         internal static string PrepareManagedFixture()
         {
+            // The synthetic downgrade renames this folder. Stop the verified
+            // resident processes first, as a real uninstall would.
+            StopHistory();
             string dir = ProgramDirectory(), old = Path.Combine(BaseDirectory(), PriorRegistration);
             RemoveStartShortcut(dir);
             Directory.Move(dir, old);
@@ -1028,7 +1040,7 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent, PriorBlue, PriorKeypad, PriorWinUI })
+            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent, PriorBlue, PriorKeypad, PriorWinUI, PriorHistory })
             {
                 string ranked = Path.Combine(BaseDirectory(), id);
                 if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
@@ -1139,7 +1151,9 @@ namespace ZapIME
                         });
                     }
                     BridgeLegacy(previous, target, undo);
-                    string[] retained = Path.GetFileName(previous) == PriorWinUI
+                    string[] retained = Path.GetFileName(previous) == PriorHistory
+                        ? new[] { PriorWinUI, PriorKeypad, PriorBlue, PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorWinUI
                         ? new[] { PriorKeypad, PriorBlue, PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
                         : Path.GetFileName(previous) == PriorKeypad
                         ? new[] { PriorBlue, PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }

@@ -396,6 +396,8 @@ private:
 
 } // namespace
 
+bool availableDesktop() noexcept { return sessionUnlocked() && inputDesktop(); }
+
 Json status() {
     try {
         auto stored=consent();

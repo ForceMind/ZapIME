@@ -142,6 +142,7 @@ def main():
             or "PASS S7 native server address page and disabled login before detection" not in lines
             or "PASS W8 native short phrase add and database readback" not in lines
             or "PASS candidate keyboard and mouse pages, stale clicks, selection and blur" not in lines
+            or "PASS global shortcut without TIP or recording, full preview, stale caret, direct insert, unchanged clipboard" not in lines
             or "PASS independent clipboard: login, duplicate launch, no backfill, capture without UI or TIP, opt-out exit" not in lines
             or "PASS temporary Chinese user-language fixture restored and verified" not in output):
         raise SystemExit("TSF profile registration/activation/cleanup failed; inspect raw profile-probe.log")

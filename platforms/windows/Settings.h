@@ -41,6 +41,12 @@ inline bool validChord(int code){
 inline UINT modifiers(int code){
     return (code&0x100?MOD_CONTROL:0)|(code&0x200?MOD_SHIFT:0)|(code&0x400?MOD_ALT:0)|MOD_NOREPEAT;
 }
+inline bool available(int code){
+    constexpr int probe=0x3832;
+    if(!validChord(code)||!RegisterHotKey(nullptr,probe,modifiers(code),code&255))return false;
+    UnregisterHotKey(nullptr,probe);
+    return true;
+}
 inline constexpr wchar_t shortcutConflict[]=L"Local\\ZapIME.Quick.Conflict.v1";
 inline std::wstring keyName(int code){
     std::wstring text;

@@ -43,7 +43,7 @@ struct Dialog {
     HWND hwnd = nullptr;
     HFONT font = nullptr;
     HBRUSH brush = nullptr;
-    enum class Check { empty, reserved, conflict, valid };
+    enum class Check { empty, reserved, conflict, occupied, valid };
     Check check = Check::empty;
 
     Dialog(Field option,int old,int conflicting,bool night)
@@ -225,6 +225,7 @@ struct Dialog {
         const wchar_t *hint = L"按 Esc 可取消修改。";
         if(check == Check::valid) hint = L"可以保存这组快捷键。";
         if(check == Check::reserved) hint = L"这组按键不能使用，请换一组。";
+        if(check == Check::occupied) hint = L"组合键已被占用，请换一组。原快捷键仍可用。";
         if(check == Check::conflict) {
             hint = field == Field::marks ? L"已用于「打开快捷浮窗」，请换一组。"
                                          : L"已用于「切换中英文标点」，请换一组。";
@@ -249,6 +250,8 @@ struct Dialog {
         const int value = chord(key);
         if(!validChord(value)) setRecorderStatus(Check::reserved);
         else if(value == other) setRecorderStatus(Check::conflict,value);
+        else if(field==Field::clip && value!=original && !zapset::available(value))
+            setRecorderStatus(Check::occupied,value);
         else setRecorderStatus(Check::valid,value);
     }
 
@@ -367,7 +370,7 @@ struct Dialog {
         const bool capture = item.CtlID == recorder;
         const bool disabled = (item.itemState & ODS_DISABLED) != 0;
         const bool primary = !disabled && item.CtlID == IDOK;
-        const bool error = capture && (check == Check::conflict || check == Check::reserved);
+        const bool error = capture && (check == Check::conflict || check == Check::reserved || check == Check::occupied);
         auto border = error ? issue() : outline();
         auto fill = primary ? accent() : background();
         COLORREF text = disabled ? subtle() : ink();
@@ -421,7 +424,7 @@ struct Dialog {
             int id = cmd == WM_CTLCOLORDLG ? 0 : GetDlgCtrlID(reinterpret_cast<HWND>(data));
             COLORREF text = ink();
             if(id == fuzzyCount) text = accent();
-            if(id == feedback) text = check == Check::conflict || check == Check::reserved ? issue() : subtle();
+            if(id == feedback) text = check == Check::conflict || check == Check::reserved || check == Check::occupied ? issue() : subtle();
             SetBkColor(hdc,background());
             SetTextColor(hdc,text);
             return reinterpret_cast<INT_PTR>(brush ? brush : GetSysColorBrush(COLOR_WINDOW));

@@ -230,10 +230,14 @@ namespace ZapIME
                 box.Focus();
                 box.Select(1,0);
                 PumpUntil(()=>box.Focused && GetForegroundWindow()==form.Handle,"editor focus");
-                Action open=delegate {
+                Console.WriteLine("global_recall step=synthetic_editor");
+                Action chord=delegate {
                     Require(box.Focused && GetForegroundWindow()==form.Handle,"synthetic editor only");
                     Stroke(0xA2,false);Stroke(0xA0,false);Stroke(0xBA,false);
                     Stroke(0xBA,true);Stroke(0xA0,true);Stroke(0xA2,true);
+                };
+                Action open=delegate {
+                    chord();
                     PumpUntil(delegate {
                         var popup=FindWindow("ZapIME.QuickClipboard",null);
                         return popup!=IntPtr.Zero && GetForegroundWindow()==popup &&
@@ -241,14 +245,24 @@ namespace ZapIME
                     },"open with recording disabled and preview");
                 };
                 open();
+                Console.WriteLine("global_recall step=preview");
                 box.Select(0,0);
                 Stroke(13,false);Stroke(13,true);
                 PumpUntil(()=>box.Focused&&GetForegroundWindow()==form.Handle,"restore after changed selection");
                 Require(box.Text=="A|B","no stale write");
+                Console.WriteLine("global_recall step=stale_caret_refused");
                 box.Select(1,0);
                 open();
                 Stroke(13,false);Stroke(13,true);
                 PumpUntil(()=>box.Focused&&box.Text=="A合成独立记录样本|B","exact caret and single insert");
+                box.PasswordChar='*';
+                box.Select(1,0);
+                chord();
+                PumpUntil(delegate {
+                    var h=FindWindow("ZapIME.QuickClipboard",null);
+                    return h!=IntPtr.Zero && GetProp(h,"ZapIME.EditorPID")!=IntPtr.Zero && box.Focused &&
+                        GetProp(h,"ZapIME.ClipboardRows")==IntPtr.Zero && GetProp(h,"ZapIME.ClipboardPreview")==IntPtr.Zero;
+                },"password field refused before list");
                 Require(System.Windows.Forms.Clipboard.GetText()=="关闭后的合成文字","system clipboard unchanged");
                 form.Close();
             }
@@ -327,8 +341,14 @@ namespace ZapIME
                       StandardErrorEncoding = System.Text.Encoding.UTF8 };
                 using (var process = Process.Start(setup))
                 {
+                    // A verified resident host may inherit the writer. On success the
+                    // setup exit code is final, even while that process stays alive.
+                    var errors=process.StandardError.ReadToEndAsync();
                     Require(process.WaitForExit(30000), "setup timed out");
-                    Require(process.ExitCode == 0, "setup failed " + process.StandardError.ReadToEnd());
+                    if(process.ExitCode!=0)
+                        throw new Exception("setup failed " + process.ExitCode + " " +
+                            (errors.Wait(500)?errors.Result:"error stream still held by a child"));
+                    Console.WriteLine("PASS W7 setup process completed while hotkey host resident");
                 }
                 string dir = Program.Home;
                 CheckMaintenance(true);

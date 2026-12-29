@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "ClipboardHistory.h"
+#include <wtsapi32.h>
 
 #include "CandidateBar.h"
 #include "Library.h"
@@ -19,8 +21,8 @@ class QuickClipboard {
     using Json = zapipc::Json;
 
     enum class State { closed, list, message };
-    enum class Job { list, preview, paste, search };
-    enum Hit { none = -1, searchBox, clearSearch, mode, manage, dismiss, paste, retry, firstTab, firstRow = 10, firstCandidate = 30 };
+    enum class Job { list, preview, paste, search, change };
+    enum Hit { none = -1, searchBox, clearSearch, mode, manage, dismiss, paste, retry, firstTab, firstRow = 10, pinQuick=21, starQuick, saveStar, cancelStar, firstCandidate = 30 };
 
     struct Work {
         Job type;
@@ -185,12 +187,15 @@ class QuickClipboard {
     std::vector<Entry> entries;
     int selected = -1, first = 0, offset = 0, total = 0, pressed = none, hovered = none;
     bool searchBusy = false, listBusy = false, pasteBusy = false, listError = false;
-    bool selectOnLoad = false, standalone = false, shiftAlone = false;
+    bool selectOnLoad = false, standalone = false, shiftAlone = false, watchingLock = false;
+    bool confirmAfterPreview = false, askStar = false;
+    std::string changeLabel, keepId;
     std::wstring preview;
     bool previewBusy = false, previewFailed = false;
     uint64_t selection = 0, firstClick = 0;
     int scroll = 0, maxScroll = 0;
     void loadPreview() {
+        confirmAfterPreview = askStar = false;
         ++selection;
         preview.clear();
         scroll = maxScroll = 0;
@@ -214,6 +219,7 @@ class QuickClipboard {
             return;
         }
         preview = zaplib::wide(row->at("text").get<std::string>());
+        if(std::exchange(confirmAfterPreview,false))confirm();
     }
     std::string fallbackAscii, pendingSuffix, pendingId;
     uint64_t pendingRevision = 0;
@@ -312,11 +318,13 @@ class QuickClipboard {
     }
 
     void confirm() {
-        if(searchBusy || listBusy || pasteBusy || !reading.empty() || selected < 0) return;
+        if(searchBusy || listBusy || pasteBusy || askStar || !reading.empty() || selected < 0) return;
         if(!sameTarget()) {
             finish({{"kind","close"}});
             return;
         }
+        if(previewBusy){confirmAfterPreview=true;return;}
+        if(previewFailed||preview.empty())return;
         const auto &entry = entries[static_cast<size_t>(selected)];
         if(!active(entry)) {
             status = L"记录已过期，请重新选择";
@@ -328,6 +336,30 @@ class QuickClipboard {
             pendingId = entry.id;
             pendingRevision = entry.revision;
         } else status = L"读取暂时繁忙，请重试";
+    }
+    void changeEntry(bool star) {
+        if(tab==2 || selected<0 || !reading.empty() || preview.empty() || !sameTarget())return;
+        const auto &entry=entries.at(selected);
+        if(star && entry.favorite){changeTab(2);return;}
+        if(star && !askStar){askStar=true;return;}
+        askStar=false;
+        if(!active(entry)){requestList(0,false);return;}
+        Json op={{"op",star?"favorite":"pin"},{"id",entry.id},{"rev",entry.revision}};
+        if(!star)op["pinned"]=!entry.pinned;
+        pasteBusy=worker.post({Job::change,session,selection,std::move(op),profile});
+        if(pasteBusy){
+            changeLabel=star?"favorite":(entry.pinned?"unpin":"pin");
+            keepId=entry.id;
+        }else status=L"暂时繁忙，请重试";
+    }
+    void onChange(const Result &result){
+        pasteBusy=false;
+        if(result.value.value("error","")=="account_changed"){finish({{"kind","close"}});return;}
+        const auto action=std::exchange(changeLabel,{});
+        if(result.value.contains("error")){
+            keepId.clear();status=L"记录不可用，请重新选择";
+        }else status=action=="favorite"?L"已另存到收藏":action=="pin"?L"已置顶，到期时间不变":L"已取消置顶";
+        requestList(offset,false,true);
     }
     void selectChoice(size_t index) {
         if(index >= candidates.size()) return;
@@ -351,12 +383,17 @@ class QuickClipboard {
         if(selected >= first + visibleRows) first = selected - visibleRows + 1;
     }
     void input(const Key &key) {
+        if(askStar){
+            if(key.vk==VK_ESCAPE)askStar=false;
+            else if(key.vk==VK_RETURN)changeEntry(true);
+            return;
+        }
         if(key.vk == VK_ESCAPE) {
             if(reading.empty()) finish({{"kind","close"}});
             else engine({{"op","reset"}});
             return;
         }
-        if(pasteBusy) return;
+        if(pasteBusy || confirmAfterPreview) return;
 
         if(!reading.empty()) {
             if(key.vk == VK_RETURN) {
@@ -437,7 +474,11 @@ class QuickClipboard {
             requestList(0, false);
             return;
         }
-        if(!entries.empty() && (selectOnLoad || first > 0)) {
+        if(!keepId.empty()){
+            for(size_t i=0;i<entries.size();++i)if(entries[i].id==keepId)selected=static_cast<int>(i);
+            first=std::max(0,selected-visibleRows+1);
+            keepId.clear();
+        }else if(!entries.empty() && (selectOnLoad || first > 0)) {
             selected = std::min(first + (first ? visibleRows - 1 : 0), static_cast<int>(entries.size()) - 1);
         }
         loadPreview();
@@ -498,6 +539,9 @@ class QuickClipboard {
             finish({{"kind","close"}});
             return;
         }
+        if(!zaplib::history::availableDesktop()||zaplib::wide(row->at("text").get<std::string>())!=preview){
+            finish({{"kind","close"}});return;
+        }
         finish({{"kind","paste"}, {"id",row->at("id")}, {"rev",row->at("rev")},
                 {"text",row->at("text")}, {"expires",expires}});
     }
@@ -520,6 +564,7 @@ class QuickClipboard {
             switch(result.type) {
             case Job::list: onList(result); break;
             case Job::preview: onPreview(result); break;
+            case Job::change: onChange(result); break;
             case Job::search: onSearch(result.value); break;
             case Job::paste: onPaste(result.value); break;
             }
@@ -547,6 +592,10 @@ class QuickClipboard {
         case manage: return rect(w-119,10,62,33);
         case dismiss: return rect(w-51,10,35,33);
         case paste: return rect(w-132,394,116,36);
+        case pinQuick: return rect(w-94,64,34,32);
+        case starQuick: return rect(w-54,64,34,32);
+        case saveStar: return rect(w-126,265,104,35);
+        case cancelStar: return rect(w-211,265,75,35);
         case retry: return rect(15,184,w-30,38);
         default: break;
         }
@@ -747,8 +796,23 @@ class QuickClipboard {
             }
             const int x = split()+20, span = w-x-22;
             fill(dc,rect(split(),71,1,292),palette.border);
-            label(dc,rect(x,64,span,30),L"内容预览",normal.value,palette.number);
-            if(selected >= 0) {
+            label(dc,rect(x,64,span-70,30),L"纯文本",normal.value,palette.number);
+            if(selected>=0 && tab!=2 && !preview.empty() && !askStar){
+                auto &item=entries.at(selected);
+                if(hovered==pinQuick||item.pinned)rounding(dc,control(pinQuick),palette.hover,palette.hover);
+                pin(dc,w-77,79,item.pinned?palette.accent:palette.number);
+                if(hovered==starQuick)rounding(dc,control(starQuick),palette.hover,palette.hover);
+                label(dc,control(starQuick),item.favorite?L"★":L"☆",title.value,
+                      item.favorite?palette.accent:palette.number,DT_CENTER);
+            }
+            if(askStar){
+                label(dc,rect(x,115,span,32),L"另存为长期收藏？",normal.value,palette.fg);
+                label(dc,rect(x,158,span,30),L"开启收藏同步时会上传此副本，",detailFont.value,palette.number);
+                label(dc,rect(x,189,span,30),L"授权管理员可查看。",detailFont.value,palette.number);
+                rounding(dc,control(saveStar),palette.accent,palette.accent);
+                label(dc,control(saveStar),L"确认收藏",normal.value,palette.selected,DT_CENTER);
+                label(dc,control(cancelStar),L"取消",normal.value,palette.fg,DT_CENTER);
+            }else if(selected >= 0) {
                 auto &entry = entries.at(selected);
                 auto box = rect(x,110,span-6,212);
                 auto measure = box;
@@ -780,9 +844,11 @@ class QuickClipboard {
             const int index = selected >= 0 ? selected : first;
             footer += L"  ·  " + std::to_wstring(offset+index+1) + L" / " + std::to_wstring(total);
         }
-        if(pasteBusy) footer = L"正在核对记录";
+        if(askStar)footer=L"Enter 确认收藏    Esc 取消";
+        else if(!changeLabel.empty())footer=L"正在保存…";
+        else if(pasteBusy || confirmAfterPreview) footer = L"正在核对记录";
         label(dc,rect(17,394,w-155,36),footer,detailFont.value,palette.number);
-        const bool canPaste = selected >= 0 && reading.empty() && !searchBusy && !listBusy && !pasteBusy;
+        const bool canPaste = !askStar && selected >= 0 && !preview.empty() && !previewBusy && reading.empty() && !searchBusy && !listBusy && !pasteBusy;
         rounding(dc,control(paste),canPaste ? palette.accent : palette.disabled,canPaste ? palette.accent : palette.disabled);
         label(dc,control(paste),L"粘贴  ↵",normal.value,canPaste?palette.selected:palette.number,DT_CENTER);
     }
@@ -829,6 +895,17 @@ class QuickClipboard {
         point.x -= margin;
         point.y -= margin;
         if(state != State::list) return none;
+        if(askStar){
+            for(int id : {cancelStar,saveStar,dismiss}){
+                auto bounds=control(id);if(PtInRect(&bounds,point))return id;
+            }
+            return none;
+        }
+        if(selected>=0&&tab!=2&&reading.empty()&&!preview.empty()){
+            for(int id : {pinQuick,starQuick}){
+                auto bounds=control(id);if(PtInRect(&bounds,point))return id;
+            }
+        }
         for(int id : {clearSearch,mode,searchBox,manage,dismiss,paste}) {
             if(id == clearSearch && query.empty() && reading.empty()) continue;
             auto bounds = control(id);
@@ -869,11 +946,14 @@ class QuickClipboard {
             finish({{"kind","manageClip"}});
             return;
         }
-        if(searchBusy || pasteBusy || !sameTarget()) return;
+        if(searchBusy || pasteBusy || confirmAfterPreview || !sameTarget()) return;
         switch(item) {
         case clearSearch: clearQuery(); break;
         case mode: if(reading.empty() && !searchBroken) chinese = !chinese; break;
         case paste: confirm(); break;
+        case pinQuick: changeEntry(false); break;
+        case starQuick: case saveStar: changeEntry(true); break;
+        case cancelStar: askStar=false; break;
         case retry: requestList(); break;
         case firstTab: case firstTab+1: case firstTab+2: changeTab(static_cast<unsigned>(item-firstTab)); break;
         default:
@@ -947,7 +1027,7 @@ class QuickClipboard {
             return 0;
         }
         case WM_MOUSEWHEEL:
-            if(state == State::list && reading.empty() && !pasteBusy && !searchBusy) {
+            if(state == State::list && !askStar && reading.empty() && !pasteBusy && !confirmAfterPreview && !searchBusy) {
                 const int step = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1;
                 if(GET_X_LPARAM(lp) - board.left > s(split())) scroll = std::clamp(scroll + step*s(48),0,maxScroll);
                 else moveSelection(step);
@@ -957,6 +1037,10 @@ class QuickClipboard {
         case WM_TIMER:
             if(wp == timer) tick();
             return 0;
+        case WM_WTSSESSION_CHANGE:
+            if(wp!=WTS_SESSION_LOCK && wp!=WTS_CONSOLE_DISCONNECT && wp!=WTS_REMOTE_DISCONNECT &&
+               wp!=WTS_SESSION_LOGOFF)return 0;
+            [[fallthrough]];
         case WM_DISPLAYCHANGE: case WM_DPICHANGED:
             if(state == State::list) finish({{"kind","close"}});
             else close();
@@ -1061,7 +1145,8 @@ public:
     void open(HWND target, RECT anchor, const Json &privateEngineConfig,bool global = false) {
         close();
         standalone = global;
-        if(!show(target,anchor,State::list)) {
+        if(!zaplib::history::availableDesktop()||!show(target,anchor,State::list)||
+           !(watchingLock=WTSRegisterSessionNotification(window,NOTIFY_FOR_THIS_SESSION)!=FALSE)) {
             finish({{"kind","close"}});
             return;
         }
@@ -1090,9 +1175,12 @@ public:
         }
     }
     void close() {
+        const bool returning=standalone&&state==State::list&&ownsFocus();
         state = State::closed;
         if(window) {
+            if(watchingLock){WTSUnRegisterSessionNotification(window);watchingLock=false;}
             KillTimer(window,timer);
+            if(returning&&IsWindow(editor)&&ownsFocus())SetForegroundWindow(GetAncestor(editor,GA_ROOT));
             ShowWindow(window,SW_HIDE);
             properties();
         }
@@ -1107,7 +1195,7 @@ public:
         profile.clear();
         fallbackAscii.clear();
         pendingSuffix.clear();
-        pendingId.clear();
+        pendingId.clear();keepId.clear();changeLabel.clear();
         pendingRevision = 0;
         keys.clear();
         forgetResults();

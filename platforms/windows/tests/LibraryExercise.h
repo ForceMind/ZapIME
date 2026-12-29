@@ -435,7 +435,8 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     };
     open();key(VK_DOWN);
     wait([&]{return prop(quick(),L"ZapIME.ClipboardSelected")==2&&prop(quick(),L"ZapIME.ClipboardPreview");},"second_preview");
-    key(VK_TAB);wait(ready,"switch_group");
+    key(VK_TAB);
+    wait([&]{return ready()&&prop(quick(),L"ZapIME.ClipboardRows")==1&&!prop(quick(),L"ZapIME.ClipboardPreview");},"switch_group");
     key(VK_ESCAPE);wait([&]{return !quick();},"dismiss_preview");
     expect(body()==prefix,"preview_wrote");
     open();type("NIHAO");

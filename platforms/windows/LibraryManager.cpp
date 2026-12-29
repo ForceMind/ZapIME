@@ -1656,12 +1656,7 @@ class Manager {
         if(!settingsKnown||busy)return;
         retryDraft=draft;
         beginSettings(Task::settingsSave,[draft,old=settings.clip]{
-            if(draft.clip != old){
-                constexpr int probe = 0x3832;
-                if(!RegisterHotKey(nullptr,probe,zapset::modifiers(draft.clip),draft.clip&255))
-                    return Json{{"error","occupied"}};
-                UnregisterHotKey(nullptr,probe);
-            }
+            if(draft.clip!=old&&!zapset::available(draft.clip))return Json{{"error","occupied"}};
             return zapset::save(draft);
         });
     }

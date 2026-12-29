@@ -5,6 +5,7 @@
 namespace zaplib::history {
 
 constexpr UINT changed=WM_APP+198;
+bool availableDesktop() noexcept;
 
 // Call from a manager worker. Only enable() changes the opt-in.
 Json status();
