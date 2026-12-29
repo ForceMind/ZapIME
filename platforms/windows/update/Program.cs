@@ -31,6 +31,7 @@ namespace ZapIME
         internal static void StartWatcher()
         {
             if (Configured) Start(Path.Combine(Home, "ZapIMESetup.exe"), "--watch");
+            else Installation.StartHistory(Home);
         }
         static void Watch(Updates updates)
         {
@@ -119,6 +120,7 @@ namespace ZapIME
                 {
                     case "--account": ZapIMEAccount.AccountServer.Run(); break;
                     case "--watch":
+                        Installation.StartHistory(Home);
                         if (Installation.AccountConfigured(Home))
                             Start(Path.Combine(Home, "ZapIMESetup.exe"), "--account");
                         Watch(updates); break;

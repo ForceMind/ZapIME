@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // View model and commands for the three WinUI pages. The existing settings,
 // account and record controllers remain the owners of transactions and drafts.
-    history::Monitor clipboardMonitor;
     Json preview=nullptr,recording=Json::object();
     uint64_t secretEpoch=0,profileEpoch=0;
     size_t localCount=0,localPins=0;
@@ -103,7 +102,7 @@
         if(id==500){
             if(recording.value("enabled",false))toggleHistory(false);
             else confirmDialog(L"开启剪贴板自动记录？",
-                L"闪电运行时记录新复制的纯文字，关闭设置后仍记录。只保存在本机，7 天到期。\n\n会跳过带敏感标记的内容和疑似验证码，无法识别所有秘密。可随时关闭并清空。",
+                L"登录 Windows 后自动启动，关闭设置或切换输入法仍记录新复制的纯文字。只保存在本机，7 天到期。\n\n会跳过带敏感标记的内容和疑似验证码，无法识别所有秘密。可随时关闭并清空。",
                 [this]{toggleHistory(true);});
             return;
         }

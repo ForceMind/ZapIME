@@ -210,7 +210,7 @@ internal sealed partial class Surface
             info.Children.Add(Text("保留时间",17,Ink,true));info.Children.Add(Text("临时记录保留 7 天，置顶不续期。收藏为独立副本。",15,Gray));
             info.Children.Add(Text("隐私保护",17,Ink,true));
             info.Children.Add(Text("仅记录纯文字。跳过敏感标记、疑似验证码和超过 8192 个 UTF-16 单元的内容。无法识别所有秘密，请勿复制口令。",15,Gray));
-            info.Children.Add(Text("仅在闪电运行时记录。关闭设置窗口仍可记录，停用期间不会补录。",15,Gray));
+            info.Children.Add(Text("登录 Windows 后自动启动。关闭设置、切换输入法仍会记录，停用期间不补录。",15,Gray));
             var n=Num(data,"localCount");
             var clear=ButtonOf("清空本机临时记录…",()=>Send(502),false,Red);clear.IsEnabled=n>0;
             info.Children.Add(Pair(Text("本机临时记录  "+n+" 条"),clear));head.Children.Add(Card(info));return;

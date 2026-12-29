@@ -402,6 +402,12 @@ public:
 int wmain(int argc,wchar_t **argv){
     try{
         const std::wstring mode=argc>1?argv[1]:L"";
+        if(argc==2&&mode==L"--clipboard-history"){
+            // Reject loose builds, stale paths and unverified hosts. Never route to a settings window.
+            if(routeManager(true))return 2;
+            ImmDisableIME(static_cast<DWORD>(-1));
+            return zaplib::history::runBackground();
+        }
         if(argc==2&&(mode==L"--settings"||mode==L"--settings-current")){
             if(routeManager(mode==L"--settings-current"))return 0;
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -436,7 +442,6 @@ int wmain(int argc,wchar_t **argv){
         if(!host.open(fs::path(path).parent_path()))return 3;
         frame.write({{"image",fs::path(path).filename().u8string()}});
         frame.ready=1;SetEvent(reply.h);
-        zaplib::history::Monitor clipboardHistory;
         HANDLE events[]={stop.h,request.h,settings.updated.h};
         uint32_t serial=0;
         for(;;){

@@ -159,6 +159,80 @@ namespace ZapIME
                 Require(u.Load().status == "invalid" && File.ReadAllText(file) == old, "downgrade after rollback");
             });
         }
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_open16([MarshalAs(UnmanagedType.LPWStr)]string path, out IntPtr db);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_prepare16_v2(IntPtr db, [MarshalAs(UnmanagedType.LPWStr)]string sql, int n, out IntPtr stmt, IntPtr tail);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_step(IntPtr stmt);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_column_int(IntPtr stmt, int col);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_finalize(IntPtr stmt);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_close(IntPtr db);
+
+        static bool CapturedOnce(string path)
+        {
+            if (!File.Exists(path)) return false;
+            IntPtr db = IntPtr.Zero, stmt = IntPtr.Zero;
+            try
+            {
+                return sqlite3_open16(path, out db) == 0 &&
+                    sqlite3_prepare16_v2(db, "SELECT count(*),sum(text='合成独立记录样本') FROM library_local_history",
+                        -1, out stmt, IntPtr.Zero) == 0 && sqlite3_step(stmt) == 100 &&
+                    sqlite3_column_int(stmt, 0) == 1 && sqlite3_column_int(stmt, 1) == 1;
+            }
+            finally
+            {
+                if (stmt != IntPtr.Zero) sqlite3_finalize(stmt);
+                if (db != IntPtr.Zero) sqlite3_close(db);
+            }
+        }
+
+        static bool HistoryAlive()
+        {
+            System.Threading.EventWaitHandle stop;
+            if (!System.Threading.EventWaitHandle.TryOpenExisting(Installation.HistoryStop, out stop)) return false;
+            stop.Dispose();
+            return true;
+        }
+
+        static void LoginHistory(string dir, string data)
+        {
+            // Only called inside the hosted-runner + empty profile gate, without a manager or TIP worker.
+            string folder = Path.Combine(data, "settings"), db = Path.Combine(data, "library.sqlite3");
+            string pref = Path.Combine(folder, "clipboard-history.json");
+            Require(!File.Exists(pref) && !File.Exists(db) && !HistoryAlive(), "default off");
+            Directory.CreateDirectory(folder);
+            string exe = Path.Combine(dir, "ZapIMESetup.exe");
+            Require((string)Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run",
+                "ZapIMEUpdate", null) == "\"" + exe + "\" --watch", "login command");
+            System.Windows.Forms.Clipboard.SetText("不补录的合成文字");
+            File.WriteAllText(pref, "{\"enabled\":true,\"revision\":1}");
+            try
+            {
+                using (var child = Process.Start(new ProcessStartInfo(exe, "--watch") { UseShellExecute = false }))
+                    Require(child.WaitForExit(10000) && child.ExitCode == 0, "unconfigured login entry");
+                Require(System.Threading.SpinWait.SpinUntil(HistoryAlive, 5000), "independent history process");
+                Installation.StartHistory(dir);
+                System.Threading.Thread.Sleep(900);
+                Require(HistoryAlive() && !File.Exists(db), "no backfill on login");
+                System.Windows.Forms.Clipboard.SetText("合成独立记录样本");
+                Require(System.Threading.SpinWait.SpinUntil(() => CapturedOnce(db), 5000), "capture without editor or manager");
+            }
+            finally
+            {
+                File.WriteAllText(pref, "{\"enabled\":false,\"revision\":2}");
+                ZapIMEAccount.AccountServer.Stop();
+            }
+            Require(System.Threading.SpinWait.SpinUntil(() => !HistoryAlive(), 5000), "history process exited on opt-out");
+            System.Windows.Forms.Clipboard.SetText("关闭后的合成文字");
+            System.Threading.Thread.Sleep(300);
+            Require(CapturedOnce(db), "no capture after opt-out");
+            Console.WriteLine("PASS independent clipboard: login, duplicate launch, no backfill, capture without UI or TIP, opt-out exit");
+        }
+
         [STAThread]
         static int Main()
         {
@@ -203,6 +277,7 @@ namespace ZapIME
                 CheckIcons(dir);
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "installed version");
                 Console.WriteLine("PASS W7 per-user registration and repeated setup");
+                LoginHistory(dir, data);
                 new Updates(dir).Preference("--auto-off");
                 ManagedUpgrade(dir, data);
                 var preferences = new Updates(dir);

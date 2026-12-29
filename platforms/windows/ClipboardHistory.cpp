@@ -2,6 +2,9 @@
 #define NOMINMAX
 #include "ClipboardHistory.h"
 #include "Settings.h"
+#ifndef ZAPIME_HISTORY_PROBE
+#include "ManagerRoute.h"
+#endif
 #include <wtsapi32.h>
 #include <limits>
 #include <optional>
@@ -212,13 +215,25 @@ struct GlobalMemory {
 class Listener {
     HWND window=nullptr;
     HANDLE stop=nullptr;
+#ifndef ZAPIME_HISTORY_PROBE
+    fs::path installation;
+#endif
     LUID auth{};
     Handle leader,active;
     bool leaderHeld=false,registered=false,subscribed=false,enabled=false;
     std::optional<Scope> current;
     detail::Sequence sequence;
 
-    bool stopping()const noexcept{return WaitForSingleObject(stop,0)!=WAIT_TIMEOUT;}
+    bool stopping()const noexcept{
+        if(WaitForSingleObject(stop,0)!=WAIT_TIMEOUT)return true;
+#ifndef ZAPIME_HISTORY_PROBE
+        // Retire on upgrade even if the older host remains on disk.
+        try{return !zapipc::sameName(zapipc::activeManagerDir(installation.parent_path()),installation);}
+        catch(...){return true;}
+#else
+        return false;
+#endif
+    }
 
     void suspend() noexcept {
         if(subscribed)RemoveClipboardFormatListener(window);
@@ -321,7 +336,11 @@ class Listener {
     }
 
 public:
+#ifdef ZAPIME_HISTORY_PROBE
     explicit Listener(HANDLE done):stop(done),auth(logon(GetCurrentProcess())){}
+#else
+    Listener(HANDLE done,const fs::path &dir):stop(done),installation(dir),auth(logon(GetCurrentProcess())){}
+#endif
     ~Listener(){
         const bool had=leaderHeld;
         release();
@@ -354,6 +373,9 @@ public:
         while(!stopping()) {
             try{refresh();}
             catch(...){release();}
+#ifndef ZAPIME_HISTORY_PROBE
+            if(!enabled||stopping())return;
+#endif
             const bool watching=changes.watch!=INVALID_HANDLE_VALUE;
             HANDLE events[]={stop,changes.watch};
             const DWORD result=MsgWaitForMultipleObjectsEx(watching?2:1,events,
@@ -385,6 +407,47 @@ Json status() {
     }catch(...){return {{"enabled",false},{"active",false},{"error","storage"}};}
 }
 
+#ifndef ZAPIME_HISTORY_PROBE
+static fs::path ownImage(){
+    std::wstring buf(32768,0);
+    auto len=GetModuleFileNameW(nullptr,buf.data(),static_cast<DWORD>(buf.size()));
+    if(!len||len>=buf.size())throw std::runtime_error("history module");
+    buf.resize(len);
+    return fs::path(buf);
+}
+
+static bool startBackground(){
+    if(isolated())return true;
+    if(zapipc::routeManager(true))return false;
+    const auto image=ownImage();
+    std::wstring command=L"\""+image.wstring()+L"\" --clipboard-history";
+    STARTUPINFOW startup{};
+    startup.cb=sizeof(startup);
+    PROCESS_INFORMATION pi{};
+    if(!CreateProcessW(image.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
+                       nullptr,image.parent_path().c_str(),&startup,&pi))return false;
+    Handle process(pi.hProcess),thread(pi.hThread);
+    // Only the settings worker waits for startup. A locked desktop may not be subscribed.
+    DWORD result=WaitForSingleObject(process.h,150);
+    DWORD code=1;
+    return result==WAIT_TIMEOUT||(result==WAIT_OBJECT_0&&GetExitCodeProcess(process.h,&code)&&code==0);
+}
+
+int runBackground(){
+    if(isolated())return 2;
+    const auto dir=ownImage().parent_path();
+    const auto name=L"Local\\ZapIME.History."+dir.filename().wstring()+L".stop";
+    // The lifetime gate stays owned even when the subscription is paused.
+    Handle stop(CreateEventW(nullptr,TRUE,FALSE,name.c_str()));
+    if(!stop)return 3;
+    if(GetLastError()==ERROR_ALREADY_EXISTS)return 0;
+    const auto option=consent();
+    if(!option||!option->enabled)return 0;
+    Listener(stop.h,dir).run();
+    return 0;
+}
+#endif
+
 Json enable(bool enabled) {
     try {
         {
@@ -405,6 +468,16 @@ Json enable(bool enabled) {
             if(!MoveFileExW(staging.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
                 return {{"error","storage"}};
         }
+#ifndef ZAPIME_HISTORY_PROBE
+        if(enabled){
+            bool started=false;
+            try{started=startBackground();}catch(...){}
+            if(!started){
+                enable(false);
+                return {{"error","storage"}};
+            }
+        }
+#endif
         return status();
     }catch(...){return {{"error","storage"}};}
 }
@@ -433,6 +506,7 @@ Json copy(HWND owner,const std::wstring &text) {
     return {{"copied",true}};
 }
 
+#ifdef ZAPIME_HISTORY_PROBE
 Monitor::Monitor() noexcept {
     if(isolated())return;
     stop.reset(CreateEventW(nullptr,TRUE,FALSE,nullptr));
@@ -451,5 +525,6 @@ Monitor::Monitor() noexcept {
 }
 
 Monitor::~Monitor(){if(stop)SetEvent(stop.h);}
+#endif
 
 } // namespace zaplib::history

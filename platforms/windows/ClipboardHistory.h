@@ -12,12 +12,17 @@ Json enable(bool enabled);
 Json save(DWORD sequence,const fs::path &profile);
 Json copy(HWND owner,const std::wstring &text);
 
+#ifdef ZAPIME_HISTORY_PROBE
 class Monitor {
     zapipc::Handle stop;
 public:
     Monitor() noexcept;
     ~Monitor();
 };
+
+#else
+int runBackground();
+#endif
 
 namespace detail {
 // The Win32 listener advances this cursor from update messages only. Refreshing

@@ -35,6 +35,7 @@ namespace ZapIME
         private const string PriorPaste = "2db710c";
         private const string PriorBrowser = "93e5702";
         private const string PriorS7 = "3d23ff0";
+        private const string PriorWinUI = "28e488b";
         private const string PriorKeypad = "8fca44f";
         private const string PriorBlue = "83f7078";
         private const string PriorConsent = "d8f40bd";
@@ -715,6 +716,9 @@ namespace ZapIME
             // All three retained directories received the same primary/fallback
             // pair during the verified 8e6ee92 upgrade.
             string id = Path.GetFileName(dir);
+            // Verified 28e488b primary and 8fca44f fallback on eight retained hosts.
+            if (id != PriorWinUI && CompatibleLegacy(dir) &&
+                hash == "2839bc19416c0edcfe28b563126bb9b83a1a43e67803e4c1817e433c6c18a028") return true;
             // Exact shared pointer written to the seven retained hosts by 8fca44f.
             if ((id == PriorBlue || id == PriorConsent || id == PriorSingleton || id == PriorCenter ||
                 id == PriorManager || id == PriorRegistration || id == PriorS7) &&
@@ -795,6 +799,11 @@ namespace ZapIME
                 manifestHash = "dd9b020947c90e239b9696c21333a5e17c6b2cd979a1fc7bce5c67ab13d6ed04";
                 setupHash = "9de02eca02b130a1cf77cbf4bc230f25302257a447403a694384fde00f8ef762";
             }
+            if (Path.GetFileName(dir) == PriorWinUI)
+            {
+                manifestHash = "28df37e0fed2f6ff777e553ba2d2ca2d7350d5f777df57c42c8c6b8c74287721";
+                setupHash = "325dc3f83aa802b599082e714ed0e59a3c23bf530a50af58955cda9be4b36637";
+            }
             if (Path.GetFileName(dir) == PriorKeypad)
             {
                 manifestHash = "f57e76d2bc9e1766531fb639abe6bb15aa326b2f939fce77d6c39be48bc45ac0";
@@ -836,13 +845,13 @@ namespace ZapIME
                         throw new CryptographicException("原 S7 安装文件已经变化，无法升级。");
             }
             if (!retainedS7) TransferMaintenance(dir, null, null);
-            else if (Path.GetFileName(dir) != PriorS7 && Path.GetFileName(dir) != PriorRegistration &&
+            else if (Path.GetFileName(dir) != PriorKeypad && Path.GetFileName(dir) != PriorS7 && Path.GetFileName(dir) != PriorRegistration &&
                      Path.GetFileName(dir) != PriorBlue && Path.GetFileName(dir) != PriorConsent && Path.GetFileName(dir) != PriorSingleton && Path.GetFileName(dir) != PriorCenter && Path.GetFileName(dir) != PriorManager) throw new IOException("旧目录不属于兼容版本。");
         }
 
         private static bool CompatibleLegacy(string dir)
         {
-            return Path.GetFileName(dir) == PriorKeypad || Path.GetFileName(dir) == PriorBlue || Path.GetFileName(dir) == PriorConsent || Path.GetFileName(dir) == PriorSingleton || Path.GetFileName(dir) == PriorCenter || Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
+            return Path.GetFileName(dir) == PriorWinUI || Path.GetFileName(dir) == PriorKeypad || Path.GetFileName(dir) == PriorBlue || Path.GetFileName(dir) == PriorConsent || Path.GetFileName(dir) == PriorSingleton || Path.GetFileName(dir) == PriorCenter || Path.GetFileName(dir) == PriorManager || Path.GetFileName(dir) == PriorRegistration || Path.GetFileName(dir) == PriorS7;
         }
 
         private static void SwapPointer(string path, string expected, string value)
@@ -1019,7 +1028,7 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent, PriorBlue, PriorKeypad })
+            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent, PriorBlue, PriorKeypad, PriorWinUI })
             {
                 string ranked = Path.Combine(BaseDirectory(), id);
                 if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
@@ -1130,7 +1139,9 @@ namespace ZapIME
                         });
                     }
                     BridgeLegacy(previous, target, undo);
-                    string[] retained = Path.GetFileName(previous) == PriorKeypad
+                    string[] retained = Path.GetFileName(previous) == PriorWinUI
+                        ? new[] { PriorKeypad, PriorBlue, PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
+                        : Path.GetFileName(previous) == PriorKeypad
                         ? new[] { PriorBlue, PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
                         : Path.GetFileName(previous) == PriorBlue
                         ? new[] { PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }
@@ -1367,6 +1378,7 @@ namespace ZapIME
             if (Sha(Path.Combine(dir, Setup)) != Sha(SetupPath()))
                 throw new CryptographicException("卸载程序版本不匹配。");
 
+            StopHistory();
             progress(10, "正在检查应用占用");
             CollectProgram(dir, files, new List<string>(), new List<string>());
             var personal = erase ? PersonalFiles() : new string[0];
@@ -1428,6 +1440,36 @@ namespace ZapIME
             return erase ? "卸载完成，所选本机资料已清除。" : "卸载完成，已保留本机资料。";
         }
 
+        // Use the existing per-user --watch entry. No additional startup value,
+        // scheduled task, network dependency or model initialization.
+        internal static void StartHistory(string dir)
+        {
+            string consent = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ZapIME", "windows", "settings", "clipboard-history.json");
+            if (!File.Exists(consent) || !SamePath(dir, ProgramDirectory()) ||
+                !SamePath(RegisteredPath(), Path.Combine(dir, "ZapIMETsf.dll")) || !OwnsRemoval(dir)) return;
+            SafePath(consent);
+            // The worker is the sole parser of consent. Missing, malformed or
+            // disabled settings exit before registering for clipboard changes.
+            LaunchVerifiedHost(dir, "--clipboard-history");
+        }
+
+        internal static readonly string HistoryStop = @"Local\ZapIME.History." + Build.Id + ".stop";
+
+        private static void StopHistory()
+        {
+            System.Threading.EventWaitHandle stop;
+            if (!System.Threading.EventWaitHandle.TryOpenExisting(HistoryStop, out stop)) return;
+            using (stop) stop.Set();
+            for (int i = 0; i < 50; i++)
+            {
+                System.Threading.Thread.Sleep(100);
+                if (!System.Threading.EventWaitHandle.TryOpenExisting(HistoryStop, out stop)) return;
+                stop.Dispose();
+            }
+            throw new IOException("剪贴板记录服务尚未退出，请稍后重试。");
+        }
+
         internal static void OpenSettings(string dir)
         {
             if (!SamePath(dir, ProgramDirectory()) || !SamePath(SetupPath(), Path.Combine(dir, Setup)))
@@ -1439,6 +1481,11 @@ namespace ZapIME
                 !SamePath(registered, Path.Combine(dir, "ZapIMETsf.dll")) || !File.Exists(registered) || !OwnsRemoval(dir))
                 throw new IOException("无法确认要打开的输入法版本。");
             SafePath(registered);
+            LaunchVerifiedHost(dir, "--settings");
+        }
+
+        private static void LaunchVerifiedHost(string dir, string action)
+        {
             foreach (string hash in CurrentHashes(dir))
             {
                 string host = Path.Combine(dir, "ZapIMEHost-" + hash + ".exe");
@@ -1448,7 +1495,7 @@ namespace ZapIME
                 using (var verify = SHA256.Create())
                 {
                     if (Hex(verify.ComputeHash(stream)) != hash) continue;
-                    var options = new ProcessStartInfo(host, "--settings") { UseShellExecute = false, CreateNoWindow = true };
+                    var options = new ProcessStartInfo(host, action) { UseShellExecute = false, CreateNoWindow = true };
                     using (var process = Process.Start(options)) { }
                     return;
                 }
