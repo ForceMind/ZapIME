@@ -48,6 +48,11 @@ def main():
     (directory / "profile-probe.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     print(result.stdout + result.stderr, end="", flush=True)
+    import tempfile
+    trace = Path(tempfile.gettempdir()) / f"zapime-ui-{os.environ['GITHUB_RUN_ID']}.log"
+    if trace.is_file():
+        with trace.open("r", encoding="utf-8") as stream:
+            print(stream.read(4096), flush=True)
     lines = set(result.stdout.splitlines())
     if (result.returncode != 0 or "profile_probe cleanup=PASS" not in lines
             or "profile_probe editor_cleanup=PASS" not in lines

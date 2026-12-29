@@ -25,6 +25,16 @@ internal static class Program
     private static readonly RenderCallback Render = Update;
     private static DesktopWindowXamlSource? source;
     private static Surface? surface;
+    private static void Trace(string stage, Exception? ex=null)
+    {
+        if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
+           Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
+           !ulong.TryParse(Environment.GetEnvironmentVariable("GITHUB_RUN_ID"), out var id))return;
+        try {
+            System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"zapime-ui-{id}.log"),
+                $"Fluent {stage} {ex?.GetType().Name} {ex?.HResult:X8}\n");
+        }catch(System.IO.IOException){}
+    }
     private static int Update(nint window,int width,int height,nint state)
     {
         try
@@ -33,10 +43,12 @@ internal static class Program
                 source?.Dispose(); source=null; surface=null; return 1;
             }
             if(source==null){
+                Trace("initialize");
                 source=new DesktopWindowXamlSource();
                 source.Initialize(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(window));
                 surface=new Surface(Export<ActionCallback>("ZapFluentAction"));
                 source.Content=surface.Root;
+                surface.Root.Loaded+=(_,_)=>Trace("loaded");
             }
             if(width<=0 || height<=0){source.SiteBridge.Hide();return 1;}
             surface!.Update(Marshal.PtrToStringUTF8(state)!);
@@ -45,6 +57,7 @@ internal static class Program
             return 1;
         }
         catch(Exception ex){
+            Trace("render",ex);
             Console.Error.WriteLine($"Fluent render failed {ex.GetType().Name} 0x{ex.HResult:X8}");
             return 0;
         }
@@ -54,6 +67,8 @@ internal static class Program
     [STAThread]
     static int Main()
     {
+        Trace("main");
+        AppDomain.CurrentDomain.UnhandledException+=(_,e)=>Trace("unhandled",e.ExceptionObject as Exception);
         int code=1;
         var run=Export<NativeRun>("ZapFluentRun");
         WinRT.ComWrappersSupport.InitializeComWrappers();
@@ -61,6 +76,8 @@ internal static class Program
             var queue=DispatcherQueue.GetForCurrentThread();
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
             var app=new App();
+            app.UnhandledException+=(_,e)=>Trace("xaml",e.Exception);
+            Trace("app");
             queue.TryEnqueue(()=>{
                 try { code=run(Render); }
                 finally { Update(0,0,0,0); app.Exit(); }

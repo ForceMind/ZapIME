@@ -199,7 +199,7 @@ internal sealed partial class Surface
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.Children.Add(left);
-        Grid.SetColumn(right, 1);
+        Grid.SetColumn((FrameworkElement)right, 1);
         row.Children.Add(right);
         return row;
     }

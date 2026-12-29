@@ -32,7 +32,7 @@ internal sealed partial class Surface
         var box=new Grid{ColumnSpacing=gap};
         box.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         box.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
-        Grid.SetColumn(last,1);box.Children.Add(first);box.Children.Add(last);return box;
+        Grid.SetColumn((FrameworkElement)last,1);box.Children.Add(first);box.Children.Add(last);return box;
     }
     private static Border Card(UIElement body,double pad=15,uint fill=White) =>
         new(){Background=Brush(fill),CornerRadius=new CornerRadius(12),BorderBrush=Brush(Edge),
