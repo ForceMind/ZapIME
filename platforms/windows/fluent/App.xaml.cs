@@ -11,12 +11,8 @@ namespace ZapIME.Fluent;
 
 public sealed partial class App : Application
 {
-    internal WindowsXamlManager Manager { get; }
-
     public App()
     {
-        Program.Trace("application");
-        Manager=WindowsXamlManager.InitializeForCurrentThread();
         Program.Trace("resources");
         InitializeComponent();
     }
@@ -79,28 +75,6 @@ internal static class Program
     }
     private static T Export<T>(string name) where T:Delegate =>
         Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(NativeLibrary.GetMainProgramHandle(),name));
-    // The DispatcherQueue types live in CoreMessagingXP rather than the
-    // Microsoft.UI namespace DLL used by CsWinRT's name-based fallback.
-    [DllImport("combase.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
-    private static extern int WindowsCreateString(string value,int length,out nint result);
-    [DllImport("combase.dll", ExactSpelling=true)]
-    private static extern int WindowsDeleteString(nint value);
-    [DllImport("CoreMessagingXP.dll", ExactSpelling=true)]
-    private static extern int DllGetActivationFactory(nint name,out nint result);
-    private static nint DispatchFactory(string name,Guid iid)
-    {
-        if(!name.StartsWith("Microsoft.UI.Dispatching.",StringComparison.Ordinal))return 0;
-        Marshal.ThrowExceptionForHR(WindowsCreateString(name,name.Length,out nint key));
-        try{
-            int hr=DllGetActivationFactory(key,out nint factory);
-            if(hr<0){Trace("factory",Marshal.GetExceptionForHR(hr));return 0;}
-            try{
-                Marshal.ThrowExceptionForHR(Marshal.QueryInterface(factory,ref iid,out nint result));
-                Trace("queueFactory");
-                return result;
-            }finally{Marshal.Release(factory);}
-        }finally{WindowsDeleteString(key);}
-    }
     [STAThread]
     static int Main()
     {
@@ -113,20 +87,22 @@ internal static class Program
     {
         var run=Export<NativeRun>("ZapFluentRun");
         WinRT.ComWrappersSupport.InitializeComWrappers();
-        WinRT.ActivationFactory.ActivationHandler=DispatchFactory;
         Trace("start");
-        // The existing settings HWND owns the message pump. Do not enter
-        // Application.Start's separate WinUI desktop message loop.
-        var controller=DispatcherQueueController.CreateOnCurrentThread();
-        try{
-            Trace("dispatcher");
-            var queue=controller.DispatcherQueue;
-            SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
-            var app=new App();
-            app.UnhandledException+=(_,e)=>Trace("xaml",e.Exception);
-            Trace("app");
-            try{return run(Render);}
-            finally{Update(0,0,0,0);app.Manager.Dispose();GC.KeepAlive(app);}
-        }finally{controller.ShutdownQueue();}
+        int result=1;
+        Application.Start(_=>{
+            try{
+                Trace("dispatcher");
+                var app=new App();
+                app.UnhandledException+=(_,e)=>Trace("xaml",e.Exception);
+                Trace("app");
+                var queue=DispatcherQueue.GetForCurrentThread();
+                SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
+                queue.TryEnqueue(()=>{
+                    try{result=run(Render);}
+                    finally{Update(0,0,0,0);app.Exit();}
+                });
+            }catch(Exception ex){Trace("start",ex);throw;}
+        });
+        return result;
     }
 }

@@ -54,17 +54,8 @@ foreach ($required in 'ZapIME.Fluent.pri','App.xbf') {
     if (!(Test-Path -LiteralPath "$bin\$required" -PathType Leaf)) { throw "Missing XAML asset $required" }
 }
 Copy-Item -LiteralPath "$bin\ZapIME.Fluent.pri" -Destination "$publish\resources.pri" -Force
-Copy-Item -LiteralPath "$bin\App.xbf" -Destination $publish -Force
-foreach ($item in 'App.xbf') {
-    $from = Join-Path $publish $item
-    if (Test-Path -LiteralPath $from) {
-        Copy-Item -LiteralPath $from -Destination $Stage -Recurse -Force
-        $dest = (Resolve-Path $Stage).Path
-        Get-ChildItem -LiteralPath "$dest\$item" -File -Recurse | ForEach-Object {
-            $activated += $_.FullName.Substring($dest.Length+1).Replace('\','/')
-        }
-    }
-}
+Copy-Item -LiteralPath "$bin\App.xbf" -Destination $Stage -Force
+$activated += 'App.xbf'
 $pri = Get-ChildItem -LiteralPath $publish -File -Filter '*.pri'
 foreach ($asset in $pri) {
     if ($asset.Name -notmatch '^(resources|ZapIME\.Fluent|Microsoft\.[A-Za-z0-9._-]+)\.pri$') { throw "Unexpected PRI name $($asset.Name)" }
@@ -77,7 +68,10 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-host
     $env:GITHUB_RUN_ID -match '^[0-9]+$' -and $env:GITHUB_RUN_ATTEMPT -match '^[0-9]+$') {
     Checked { cmake --build target/windows-native --config Release --target ZapIMEFluentProbe }
     Set-ManagerManifest "$Stage/ZapIMEFluentProbe.exe"
-    try { Checked { & "$Stage/ZapIMEFluentProbe.exe" } }
+    try {
+        & "$Stage/ZapIMEFluentProbe.exe"
+        if ($LASTEXITCODE) { throw ("Fluent native probe failed 0x{0:X8}" -f $LASTEXITCODE) }
+    }
     finally {
         $trace = Join-Path ([IO.Path]::GetTempPath()) "zapime-ui-$env:GITHUB_RUN_ID.log"
         if (Test-Path -LiteralPath $trace) { Get-Content -LiteralPath $trace -TotalCount 24 }
