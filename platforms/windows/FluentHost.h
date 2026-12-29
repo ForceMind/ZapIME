@@ -27,7 +27,7 @@ inline int launch(Run run){
     auto installed=root.parent_path();
     if(!SetDllDirectoryW(installed.c_str()))return 2;
     if(!LoadLibraryExW((installed/L"dcompi.dll").c_str(),nullptr,
-        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32))return 6;
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32))return static_cast<int>(HRESULT_FROM_WIN32(GetLastError()));
     auto lib=LoadLibraryExW((root/L"hostfxr.dll").c_str(),nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if(!lib)return 3;

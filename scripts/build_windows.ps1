@@ -45,7 +45,7 @@ function Set-ManagerManifest([string]$Image) {
 }
 # These implementation libraries are resolved relative to the native XAML
 # and compositor DLLs, not through CLR assembly probing.
-$activated += @('dwmcorei.dll','DwmSceneI.dll','DWriteCore.dll','Microsoft.DirectManipulation.dll',
+$activated += @('marshal.dll','dwmcorei.dll','DwmSceneI.dll','DWriteCore.dll','Microsoft.DirectManipulation.dll',
     'Microsoft.InputStateManager.dll','Microsoft.Internal.FrameworkUdk.dll','Microsoft.UI.Composition.OSSupport.dll',
     'Microsoft.UI.Xaml.Internal.dll','Microsoft.ui.xaml.resources.19h1.dll','Microsoft.ui.xaml.resources.common.dll',
     'MRM.dll','Microsoft.WindowsAppRuntime.Insights.Resource.dll','WebView2Loader.dll')
@@ -88,6 +88,10 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-host
     $env:GITHUB_RUN_ID -match '^[0-9]+$' -and $env:GITHUB_RUN_ATTEMPT -match '^[0-9]+$') {
     Checked { cmake --build target/windows-native --config Release --target ZapIMEFluentProbe }
     Set-ManagerManifest "$Stage/ZapIMEFluentProbe.exe"
+    $dump = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+    foreach ($module in 'dcompi.dll','dwmcorei.dll','DwmSceneI.dll','marshal.dll') {
+        & $dump /nologo /dependents "$Stage/$module" | Where-Object {$_ -match '\.dll$' -and $_ -notmatch '(api-ms-|ext-ms-)'}
+    }
     try {
         & "$Stage/ZapIMEFluentProbe.exe"
         if ($LASTEXITCODE) {
