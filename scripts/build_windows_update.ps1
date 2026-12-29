@@ -38,10 +38,10 @@ foreach ($hash in [IO.File]::ReadAllLines("$dir\current.txt")) {
     if ($hash -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid service hash' }
     $files += "ZapIMEHost-$hash.exe"
 }
+$files += [IO.File]::ReadAllLines("$build\activated.txt")
 # Unpackaged XAML resolves PRI assets beside the process executable.
 foreach ($pri in (Get-ChildItem -LiteralPath "$dir\Fluent" -File -Filter '*.pri')) {
     if ($pri.Name -notmatch '^(resources|ZapIME\.Fluent|Microsoft\.[A-Za-z0-9._-]+)\.pri$') { throw "Unexpected PRI name $($pri.Name)" }
-    Copy-Item -LiteralPath $pri.FullName -Destination $dir -Force
     $files += $pri.Name
     Write-Output "Manager resource $($pri.Name)"
 }
