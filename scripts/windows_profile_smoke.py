@@ -72,7 +72,6 @@ def main():
             and os.environ.get("GITHUB_RUN_ATTEMPT", "").isdigit()):
         raise SystemExit("Dedicated GitHub-hosted Windows runner required; no profile changes made")
     directory = Path(__file__).resolve().parents[1] / "target/windows-native/Release"
-    fluent_pages(directory)
     executable = directory / "ZapIMEWindowsProfileProbe.exe"
     refused = subprocess.run([str(executable)], cwd=directory,
                              env={**os.environ, "RUNNER_ENVIRONMENT": "self-hosted"},
@@ -147,6 +146,9 @@ def main():
             or "PASS candidate keyboard and mouse pages, stale clicks, selection and blur" not in lines
             or "PASS temporary Chinese user-language fixture restored and verified" not in result.stdout):
         raise SystemExit("TSF profile registration/activation/cleanup failed; inspect raw profile-probe.log")
+    # The layout fixture creates its own isolated root. Run it only after the
+    # TSF and installer tests have verified their clean-start assumptions.
+    fluent_pages(directory)
     print("PASS disposable-runner profile guard, process activation, RichEdit typing and cleanup")
 
 

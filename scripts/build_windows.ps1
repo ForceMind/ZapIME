@@ -97,43 +97,7 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-host
     $env:GITHUB_RUN_ID -match '^[0-9]+$' -and $env:GITHUB_RUN_ATTEMPT -match '^[0-9]+$') {
     Checked { cmake --build target/windows-native --config Release --target ZapIMEFluentProbe }
     Set-ManagerManifest "$Stage/ZapIMEFluentProbe.exe"
-    $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
-    foreach ($module in 'dcompi.dll','dwmcorei.dll','DwmSceneI.dll','marshal.dll') {
-        & $dumpbin /nologo /dependents "$Stage/$module" | Where-Object {$_ -match '\.dll$' -and $_ -notmatch '(api-ms-|ext-ms-)'}
-    }
-    try {
-        & "$Stage/ZapIMEFluentProbe.exe"
-        if ($LASTEXITCODE) {
-            $failure = $LASTEXITCODE
-            $diagnostic = & "$Stage/ZapIMEFluentProbe.exe" --diagnose 2>&1
-            $diagnostic | ForEach-Object { Write-Output "$_" }
-            $offsets = foreach ($line in $diagnostic) {
-                if ("$line" -match 'Probe frame Microsoft.UI.Xaml.dll\+([0-9a-f]+)') { "0x$($Matches[1])" }
-            }
-            if ($offsets -and (Get-Command llvm-symbolizer -ErrorAction SilentlyContinue)) {
-                # Public symbols only, for the fixed Windows App SDK module.
-                $bytes = [IO.File]::ReadAllBytes("$PWD/$Stage/Microsoft.UI.Xaml.dll")
-                $ascii = [Text.Encoding]::ASCII.GetString($bytes)
-                $start = $ascii.IndexOf("RSDS", [StringComparison]::Ordinal)
-                while ($start -ge 0 -and $start+260 -lt $bytes.Length) {
-                    $pdbName = $ascii.Substring($start+24,235).Split([char]0)[0]
-                    if ($pdbName -match '(?:^|\\)(Microsoft\.UI\.Xaml\.pdb)$') {
-                        $file = $Matches[1]
-                        $guid = [Guid]::new([byte[]]$bytes[($start+4)..($start+19)]).ToString("N").ToUpperInvariant()
-                        $age = [BitConverter]::ToUInt32($bytes,$start+20).ToString('X')
-                        curl.exe --proto '=https' --proto-redir '=https' -fsSL --max-time 30 "https://msdl.microsoft.com/download/symbols/$file/$guid$age/$file" -o "$Stage/$file"
-                        if (!$LASTEXITCODE) {
-                            & llvm-symbolizer "--obj=$Stage/Microsoft.UI.Xaml.dll" --relative-address @offsets
-                            Remove-Item -LiteralPath "$Stage/$file"
-                        }
-                        break
-                    }
-                    $start = $ascii.IndexOf("RSDS",$start+4,[StringComparison]::Ordinal)
-                }
-            }
-            throw ("Fluent native probe failed 0x{0:X8}" -f $failure)
-        }
-    }
+    try { Checked { & "$Stage/ZapIMEFluentProbe.exe" } }
     finally {
         $trace = Join-Path ([IO.Path]::GetTempPath()) "zapime-ui-$env:GITHUB_RUN_ID.log"
         if (Test-Path -LiteralPath $trace) { Get-Content -LiteralPath $trace -TotalCount 24 }

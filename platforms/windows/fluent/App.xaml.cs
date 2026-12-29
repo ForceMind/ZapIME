@@ -16,13 +16,6 @@ public sealed partial class App : Application
     {
         Manager=WindowsXamlManager.InitializeForCurrentThread();
         Program.Trace("resources");
-        if(System.IO.Path.GetFileName(Environment.ProcessPath)=="ZapIMEFluentProbe.exe"){
-            try{
-                var path=Microsoft.Windows.ApplicationModel.Resources.ResourceLoader.GetDefaultResourceFilePath();
-                var map=new Microsoft.Windows.ApplicationModel.Resources.ResourceManager(path).MainResourceMap;
-                Program.Trace($"PRI {path} entries {map.ResourceCount}");
-            }catch(Exception ex){Program.Trace("PRI",ex);}
-        }
         // Each page is built from controls. Register the dictionary directly
         // so the native executable need not carry a separate App.xbf.
         Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
@@ -46,15 +39,8 @@ internal static class Program
            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
            !ulong.TryParse(Environment.GetEnvironmentVariable("GITHUB_RUN_ID"), out var id))return;
         try {
-            string method="";
-            if(ex!=null&&System.IO.Path.GetFileName(Environment.ProcessPath)=="ZapIMEFluentProbe.exe")
-                method=ex.Message.Replace('\r',' ').Replace('\n',' ');
-            if(ex!=null)foreach(var frame in new System.Diagnostics.StackTrace(ex,false).GetFrames()){
-                var call=frame.GetMethod();
-                method+=$" {call?.DeclaringType?.Name}.{call?.Name}";
-            }
             System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"zapime-ui-{id}.log"),
-                $"Fluent {stage} {ex?.GetType().Name} {ex?.HResult:X8} {method}\n");
+                $"Fluent {stage} {ex?.GetType().Name} {ex?.HResult:X8}\n");
         }catch(System.IO.IOException){}
     }
     private static int Update(nint window,int width,int height,nint state)
@@ -67,19 +53,15 @@ internal static class Program
             if(source==null){
                 Trace("initialize");
                 source=new DesktopWindowXamlSource();
-                Trace("attach");
                 source.Initialize(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(window));
-                Trace("surface");
                 surface=new Surface(Export<ActionCallback>("ZapFluentAction"));
                 source.Content=surface.Root;
                 surface.Root.Loaded+=(_,_)=>Trace("loaded");
             }
             if(width<=0 || height<=0){source.SiteBridge.Hide();return 1;}
-            if(!surface!.Root.IsLoaded)Trace("content");
-            surface.Update(Marshal.PtrToStringUTF8(state)!);
+            surface!.Update(Marshal.PtrToStringUTF8(state)!);
             source.SiteBridge.MoveAndResize(new RectInt32(0,0,width,height));
             source.SiteBridge.Show();
-            if(!surface.Root.IsLoaded)Trace("shown");
             return 1;
         }
         catch(Exception ex){
