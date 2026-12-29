@@ -13,7 +13,15 @@ public sealed partial class App : Application
 {
     // A native process owns the window. Avoid resolving App.xaml against
     // the native executable's resource base when bootstrapping XAML.
-    public App() => Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+    internal WindowsXamlManager Manager { get; }
+
+    public App()
+    {
+        Program.Trace("application");
+        Manager=WindowsXamlManager.InitializeForCurrentThread();
+        Program.Trace("resources");
+        Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+    }
 }
 
 internal static class Program
@@ -27,14 +35,15 @@ internal static class Program
     private static readonly RenderCallback Render = Update;
     private static DesktopWindowXamlSource? source;
     private static Surface? surface;
-    private static void Trace(string stage, Exception? ex=null)
+    internal static void Trace(string stage, Exception? ex=null)
     {
         if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
            !ulong.TryParse(Environment.GetEnvironmentVariable("GITHUB_RUN_ID"), out var id))return;
         try {
+            var method=ex?.TargetSite?.Name;
             System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"zapime-ui-{id}.log"),
-                $"Fluent {stage} {ex?.GetType().Name} {ex?.HResult:X8}\n");
+                $"Fluent {stage} {ex?.GetType().Name} {ex?.HResult:X8} {method}\n");
         }catch(System.IO.IOException){}
     }
     private static int Update(nint window,int width,int height,nint state)
@@ -76,24 +85,21 @@ internal static class Program
     }
     private static int Start()
     {
-        int code=1;
         var run=Export<NativeRun>("ZapFluentRun");
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Trace("start");
-        Application.Start(_=>{
+        // The existing settings HWND owns the message pump. Do not enter
+        // Application.Start's separate WinUI desktop message loop.
+        var controller=DispatcherQueueController.CreateOnCurrentThread();
+        try{
             Trace("dispatcher");
-            try{
-            var queue=DispatcherQueue.GetForCurrentThread();
+            var queue=controller.DispatcherQueue;
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
             var app=new App();
             app.UnhandledException+=(_,e)=>Trace("xaml",e.Exception);
             Trace("app");
-            queue.TryEnqueue(()=>{
-                try { code=run(Render); }
-                finally { Update(0,0,0,0); app.Exit(); }
-            });
-            }catch(Exception ex){Trace("bootstrap",ex);throw;}
-        });
-        return code;
+            try{return run(Render);}
+            finally{Update(0,0,0,0);app.Manager.Dispose();GC.KeepAlive(app);}
+        }finally{controller.ShutdownQueue();}
     }
 }
