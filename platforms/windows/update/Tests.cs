@@ -314,6 +314,31 @@ namespace ZapIME
             Console.WriteLine("PASS global shortcut without TIP or recording, full preview, stale caret, direct insert, unchanged clipboard");
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool MoveFileEx(string source, string destination, uint flags);
+
+        // Mirror ClipboardHistory.cpp. A foreground reader shares deletion,
+        // not in-place changes. Never publish truncated or partial consent.
+        static void PublishConsent(string pref, string json, bool replace)
+        {
+            string next = pref + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(next, json);
+                var timer = Stopwatch.StartNew();
+                const uint overwrite = 1, writeThrough = 8;
+                while (!MoveFileEx(next, pref, replace ? overwrite | writeThrough : writeThrough))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (!replace || (error != 5 && error != 32 && error != 33) || timer.ElapsedMilliseconds >= 1000)
+                        throw new System.ComponentModel.Win32Exception(error);
+                    System.Threading.Thread.Sleep(20);
+                }
+                Require(File.ReadAllText(pref) == json, "consent publication");
+            }
+            finally { if (File.Exists(next)) File.Delete(next); }
+        }
+
         static void LoginHistory(string dir, string data)
         {
             // Only called inside the hosted-runner + empty profile gate, without a manager or TIP worker.
@@ -325,7 +350,7 @@ namespace ZapIME
             Require((string)Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run",
                 "ZapIMEUpdate", null) == "\"" + exe + "\" --watch", "login command");
             System.Windows.Forms.Clipboard.SetText("不补录的合成文字");
-            File.WriteAllText(pref, "{\"enabled\":true,\"revision\":1}");
+            PublishConsent(pref, "{\"enabled\":true,\"revision\":1}", false);
             try
             {
                 using (var child = Process.Start(new ProcessStartInfo(exe, "--watch") { UseShellExecute = false }))
@@ -339,7 +364,7 @@ namespace ZapIME
             }
             finally
             {
-                File.WriteAllText(pref, "{\"enabled\":false,\"revision\":2}");
+                PublishConsent(pref, "{\"enabled\":false,\"revision\":2}", true);
                 ZapIMEAccount.AccountServer.Stop();
             }
             Require(System.Threading.SpinWait.SpinUntil(() => !HistoryAlive(), 5000), "history process exited on opt-out");
@@ -416,7 +441,10 @@ namespace ZapIME
                 File.WriteAllText(db, "synthetic");
                 File.WriteAllText(settings, "{}");
                 string history = Path.Combine(data, "settings", "clipboard-history.json");
-                File.WriteAllText(history, "{}");
+                PublishConsent(history, "{}", true);
+                string journal = Path.Combine(data, "local-input", "journal.db");
+                Directory.CreateDirectory(Path.GetDirectoryName(journal));
+                File.WriteAllText(journal, "synthetic-journal");
                 bool occupied = false;
                 using (File.Open(Path.Combine(dir, "current.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
                 {
@@ -429,12 +457,14 @@ namespace ZapIME
                 CheckMaintenance(false);
                 Console.WriteLine("PASS W7 uninstall without erasure");
                 Require(File.ReadAllText(db) == "synthetic" && File.ReadAllText(settings) == "{}" && File.ReadAllText(history) == "{}", "retain by default");
+                Require(File.ReadAllText(journal) == "synthetic-journal", "retain journal by default");
                 dir = Installation.Install(false, delegate { }, () => false);
                 CheckMaintenance(true);
                 Require(!new Updates(dir).Load().automatic, "opt out");
                 Installation.Uninstall(dir, true, delegate { });
                 CheckMaintenance(false);
                 Require(!File.Exists(db) && !File.Exists(settings) && !File.Exists(history), "explicit erase");
+                Require(!File.Exists(journal), "explicit journal erase");
                 Console.WriteLine("PASS W7 install, signed updates, cancellation, retention and explicit removal");
                 return 0;
             }

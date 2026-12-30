@@ -170,7 +170,7 @@ public:
     }
     // Launch outside the short-lived popup job. Pass the optional term in
     // a private inherited mapping, never in the process command line.
-    bool manage(bool clipboard,const std::string &term,const std::string &dll){
+    bool manage(bool clipboard,const std::string &term,const std::string &dll,bool history=false){
         Handle image(CreateFileW(verifiedImage.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                                  FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
         if(!image||!matches(image.h,verifiedHash)||term.size()>1024)return false;
@@ -182,7 +182,7 @@ public:
         if(!DuplicateHandle(GetCurrentProcess(),process.h,GetCurrentProcess(),&source.h,
                             SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,TRUE,0))return false;
         HANDLE allowedHandles[]={handoff.h,source.h};
-        view.p->write({{"clipboard",clipboard},{"query",term},{"dll",dll},
+        view.p->write({{"clipboard",clipboard},{"history",history},{"query",term},{"dll",dll},
                        {"service",verifiedHash},{"protocol",protocol},
                        {"source",reinterpret_cast<uintptr_t>(source.h)}});
         SIZE_T bytes=0;InitializeProcThreadAttributeList(nullptr,1,0,&bytes);

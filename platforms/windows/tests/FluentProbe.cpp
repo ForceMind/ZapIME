@@ -2,6 +2,20 @@
 #define NOMINMAX
 #include "../FluentHost.h"
 #include <iostream>
+#include <chrono>
+// Mirror the manager export with a fixed in-memory response. No access to
+// the actual policy or journal, even when an installed profile is present.
+extern "C" __declspec(dllexport) char* __cdecl ZapLocalInput(HWND,const char*){
+    const auto expiry=std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count()+60000;
+    const std::string data=std::string(R"({"policy":{"rev":1,"history":true,"stats":true,"hours":24,"key":840,"excluded":[]},
+        "count":1,"total":1,"apps":["example.exe"],"rows":[{"app":"example.exe","id":1,"version":1,
+        "last":1780000000000,"expires":)")+std::to_string(expiry)+R"(,"parts":[{"at":1780000000000,"text":"合成测试"}]}],
+        "days":[[0,15,12000,2,1,3,3,2,0,1],[2,0,0,0,0,0,0,0,0,0]]})";
+    auto copy=static_cast<char*>(CoTaskMemAlloc(data.size()+1));
+    if(copy)memcpy(copy,data.c_str(),data.size()+1);
+    return copy;
+}
 // No settings, database, network or clipboard. Exercise the exact bootstrap
 // and XAML layout in a dedicated native process before compiling the engine.
 static int probe(zaplib::fluent::Publish render){
@@ -13,7 +27,7 @@ static int probe(zaplib::fluent::Publish render){
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);
     int result=0;
     // Layout every native route with synthetic data, including a theme transition.
-    for(int id:{301,302,303,101,308,102,304,306,305,307}){
+    for(int id:{301,302,303,101,308,102,541,542,543,544,304,306,305,307}){
         const auto sample=std::string("{\"nav\":")+std::to_string(id)+
             ",\"dark\":"+(id==302?"true":"false")+
             R"(,"account":{"page":0},"settings":{},"controls":{},

@@ -136,6 +136,7 @@ def main():
             or "PASS candidate expand and collapse, extra row selection and first row digits" not in lines
             or "PASS same editor and TSF image, service replacement and invalid release fallback" not in lines
             or "PASS active protocol-4 legacy shortcut, same editor, new host preview and single TSF insert, global rebind" not in lines
+            or "PASS W11 W12 confirmed RichEdit commit, recovery and aggregate isolation" not in lines
             or "PASS W7 deferred switch and verified persistent rollback" not in lines
             or "PASS W7 update and version management status=19" not in lines
             or "PASS W7 install, signed updates, cancellation, retention and explicit removal" not in lines
@@ -147,8 +148,10 @@ def main():
             or "PASS independent clipboard: login, duplicate launch, no backfill, capture without UI or TIP, opt-out exit" not in lines
             or "PASS temporary Chinese user-language fixture restored and verified" not in output):
         raise SystemExit("TSF profile registration/activation/cleanup failed; inspect raw profile-probe.log")
-    # The layout fixture creates its own isolated root. Run it only after the
-    # TSF and installer tests have verified their clean-start assumptions.
+    # The journal and layout probes create isolated roots. Neither owns their
+    # common parent, whose absence is required for the clean TSF installation.
+    subprocess.run([str(directory / "ZapIMEJournalTests.exe")], cwd=directory,
+                   check=True, timeout=30)
     fluent_pages(directory)
     print("PASS disposable-runner profile guard, process activation, RichEdit typing and cleanup")
 

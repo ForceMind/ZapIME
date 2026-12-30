@@ -1386,6 +1386,9 @@ namespace ZapIME
                                   Path.Combine(data, "settings", "clipboard-history.json"),
                                   Path.Combine(data, "settings", "clipboard-history.pending.json"),
                                   Path.Combine(data, "settings", "write.lock") };
+            string journal = Path.Combine(data, "local-input", "journal.db");
+            personal.AddRange(new [] {journal+"-wal", journal+"-shm", journal+"-journal", journal,
+                                      Path.Combine(data, "local-input", "paused")});
             string accounts=Path.Combine(data,"accounts");
             SafePath(accounts);
             if(Directory.Exists(accounts))

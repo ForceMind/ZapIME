@@ -71,7 +71,7 @@ namespace ZapIME
             selected.BringToFront();
             option = Add(new CheckBox { AutoSize = false, Checked = !remove, TextAlign = ContentAlignment.MiddleLeft },
                 remove ? 79 : 196, 233, remove ? 460 : 200, 36, 15, false);
-            option.Text = remove ? "同时清除本机个人词库、剪贴板记录、收藏和设置" : "自动检查并下载更新";
+            option.Text = remove ? "同时清除本机词库、剪贴板记录、收藏、输入历史、统计和设置" : "自动检查并下载更新";
             option.CheckedChanged += delegate { if (remove) primary.Text = option.Checked ? "下一步" : "确认卸载"; };
             bar = Add(new ProgressBar { Visible = false }, 55, 214, 470, 8, 14, false);
             note = Line(18, 339, 544, 34, 14, false);
@@ -128,7 +128,7 @@ namespace ZapIME
                 preview.TextAlign = ContentAlignment.MiddleCenter;
                 preview.Padding = Padding.Empty;
                 preview.BackColor = confirm ? Color.FromArgb(255, 244, 222) : Pale;
-                preview.Text = confirm ? "清除后无法撤销\r\n将删除个人词库、剪贴板记录、收藏和设置。"
+                preview.Text = confirm ? "清除后无法撤销\r\n将删除词库、剪贴板记录、收藏、输入历史、统计和设置。"
                     : "请先完成组字并切换到其他输入法。\r\n将移除当前用户的本版程序并停止自动更新。";
                 selected.Visible = candidates.Visible = false;
             }

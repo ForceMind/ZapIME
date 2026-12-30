@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "ClipboardHistory.h"
+#include "InputReceipt.h"
+#include <set>
+#include <ctime>
 #include <wtsapi32.h>
 
 #include "CandidateBar.h"
@@ -21,7 +24,7 @@ class QuickClipboard {
     using Json = zapipc::Json;
 
     enum class State { closed, list, message };
-    enum class Job { list, preview, paste, search, change };
+    enum class Job { list, preview, paste, search, change, groups, resolve, verify };
     enum Hit { none = -1, searchBox, clearSearch, mode, manage, dismiss, paste, retry, firstTab, firstRow = 10, pinQuick=21, starQuick, saveStar, cancelStar, firstCandidate = 30 };
 
     struct Work {
@@ -85,7 +88,9 @@ class QuickClipboard {
 
                 Json value;
                 try {
-                    if(job.type == Job::search) {
+                    if(job.type==Job::groups||job.type==Job::resolve||job.type==Job::verify){
+                        value=zapjournal::request(job.input);
+                    }else if(job.type == Job::search) {
                         if(!engine) {
                             engineSession = job.session;
                             job.config["private"] = true;
@@ -550,6 +555,7 @@ class QuickClipboard {
                 {"text",row->at("text")}, {"expires",expires}});
     }
 
+#include "QuickRecovery.inc"
     void tick() {
         if(!sameTarget()) {
             if(state == State::list) finish({{"kind","close"}});
@@ -571,6 +577,12 @@ class QuickClipboard {
             case Job::change: onChange(result); break;
             case Job::search: onSearch(result.value); break;
             case Job::paste: onPaste(result.value); break;
+            case Job::groups: onGroups(result);break;
+            case Job::resolve: resolved(result);break;
+            case Job::verify:
+                if(result.request==latestList&&(result.value.contains("error")||result.value.value("paused",true)||
+                   result.value.at("policy").at("rev")!=restore.rev))finish({{"kind","close"}});
+                break;
             }
         }
         if(state != State::list) return;
@@ -579,6 +591,7 @@ class QuickClipboard {
             requestList(0, false, true);
             updated = true;
         }
+        checkRecovery();
         drainKeys();
         if(updated && state == State::list) draw();
     }
@@ -703,6 +716,7 @@ class QuickClipboard {
         const auto palette = colors(night);
         SetBkMode(dc, TRANSPARENT);
         fill(dc, local(), palette.bg);
+        if(recovering()){presentRecovery(dc);return;}
         if(state == State::message) {
             bolt(dc,palette.accent);
             label(dc,rect(48,0,dipWidth()-65,53),status,normal.value,palette.fg);
@@ -864,6 +878,8 @@ class QuickClipboard {
             else RemovePropW(window,name);
         };
         prop(L"ZapIME.EditorPID",state == State::closed ? 0 : pid);
+        prop(L"ZapIME.RecoveryReady",state==State::list&&recovering()&&!restore.rows.empty()&&!listBusy);
+        prop(L"ZapIME.RecoveryMarked",state==State::list&&recovering()?restore.chosen.size():0);
         prop(L"ZapIME.ClipboardRows",state == State::list ? entries.size()+1 : 0);
         prop(L"ZapIME.ClipboardComposing",state == State::list && !reading.empty());
         prop(L"ZapIME.ClipboardReady",state == State::list && !listBusy && !listError && !searchBusy);
@@ -899,6 +915,7 @@ class QuickClipboard {
         point.x -= margin;
         point.y -= margin;
         if(state != State::list) return none;
+        if(recovering())return hitRecovery(point);
         if(askStar){
             for(int id : {cancelStar,saveStar,dismiss}){
                 auto bounds=control(id);if(PtInRect(&bounds,point))return id;
@@ -942,6 +959,7 @@ class QuickClipboard {
             finish({{"kind","close"}});
             return;
         }
+        if(recovering()){partAction(item);return;}
         if(item == dismiss) {
             finish({{"kind","close"}});
             return;
@@ -1014,6 +1032,7 @@ class QuickClipboard {
             return 0;
         case WM_LBUTTONDBLCLK: {
             pressed = none;
+            if(recovering())return 0;
             const auto item = hit({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
             if(item >= firstRow && item < firstRow+visibleRows && firstClick == selection &&
                first + item-firstRow == selected && !searchBusy && !pasteBusy) confirm();
@@ -1031,6 +1050,10 @@ class QuickClipboard {
             return 0;
         }
         case WM_MOUSEWHEEL:
+            if(recovering()){
+                restore.scroll=std::clamp(restore.scroll+(GET_WHEEL_DELTA_WPARAM(wp)>0?-1:1)*s(64),0,restore.limit);
+                draw();return 0;
+            }
             if(state == State::list && !askStar && reading.empty() && !pasteBusy && !confirmAfterPreview && !searchBusy) {
                 const int step = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1;
                 if(GET_X_LPARAM(lp) - board.left > s(split())) scroll = std::clamp(scroll + step*s(48),0,maxScroll);
@@ -1163,12 +1186,21 @@ public:
         requestList();
         draw();
     }
+    void recover(HWND target,RECT anchor,const std::string &app){
+        close();standalone=false;
+        if(app.empty()||!zaplib::history::availableDesktop()||!show(target,anchor,State::list)||
+           !(watchingLock=WTSRegisterSessionNotification(window,NOTIFY_FOR_THIS_SESSION)!=FALSE)){
+            finish({{"kind","close"}});return;
+        }
+        restore.app=app;loadGroups();draw();
+    }
     void key(UINT vk, std::string ascii) {
         if(state != State::list) return;
         if(!sameTarget()) {
             finish({{"kind","close"}});
             return;
         }
+        if(recovering()){recoveryKey(vk);draw();return;}
         if(keys.size() < 32) keys.push_back({vk,std::move(ascii)});
         else status = L"输入暂时繁忙，请重试";
         drainKeys();
@@ -1194,6 +1226,7 @@ public:
         }
         editor = nullptr;
         worker.reset(++session);
+        restore=Recovery{};
         query.clear();
         reading.clear();
         readingCaret = 0;

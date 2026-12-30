@@ -156,6 +156,8 @@ internal sealed partial class Surface
         page.Children.Add(PgDerived(()=>Flag(view,"shortcutConflict")?
             "快捷键已被占用。请选择另一组按键，或释放占用后等待重新连接。":"",14,false,PgFailure));
         page.Children.Add(PgLabel("候选操作",17,true));
+        page.Children.Add(RowGroup(PgSettingRow("找回输入",ButtonOf("设置快捷键",()=>Send(544)),
+            "默认 Ctrl + Shift + H，开启输入防丢后生效")));
         page.Children.Add(RowGroup(PgSettingRow("翻页",PgLabel("− / ＋    或    PgUp / PgDn",15,false,PgAccent)),
             PgSettingRow("展开与选词",PgLabel("↑ ↓   和   数字键",15,false,PgAccent),"数字跟随高亮行")));
         SaveHint(page);
@@ -165,6 +167,8 @@ internal sealed partial class Surface
     private FrameworkElement Privacy()
     {
         var page=PgHeading("隐私");
+        page.Children.Add(RowGroup(PgSettingRow("输入历史与统计",ButtonOf("记录设置",()=>Send(543)),
+            "仅保存在本机。单独开启输入防丢或统计，也可排除应用。")));
         page.Children.Add(PgLabel("本机学习",17,true));
         page.Children.Add(RowGroup(PgSettingRow("个性化学习",PgToggle(360,"个性化学习",()=>Flag(PgSettings,"learning")),
             "仅在允许学习的输入框内，根据选词调整候选顺序"),

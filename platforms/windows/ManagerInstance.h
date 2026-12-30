@@ -87,7 +87,7 @@ inline std::unique_ptr<Request> receive(HWND sender){
     if(!DuplicateHandle(launcher.h,source,GetCurrentProcess(),&request->source.h,
         SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,0)||!GetProcessId(request->source.h))return {};
     request->query=zapipc::widen(query).substr(0,256);
-    request->info={{"dll",dll},{"service",service},{"protocol",zapipc::protocol},
+    request->info={{"dll",dll},{"service",service},{"protocol",zapipc::protocol},{"history",data.value("history",false)},
                    {"source",reinterpret_cast<uintptr_t>(request->source.h)}};
     return request;
 }

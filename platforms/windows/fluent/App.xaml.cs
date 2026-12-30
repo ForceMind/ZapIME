@@ -33,6 +33,7 @@ internal static class Program
     private static readonly RenderCallback Render = Update;
     private static DesktopWindowXamlSource? source;
     private static Surface? surface;
+    internal static nint MainWindow { get; private set; }
     internal static void Trace(string stage, Exception? ex=null)
     {
         if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
@@ -48,8 +49,9 @@ internal static class Program
         try
         {
             if(window==0){
-                source?.Dispose(); source=null; surface=null; return 1;
+                surface?.StopJournal();source?.Dispose(); source=null; surface=null;MainWindow=0;return 1;
             }
+            MainWindow=window;
             if(source==null){
                 Trace("initialize");
                 source=new DesktopWindowXamlSource();
