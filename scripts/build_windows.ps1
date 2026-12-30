@@ -7,6 +7,7 @@ function Checked([scriptblock]$Command) {
     if ($LASTEXITCODE -ne 0) { throw "Native command failed: $Command" }
 }
 Checked { python scripts/verify_upstream.py }
+Checked { dotnet build platforms/windows/tests/models/ModelTests.csproj --configuration Release --artifacts-path "$PWD/target/windows-model-tests" }
 # The unpackaged desktop UI ships with its runtime. Nothing is installed on the runner.
 # PRI generation uses the Visual Studio packaging tasks, absent from dotnet MSBuild.
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'

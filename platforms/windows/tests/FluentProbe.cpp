@@ -27,7 +27,7 @@ static int probe(zaplib::fluent::Publish render){
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);
     int result=0;
     // Layout every native route with synthetic data, including a theme transition.
-    for(int id:{301,302,303,101,308,102,541,542,543,544,304,306,305,307}){
+    for(int id:{301,302,303,101,308,102,541,542,543,544,545,304,306,305,307}){
         const auto sample=std::string("{\"nav\":")+std::to_string(id)+
             ",\"dark\":"+(id==302?"true":"false")+
             R"(,"account":{"page":0},"settings":{},"controls":{},
@@ -50,6 +50,15 @@ static int probe(zaplib::fluent::Publish render){
 }
 
 int wmain(){
+    GUID scope{};
+    if(FAILED(CoCreateGuid(&scope)))return 8;
+    std::wstring label;
+    for(size_t n=0;n<sizeof(scope);++n){
+        constexpr wchar_t digits[]=L"0123456789abcdef";
+        auto b=reinterpret_cast<const unsigned char*>(&scope)[n];
+        label+=digits[b>>4];label+=digits[b&15];
+    }
+    if(!SetEnvironmentVariableW(L"ZAPIME_TEST_LIBRARY_ID",label.c_str()))return 8;
     if(FAILED(OleInitialize(nullptr)))return 9;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto result=zaplib::fluent::launch(probe);

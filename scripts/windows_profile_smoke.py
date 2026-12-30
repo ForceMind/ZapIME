@@ -153,6 +153,12 @@ def main():
     subprocess.run([str(directory / "ZapIMEJournalTests.exe")], cwd=directory,
                    check=True, timeout=30)
     fluent_pages(directory)
+    # Model tests create their own isolated user directories, only after the
+    # clean installation gate has finished and removed its registration.
+    subprocess.run(["dotnet", str(directory.parents[1] / "windows-model-tests/bin/ModelTests/release/ModelTests.dll")],
+                   check=True, timeout=40)
+    subprocess.run(["pwsh", "-NoProfile", "-File", str(Path(__file__).with_name("windows_model_smoke.ps1"))],
+                   check=True, timeout=65)
     print("PASS disposable-runner profile guard, process activation, RichEdit typing and cleanup")
 
 
