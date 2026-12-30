@@ -11,14 +11,14 @@ S3/S4 内置账号和同步进度见 [STATUS](STATUS.md)，S1–S6 总计划在�
 
 ### W9–W14 · 2026-12-30
 
-W9 和 W10 已在 Windows 开发版 `c31047d` 验收，[查看记录](STATUS.md#windows-typing-memory)。W11 和 W12 目前只交付[四页高保真效果图](design/windows-history-statistics/Windows-W11-W12.pdf)，[视觉方向待确认](STATUS.md#windows-history-statistics)。尚未画交互线稿、实施记录或采集统计。
+W9 和 W10 已在 Windows 开发版 `c31047d` 验收，[查看记录](STATUS.md#windows-typing-memory)。W11 和 W12 已确认[四页高保真效果图](design/windows-history-statistics/Windows-W11-W12.pdf)，[23 页交互线稿](design/windows-history-statistics/interaction/Windows-W11-W12-Interaction.pdf) 待确认。先看第 10 页的[四步找回](design/windows-history-statistics/interaction/10.png)。[设计进度与待确认规则](STATUS.md#windows-history-statistics)。未实现或启用输入记录与统计。
 
 | 步骤 | 用户可见行为 | 验收 |
 | --- | --- | --- |
 | W9 混拼、分词与纠错 | 保留整词和分段选项，允许回到较短的词边界补齐尾词 | `shoujibanb`、`shoujibanbe`、`shoujibanben` 首选「手机版本」，`shoujiban` 保留「手机版」。核对旧代次、原拼音、混拼和纠错开关 |
 | W10 选词记忆 | 确认上屏后逐步提升常用词。全拼、首字母和混拼按可信读音共享。整句作为组合学习，保留前文、手动词与置顶优先级 | 合成库验证首次及重复选词、重开、跨拼法、删除、衰减、禁学和部分选词。旧版用户数据可继续使用 |
-| W11 输入历史与防丢 | 自愿开启的本机分段恢复，按应用排除并可清除 | 后续先确认权限、保存期限和界面，不采集密码或私密字段 |
-| W12 输入统计 | 字数、速度和首选命中率等汇总 | 后续可单独开启，无需保存输入正文 |
+| W11 输入历史与防丢 | 自愿开启本机历史，按应用搜索、排除和清理，快捷找回选中的片段 | 线稿第 2–17 页待确认。核对分组、保留期限、敏感输入排除、目标变化与防重复插入 |
+| W12 输入统计 | 独立开启，按时段查看字数、速度和首选命中率 | 线稿第 18–23 页待确认。核对计算口径、缺失值与清空范围，统计不保存正文 |
 | W13 AI 接入与对话 | 本地或用户配置的服务，显式选取要处理的内容 | 后续确认数据范围，联网默认关闭 |
 | W14 AI 写作与润色 | 按指令起草、改写、纠错、翻译，原文可保留 | 后续预览确认再插入，不替用户发送 |
 
