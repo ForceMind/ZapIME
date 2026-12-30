@@ -16,6 +16,7 @@ const APPLICATION_ID: i64 = 0x5a_41_50_57;
 const CONFIRMATION_LIMIT: i64 = 8;
 const CONFIRMATION_THRESHOLD: i64 = 3;
 const CONFIRMATION_DECAY_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+const TRIAL_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -75,8 +76,17 @@ const SCHEMA: &str = "
     CREATE UNIQUE INDEX library_origin ON library_records(origin) WHERE kind='favorite';
 ";
 
-// History never enters the records table observed by the sync triggers.
-const CLIP_HISTORY_SCHEMA: &str = "
+// History and provisional words stay outside the table observed by sync.
+const LOCAL_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS library_word_trials (
+        id TEXT PRIMARY KEY, rev INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind='word'),
+        text TEXT NOT NULL, code TEXT NOT NULL, spelling TEXT NOT NULL,
+        learned INTEGER NOT NULL CHECK(learned=1), pinned INTEGER NOT NULL CHECK(pinned=0),
+        expires INTEGER NOT NULL, created INTEGER NOT NULL, used INTEGER NOT NULL,
+        origin TEXT NOT NULL, confirmations INTEGER NOT NULL CHECK(confirmations BETWEEN 1 AND 2),
+        confirmed INTEGER NOT NULL, UNIQUE(code,text)
+    );
+    CREATE INDEX IF NOT EXISTS library_trial_expiry ON library_word_trials(expires);
     CREATE TABLE IF NOT EXISTS library_local_history (
         id TEXT PRIMARY KEY, rev INTEGER NOT NULL, text TEXT NOT NULL,
         pinned INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL, created INTEGER NOT NULL
@@ -165,7 +175,7 @@ impl Record {
     }
 
     fn write(&self, db: &Connection) -> Result<()> {
-        if self.local {
+        if self.local && self.kind == "clip" {
             db.execute(
                 "INSERT INTO library_local_history(id,rev,text,pinned,expires,created)
                  VALUES (?1,?2,?3,?4,?5,?6)
@@ -175,7 +185,9 @@ impl Record {
             .storage()?;
             return Ok(());
         }
-        let table = if self.kind == "snippet" {
+        let table = if self.local {
+            "library_word_trials"
+        } else if self.kind == "snippet" {
             "library_snippets"
         } else {
             "library_records"
@@ -205,6 +217,13 @@ impl Record {
             ],
         )
         .storage()?;
+        if !self.local && self.kind == "word" {
+            db.execute(
+                "DELETE FROM library_word_trials WHERE code=?1 AND text=?2",
+                params![self.code, self.text],
+            )
+            .storage()?;
+        }
         Ok(())
     }
 
@@ -295,6 +314,7 @@ fn select_record(db: &Connection, id: &str) -> Result<Option<Record>> {
         ("library_records", false),
         ("library_snippets", false),
         ("library_local_clips", true),
+        ("library_word_trials", true),
     ] {
         let record = db
             .query_row(
@@ -404,8 +424,9 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
         .storage()?;
     let learned: i64 = if kind == "word" {
         db.query_row(
-            "SELECT count(*) FROM library_records WHERE kind='word' AND learned=1",
-            [],
+            "SELECT (SELECT count(*) FROM library_records WHERE kind='word' AND learned=1)
+                + (SELECT count(*) FROM library_word_trials WHERE expires>?1)",
+            [now],
             |r| r.get(0),
         )
         .storage()?
@@ -677,7 +698,29 @@ fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Va
         }
     }
     let related = related_words(db, request, &code, now)?;
-    Ok(json!({"rows":matching,"version":version,"single_scores":scores,"related":related}))
+    let mut result =
+        json!({"rows":matching,"version":version,"single_scores":scores,"related":related});
+    if request["trials"] == true && code.len() >= 2 {
+        let mut statement = db.prepare_cached(&format!(
+            "SELECT {FIELDS} FROM library_word_trials r
+             WHERE r.code=?1 AND r.created<=?2 AND r.expires>?2 AND NOT EXISTS
+             (SELECT 1 FROM library_records w WHERE w.kind='word' AND w.code=r.code AND w.text=r.text)
+             ORDER BY r.confirmations DESC,r.used DESC,r.id LIMIT 2"
+        )).storage()?;
+        let trials = statement
+            .query_map(params![code, now], |row| {
+                let mut trial = Record::read(row)?;
+                trial.local = true;
+                Ok(trial.json(String::new()))
+            })
+            .storage()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .storage()?;
+        if !trials.is_empty() {
+            result["trials"] = Value::Array(trials);
+        }
+    }
+    Ok(result)
 }
 
 struct Change {
@@ -882,7 +925,19 @@ fn learn(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change>
     if whole && !valid_reading(&spelling, text) {
         return Err("invalid");
     }
-    let mut record = if let Some(existing) = word_record(db, &code, text)? {
+    let existing = word_record(db, &code, text)?;
+    if request["trial"] == true {
+        if !whole {
+            return Err("invalid");
+        }
+        if existing.is_none() {
+            return confirm_trial(db, request, now, rev, code, spelling, text);
+        }
+        if request.get("id").is_some() {
+            return Err("stale");
+        }
+    }
+    let mut record = if let Some(existing) = existing {
         existing
     } else {
         word_capacity(db)?;
@@ -905,12 +960,92 @@ fn learn(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change>
     Ok(Change::done(record.id))
 }
 
+// Called inside the normal immediate transaction after a successful TSF edit.
+// Keep the first deadline fixed. A direct pick must still name the displayed
+// revision, while another explicit piece-by-piece composition starts by code.
+fn confirm_trial(
+    db: &Connection,
+    request: &Value,
+    now: i64,
+    rev: i64,
+    code: String,
+    spelling: String,
+    text: &str,
+) -> Result<Change> {
+    let mut record = if request.get("id").is_some() {
+        let prior = current(db, request, now)?;
+        if !prior.local
+            || prior.kind != "word"
+            || prior.code != code
+            || prior.text != text
+            || prior.spelling != spelling
+            || prior.created > now
+        {
+            return Err("stale");
+        }
+        prior
+    } else {
+        let sql = format!("SELECT {FIELDS} FROM library_word_trials r WHERE code=?1 AND text=?2");
+        if let Some(prior) = db
+            .query_row(&sql, params![code, text], Record::read)
+            .optional()
+            .storage()?
+        {
+            if prior.spelling != spelling || prior.created > now {
+                return Err("stale");
+            }
+            prior
+        } else {
+            let count: i64 = db
+                .query_row("SELECT count(*) FROM library_word_trials", [], |r| r.get(0))
+                .storage()?;
+            if count >= MAX_WORDS {
+                return Err("storage");
+            }
+            let mut new = Record::new("word", text, rev, now);
+            new.code = code;
+            new.spelling = spelling;
+            new.learned = true;
+            new.expires = now.checked_add(TRIAL_MS).ok_or("invalid")?;
+            new
+        }
+    };
+    record.rev = rev;
+    record.confirmations += 1;
+    record.confirmed = now;
+    record.used = now;
+    record.local = record.confirmations < CONFIRMATION_THRESHOLD;
+    if !record.local {
+        word_capacity(db)?;
+        record.expires = 0;
+    }
+    record.write(db)?;
+    Ok(if record.local {
+        Change::local(record.id)
+    } else {
+        Change::done(record.id)
+    })
+}
+
 fn pin_candidate(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change> {
     let text = word(string(request, "text")?)?;
     let (code, spelling) = pinyin(string(request, "code")?)?;
     let pinned = request["pinned"].as_bool().ok_or("invalid")?;
     let existing = word_record(db, &code, text)?;
     let mut before = Vec::with_capacity(2);
+    if request.get("id").is_some() {
+        let trial = current(db, request, now)?;
+        if existing.is_some()
+            || !trial.local
+            || trial.kind != "word"
+            || trial.code != code
+            || trial.text != text
+            || trial.created > now
+        {
+            return Err("stale");
+        }
+        before.push(trial);
+    }
     let (mut record, inserted) = if let Some(record) = existing {
         before.push(record.clone());
         (record, None)
@@ -939,7 +1074,7 @@ fn clear(db: &Connection, request: &Value) -> Result<Change> {
                 "SELECT {FIELDS} FROM library_records r WHERE kind='word' AND learned=1 LIMIT ?1"
             );
             let mut statement = db.prepare_cached(&sql).storage()?;
-            let before = statement
+            let mut before = statement
                 .query_map([MAX_WORDS + 1], Record::read)
                 .storage()?
                 .collect::<rusqlite::Result<Vec<_>>>()
@@ -947,6 +1082,16 @@ fn clear(db: &Connection, request: &Value) -> Result<Change> {
             if before.len() as i64 > MAX_WORDS {
                 return Err("storage");
             }
+            let mut trials = db
+                .prepare(&format!("SELECT {FIELDS} FROM library_word_trials r"))
+                .storage()?;
+            for item in trials.query_map([], Record::read).storage()? {
+                let mut trial = item.storage()?;
+                trial.local = true;
+                before.push(trial);
+            }
+            db.execute("DELETE FROM library_word_trials", [])
+                .storage()?;
             db.execute(
                 "DELETE FROM library_records WHERE kind='word' AND learned=1",
                 [],
@@ -965,6 +1110,14 @@ fn clear(db: &Connection, request: &Value) -> Result<Change> {
 
 fn record_change(db: &Connection, request: &Value, op: &str, now: i64, rev: i64) -> Result<Change> {
     let mut record = current(db, request, now)?;
+    if record.local && record.kind == "word" {
+        if op != "delete" {
+            return Err("invalid");
+        }
+        db.execute("DELETE FROM library_word_trials WHERE id=?1", [&record.id])
+            .storage()?;
+        return Ok(Change::undoable(record.id.clone(), vec![record], None));
+    }
     match op {
         "edit" => edit(db, request, record, rev),
         "pin" => {
@@ -1026,7 +1179,8 @@ impl Library {
             .map_err(|_| "storage")?;
         let ready: bool = db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view' AND name='library_local_clips')",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view' AND name='library_local_clips')
+                    AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='library_word_trials')",
                 [],
                 |row| row.get(0),
             )
@@ -1035,7 +1189,7 @@ impl Library {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .storage()?;
-            tx.execute_batch(CLIP_HISTORY_SCHEMA).storage()?;
+            tx.execute_batch(LOCAL_SCHEMA).storage()?;
             tx.commit().storage()?;
         }
         Ok(Self {
@@ -1080,6 +1234,8 @@ impl Library {
             .storage()?;
         let version = library_version(&tx)?;
         let rev = version.checked_add(1).ok_or("storage")?;
+        tx.execute("DELETE FROM library_word_trials WHERE expires<=?1", [now])
+            .storage()?;
         if matches!(op, "clear" | "history_clear" | "candidate")
             && number(request, "version")? != version
         {
@@ -1109,6 +1265,9 @@ impl Library {
             }
             for old in &prior.before {
                 let mut old = old.clone();
+                if old.local && old.kind == "word" && old.expires <= now {
+                    continue;
+                }
                 old.rev = rev;
                 old.write(&tx)?;
             }
@@ -1265,6 +1424,109 @@ mod tests {
             run(&mut library, json!({"op":"list","kind":"snippet"}), NOW + 1)["count"],
             0
         );
+    }
+
+    #[test]
+    fn new_combinations_are_local_until_three_confirmations() {
+        let _guard = CASE.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("words.sqlite3");
+        let mut lib = Library::open(&path).unwrap();
+        let begin =
+            json!({"op":"learn","trial":true,"whole":true,"text":"重掷","code":"chong zhi"});
+        let exact = json!({"op":"lookup","code":"chongzhi","trials":true});
+        let short = json!({"op":"lookup","code":"cz","trials":true,"mixed":true,"readings":{}});
+        run(&mut lib, begin.clone(), NOW);
+        drop(lib);
+        let mut lib = Library::open(&path).unwrap();
+        let first = run(&mut lib, exact.clone(), NOW + 1);
+        let trial = &first["trials"][0];
+        assert_eq!(trial["text"], "重掷");
+        assert_eq!(trial["expires"], NOW + TRIAL_MS);
+        assert_eq!(trial["local"], true);
+        assert_eq!(first["rows"], json!([]));
+        assert!(
+            run(&mut lib, json!({"op":"lookup","code":"chongzhi"}), NOW + 1)
+                .get("trials")
+                .is_none()
+        );
+        let abbreviated = run(&mut lib, short.clone(), NOW + 1);
+        assert!(abbreviated.get("trials").is_none());
+        assert_eq!(abbreviated["related"], json!([]));
+        let mut choose = begin;
+        choose["id"] = trial["id"].clone();
+        choose["rev"] = trial["rev"].clone();
+        run(&mut lib, choose.clone(), NOW + 100);
+        assert_eq!(lib.run(&choose, NOW + 101).unwrap_err(), "stale");
+        let second = run(&mut lib, exact.clone(), NOW + 102);
+        assert_eq!(second["trials"][0]["expires"], NOW + TRIAL_MS);
+        assert_eq!(second["rows"], json!([]));
+        assert_eq!(
+            lib.db
+                .query_row("SELECT count(*) FROM library_records", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        choose["rev"] = second["trials"][0]["rev"].clone();
+        run(&mut lib, choose.clone(), NOW + TRIAL_MS - 1);
+        assert_eq!(lib.run(&choose, NOW + TRIAL_MS).unwrap_err(), "stale");
+        let third = run(&mut lib, exact, NOW + TRIAL_MS);
+        assert!(third.get("trials").is_none());
+        assert_eq!(third["rows"][0]["text"], "重掷");
+        assert_eq!(third["rows"][0]["strength"], 3);
+        assert_eq!(third["rows"][0]["recalled"], true);
+        assert_eq!(
+            run(&mut lib, short, NOW + TRIAL_MS)["related"][0]["text"],
+            "重掷"
+        );
+    }
+
+    #[test]
+    fn trial_deadline_manual_override_delete_and_clear_are_final() {
+        let _guard = CASE.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(&dir.path().join("words.sqlite3")).unwrap();
+        let begin =
+            json!({"op":"learn","trial":true,"whole":true,"text":"重掷","code":"chong zhi"});
+        let exact = json!({"op":"lookup","code":"chongzhi","trials":true});
+        run(&mut lib, begin.clone(), NOW);
+        run(&mut lib, begin.clone(), NOW + TRIAL_MS - 1);
+        let old = run(&mut lib, exact.clone(), NOW + TRIAL_MS - 1)["trials"][0].clone();
+        let later = NOW + TRIAL_MS;
+        assert!(run(&mut lib, exact.clone(), later).get("trials").is_none());
+        assert_eq!(
+            lib.run(&json!({"op":"get","id":old["id"],"rev":old["rev"]}), later)
+                .unwrap_err(),
+            "expired"
+        );
+        run(&mut lib, begin.clone(), later);
+        let new = run(&mut lib, exact.clone(), later);
+        let trial = &new["trials"][0];
+        assert_ne!(trial["id"], old["id"]);
+        let delete = json!({"op":"delete","id":trial["id"],"rev":trial["rev"]});
+        let token = run(&mut lib, delete, later);
+        assert!(run(&mut lib, exact.clone(), later).get("trials").is_none());
+        run(&mut lib, json!({"op":"undo","token":token["token"]}), later);
+        let restored = run(&mut lib, exact.clone(), later);
+        assert_eq!(restored["trials"][0]["id"], trial["id"]);
+        run(
+            &mut lib,
+            json!({"op":"clear","kind":"word","version":restored["version"]}),
+            later,
+        );
+        assert!(run(&mut lib, exact.clone(), later).get("trials").is_none());
+        run(&mut lib, begin.clone(), later);
+        let before = run(&mut lib, exact.clone(), later);
+        let t = &before["trials"][0];
+        let pin = json!({"op":"candidate","id":t["id"],"rev":t["rev"],"version":before["version"],
+            "code":"chongzhi","text":"重掷","pinned":true});
+        run(&mut lib, pin, later);
+        run(&mut lib, begin, later);
+        let after = run(&mut lib, exact, later);
+        assert_eq!(after["rows"][0]["learned"], false);
+        assert_eq!(after["rows"][0]["pinned"], true);
+        assert!(after.get("trials").is_none());
     }
 
     #[test]

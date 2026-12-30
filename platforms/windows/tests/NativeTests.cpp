@@ -320,6 +320,87 @@ int main(){
         auto options=[&](bool mixed,bool correction,int fuzzy){
             return request(handle,{{"op","windows_options"},{"mixed",mixed},{"correction",correction},{"fuzzy",fuzzy}});
         };
+        for(bool correction:{false,true}){
+            require(!options(true,correction,0).contains("error"),"configure mixed spelling precedence");
+            for(const auto &test:std::initializer_list<std::pair<const char*,const char*>>{
+                    {"shizenmy","是怎么样"},{"zenmy","怎么样"},{"shizeny","是怎样"}}){
+                require(rank(test.first,test.second)==1&&view.at("code")==test.first,
+                        "literal mixed spelling retains every key");
+                if(correction&&std::string(test.first)=="shizenmy")
+                    require(view.at("candidates").at(1)=="是怎样","correction remains selectable");
+                auto answer=request(handle,{{"op","select"},{"index",0},{"generation",view.at("generation")}});
+                require(answer.at("commit")==test.second&&answer.at("preedit")=="","mixed spelling committed once");
+            }
+        }
+        require(rank("nihso","你好")==1,"typo still corrected without a complete literal answer");
+        request(handle,{{"op","reset"}});
+        std::cout<<"PASS W12.1 literal mixed syllables ahead of correction and original typo fallback\n";
+        {
+            // Use the real decoder, checked syllables and SQLite ABI. A fresh
+            // worker for each request closes the thread-local DB between uses.
+            const auto db=(root/L"trial.sqlite3").u8string();
+            auto library=[&](Json op){
+                op["db"]=db;
+                std::packaged_task<Json()> task([text=op.dump()]{
+                    auto buffer=zapime_library(reinterpret_cast<const uint8_t*>(text.data()),text.size());
+                    struct Guard{ZapBuffer b;~Guard(){zapime_buffer_free(b);}}guard{buffer};
+                    return Json::parse(buffer.data,buffer.data+buffer.len);
+                });
+                auto value=task.get_future();
+                std::thread(std::move(task)).join();
+                auto result=value.get();
+                require(!result.contains("error"),"trial library request");
+                result["_profile"]=db;
+                return result;
+            };
+            const Json lookup={{"op","lookup"},{"code","chongzhi"},{"trials",true}};
+            require(rank("chongzhi","重掷")==0,"fixture starts without combination");
+            auto first=rank("chongzhi","重");
+            require(first>0&&view.at("readings").at("重")=="chong","polyphonic character typed reading");
+            zaplib::PersonalRows rows;
+            zaplib::SelectionChain chain;
+            auto state=view;
+            rows.initialize(state);
+            rows.applyLookup(state,library(lookup));
+            auto &prefix=rows.entries.at(first-1);
+            auto suffix=request(handle,{{"op","select"},{"index",prefix.source},{"generation",view.at("generation")}});
+            require(suffix.at("commit")=="重"&&suffix.at("code")=="zhi","remaining syllable");
+            chain.append(rows,prefix,suffix,1);
+            rows.initialize(suffix);
+            rows.applyLookup(suffix,library({{"op","lookup"},{"code","zhi"}}));
+            require(chain.continues(rows,1)&&!chain.continues(rows,2),"same composition and preferences");
+            auto tail=std::find_if(rows.entries.begin(),rows.entries.end(),[](const auto &e){return e.text=="掷";});
+            require(tail!=rows.entries.end()&&tail->single&&rows.singles.at("掷")==rows.code,"verified final single");
+            auto last=request(handle,{{"op","select"},{"index",tail->source},{"generation",suffix.at("generation")}});
+            require(last.at("commit")=="掷"&&last.at("preedit")=="","final character committed");
+            Json ack={{"op","learn"},{"_profile",db},{"code",rows.code},{"text","掷"},{"literalSingle",true}};
+            require(!chain.combine(ack,"掷")&&!chain.combine(ack,"重置"),"missing or changed final context");
+            require(chain.combine(ack,"重掷")&&ack.at("trial")==true&&ack.at("code")=="chong zhi","full trial");
+            library(ack);
+            for(int count=1;count<=3;++count){
+                auto found=library(lookup);
+                auto raw=view;
+                rows.initialize(raw);
+                rows.applyLookup(raw,found);
+                const size_t index=count==3?0:1;
+                const auto &entry=rows.entries.at(index);
+                require(entry.text=="重掷"&&entry.source==SIZE_MAX&&entry.trial()==(count<3),"trial and promotion");
+                if(count==3)break;
+                require(rows.entries[0].text=="充值"&&rows.change("delete",1).is_object(),"no first place or undeletable trial");
+                auto saved=library({{"op","get"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}});
+                require(saved.at("row").at("text")=="重掷","direct insertion recheck");
+                Json confirm={{"op","learn"},{"trial",true},{"whole",true},{"text",entry.text},{"code",entry.reading},
+                              {"id",entry.record.at("id")},{"rev",entry.record.at("rev")}};
+                zaplib::PersonalRows disabled;
+                raw=view;
+                disabled.initialize(raw);
+                disabled.adaptive=false;
+                disabled.applyLookup(raw,found);
+                require(raw.at("candidates")==view.at("candidates"),"learning disabled ignores provisional words");
+                library(confirm);
+            }
+            std::cout<<"PASS W12.1 verified single pieces, trial across reopen, opt-out and third-choice promotion\n";
+        }
         for(int fuzzy:{0,32}){
             require(!options(true,true,fuzzy).contains("error"),"W9 configure mixed pinyin");
             for(const auto &test:std::initializer_list<std::pair<const char*,const char*>>{
