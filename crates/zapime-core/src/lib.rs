@@ -457,7 +457,8 @@ impl InputSession {
                     let reading = match *index {
                         Some(i) => {
                             let row = &snapshot.candidates[i];
-                            let typed = if snapshot.candidate_answers_key.get(i) == Some(&true) {
+                            let complete = snapshot.candidate_answers_key.get(i) == Some(&true);
+                            let typed = if complete {
                                 raw
                             } else {
                                 let n = row.pinyin.bytes().filter(|&b| b != b'\'').count();
@@ -473,7 +474,11 @@ impl InputSession {
                                 }
                                 part
                             };
-                            windows_candidates::reading(row, typed)
+                            if !complete && text.chars().count() == 1 {
+                                windows_candidates::single_piece(row, typed)
+                            } else {
+                                windows_candidates::reading(row, typed)
+                            }
                         }
                         None => windows.joined_reading(text, raw).map(str::to_owned),
                     };

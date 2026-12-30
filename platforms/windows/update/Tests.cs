@@ -74,17 +74,23 @@ namespace ZapIME
         }
         static void CheckHandoffPointers()
         {
-            const string active = "bf356f2";
-            const string original = "08cc952d9f48f7f0d0189fa003b422ffaf510905067635b9742e74ca887da95f";
-            const string primary = "d6873ad6dde9c47da815cab487d97ec14516db93a1f1b00c31c2b8bed755e188";
-            const string fallback = "b9c5ccba2dffa206a619c9c0e68033bba63b342e281888479c2ead00c639a216";
-            const string packaged = primary + "\n51b74b02e1e286fd4df3891afa76bf7620bff72cd53a3dbed9a09ed7afdf162a";
-            const string pair = primary + "\n" + fallback;
+            const string handoff = "d6873ad6dde9c47da815cab487d97ec14516db93a1f1b00c31c2b8bed755e188";
+            CheckPointerSet("bf356f2", "08cc952d9f48f7f0d0189fa003b422ffaf510905067635b9742e74ca887da95f",
+                handoff, "b9c5ccba2dffa206a619c9c0e68033bba63b342e281888479c2ead00c639a216",
+                "51b74b02e1e286fd4df3891afa76bf7620bff72cd53a3dbed9a09ed7afdf162a");
+            CheckPointerSet("c31047d", "e842420a5b87388c9b576a73fb6880af2774e75ce45bbe76f3e84f9abc26ef95",
+                "5e09d674e7edb4855245d3b1aad3c98faac9e21327e80331141faf4750441efa", handoff,
+                "2f77ea5f211cf223ad49f09f95898fac850983598c31975975bfbbd2e82a5e50");
+        }
+        static void CheckPointerSet(string active, string original, string primary, string fallback, string packagedFallback)
+        {
+            string packaged = primary + "\n" + packagedFallback;
+            string pair = primary + "\n" + fallback;
             string root = Path.Combine(Path.GetTempPath(), "zapime-pointer-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
-                foreach (string id in new[] { active, "1234567", "8f5ec8e", "e408dd2", "28e488b", "8fca44f",
+                foreach (string id in new[] { "c31047d", "bf356f2", "1234567", "8f5ec8e", "e408dd2", "28e488b", "8fca44f",
                                               "83f7078", "d8f40bd", "0d75ef6", "8e6ee92", "365f558", "0449a64", "3d23ff0" })
                 {
                     string dir = Directory.CreateDirectory(Path.Combine(root, id)).FullName;
@@ -93,8 +99,9 @@ namespace ZapIME
                     {
                         File.WriteAllText(path, pair);
                         Require(Installation.VerifiedPriorPointer(dir, original, active) ==
-                            (id != active && id != "1234567"), "retained bridge membership " + id);
+                            (id != active && id != "1234567" && id != "c31047d"), "retained bridge membership " + id);
                         Require(!Installation.VerifiedPriorPointer(dir, original, null) &&
+                            !Installation.VerifiedPriorPointer(dir, original, active == "c31047d" ? "bf356f2" : "c31047d") &&
                             !Installation.VerifiedPriorPointer(dir, original, "8f5ec8e"), "wrong bridge owner");
                         foreach (string bad in new[] { fallback + "\n" + primary, pair + "\n",
                                 primary + "\n" + new string('a', 64), packaged })
@@ -103,13 +110,13 @@ namespace ZapIME
                             Require(!Installation.VerifiedPriorPointer(dir, original, active), "stale or changed pointer");
                         }
                         if (id == active) Require(Installation.VerifiedPriorPointer(dir, original, null),
-                            "bf356f2 requires its archived pointer");
+                            active + " requires its archived pointer");
                     }
                     finally { File.Delete(path); Directory.Delete(dir); }
                 }
             }
             finally { Directory.Delete(root); }
-            Console.WriteLine("PASS bf356f2 archived pointer, eleven retained bridge pairs and rejection cases");
+            Console.WriteLine("PASS " + active + " archived pointer, retained bridge pairs and rejection cases");
         }
 
         static void ManagedUpgrade(string dir, string data)

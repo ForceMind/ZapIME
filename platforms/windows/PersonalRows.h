@@ -75,6 +75,7 @@ struct PersonalRows {
         int evidence=0;
         std::string reading;
         bool snippet()const{return record.is_object()&&record.value("kind","")=="snippet";}
+        bool trial()const{return record.is_object()&&record.value("local",false)&&record.value("kind","")=="word";}
         bool customizable()const{return complete&&!symbol&&!snippet();}
     };
     std::vector<Entry> entries;
@@ -209,6 +210,21 @@ struct PersonalRows {
             }
         }
         entries.insert(entries.begin()+std::min<size_t>(5,entries.size()),recent.begin(),recent.end());
+        // Exact, provisional combinations have no ranking evidence yet. Keep
+        // the normal first answer and every established preference ahead.
+        if(adaptive&&result.contains("trials")&&(!entries.empty()||!priority.empty())){
+            size_t slot=entries.empty()?0:1;
+            while(slot<entries.size()&&entries[slot].preferred)++slot;
+            for(const auto &row:result.at("trials")){
+                const auto value=row.at("text").get<std::string>();
+                auto matches=[&](const Entry &e){return e.text==value;};
+                if(row.at("code")!=code||std::any_of(priority.begin(),priority.end(),matches)||
+                   std::any_of(entries.begin(),entries.end(),matches))continue;
+                Entry trial{value,SIZE_MAX,true,row};
+                trial.reading=row.at("spelling").get<std::string>();
+                entries.insert(entries.begin()+slot++,std::move(trial));
+            }
+        }
         entries.insert(entries.begin(),priority.begin(),priority.end());
         publish(state);
     }
@@ -223,7 +239,8 @@ struct PersonalRows {
         adaptive=learning;
         if(enabled&&!code.empty()){
             Json lookup={{"op","lookup"},{"code",code}};
-            if(learning&&!singles.empty())lookup["singles"]=std::move(singles);
+            if(learning&&!singles.empty())lookup["singles"]=singles;
+            if(learning&&code.size()>=2)lookup["trials"]=true;
             if(learning&&mixed&&code.size()>=2){
                 Json readings=Json::object();
                 for(const auto &entry:entries)
@@ -257,7 +274,11 @@ struct PersonalRows {
             return {{"op","delete"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}};
         if((action=="pin"||action=="unpin")&&entry.complete){
             auto target=entry.record.is_object()?entry.record.value("code",code):code;
-            return {{"op","candidate"},{"code",target},{"text",entry.text},{"pinned",action=="pin"},{"version",revision}};
+            Json op={{"op","candidate"},{"code",target},{"text",entry.text},{"pinned",action=="pin"},{"version",revision}};
+            if(entry.trial()){
+                op["id"]=entry.record.at("id");op["rev"]=entry.record.at("rev");
+            }
+            return op;
         }
         return nullptr;
     }
@@ -267,6 +288,7 @@ struct PersonalRows {
 // can turn consecutive pieces of one composition into a learned phrase.
 struct SelectionChain {
     std::string text,reading,remaining;
+    bool includesSingle=false;
     fs::path profile;
     uint64_t settings=0;
     bool continues(const PersonalRows &rows,uint64_t revision)const{
@@ -283,17 +305,23 @@ struct SelectionChain {
             *this={};return;
         }
         text+=piece.text;
+        includesSingle|=piece.reading.find(' ')==std::string::npos;
         if(!reading.empty())reading+=' ';
         reading+=piece.reading;
         remaining=std::move(suffix);profile=rows.profile;settings=revision;
     }
     bool combine(Json &ack,const std::string &context)const{
-        if(text.empty()||!ack.value("whole",false)||ack.value("_profile","")!=profile.u8string())return false;
+        if(text.empty()||(!ack.value("whole",false)&&!ack.value("literalSingle",false))||
+           ack.value("trial",false)||ack.value("_profile","")!=profile.u8string())return false;
         auto combined=text+ack.at("text").get<std::string>();
-        auto spelling=reading+" "+ack.at("code").get<std::string>();
+        auto tail=ack.at("code").get<std::string>();
+        auto spelling=reading+" "+tail;
+        tail.erase(std::remove(tail.begin(),tail.end(),' '),tail.end());
+        if((includesSingle||ack.value("literalSingle",false))&&tail!=remaining)return false;
         if(spelling.size()>128||context.size()<combined.size()||
            context.compare(context.size()-combined.size(),combined.size(),combined)!=0)return false;
-        ack["text"]=combined;ack["code"]=spelling;ack["exact"]=false;
+        ack["text"]=combined;ack["code"]=spelling;ack["exact"]=false;ack["whole"]=true;
+        if(tail==remaining)ack["trial"]=true;
         return true;
     }
 };

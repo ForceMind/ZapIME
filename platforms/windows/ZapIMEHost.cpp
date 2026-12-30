@@ -164,7 +164,8 @@ class Host {
         // Freeze rendering, decoder and selection mapping for one composition.
         if(op.at("op")=="key"&&!configureIdle())return {{"error","windows_options_failed"}};
         Json chosen=nullptr;
-        bool exact=false,whole=false;
+        bool exact=false,whole=false,literalSingle=false;
+        Json trial=nullptr;
         std::string previousCode;
         if(op.at("op")=="select"){
             const size_t index=op.at("index").get<size_t>();
@@ -194,6 +195,8 @@ class Host {
                 whole=!entry.reading.empty();
                 previousCode=whole?entry.reading:rows.code;
                 chosen=entry.text;
+                literalSingle=entry.single&&rows.singles.value(entry.text,"")==rows.code;
+                if(entry.trial())trial=entry.record;
                 exact=(entry.exact||entry.single)&&entry.source!=SIZE_MAX;
             }
             if(entry.source==SIZE_MAX){
@@ -206,12 +209,16 @@ class Host {
             }
             if(!view.contains("error")&&personal&&active.learning&&rows.available&&!entry.complete)
                 pieces.append(rows,entry,view,active.revision);
-            else if(!whole||view.contains("error"))pieces={};
+            else if((!whole&&!literalSingle)||!trial.is_null()||view.contains("error"))pieces={};
         }else view=run(op);
         if(view.contains("error"))return view;
-        if(chosen.is_string()&&view.at("commit")==chosen&&view.at("preedit")==""&&!previousCode.empty()&&!rows.profile.empty())
+        if(chosen.is_string()&&view.at("commit")==chosen&&view.at("preedit")==""&&!previousCode.empty()&&!rows.profile.empty()){
             proposed={{"op","learn"},{"code",previousCode},{"text",chosen},{"exact",exact},
-                      {"whole",whole},{"_profile",rows.profile.u8string()}};
+                      {"whole",whole},{"literalSingle",literalSingle},{"_profile",rows.profile.u8string()}};
+            if(!trial.is_null()){
+                proposed["trial"]=true;proposed["id"]=trial.at("id");proposed["rev"]=trial.at("rev");
+            }
+        }
         rows.project(view,personal,library,active.learning&&settings.snapshot().learning);
         view.erase("complete");
         if(!proposed.is_null()&&settings.snapshot().learning)view["predict"]=true;

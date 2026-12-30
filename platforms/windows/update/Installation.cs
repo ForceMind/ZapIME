@@ -35,6 +35,7 @@ namespace ZapIME
         private const string PriorPaste = "2db710c";
         private const string PriorBrowser = "93e5702";
         private const string PriorS7 = "3d23ff0";
+        private const string PriorMemory = "c31047d";
         private const string PriorHandoff = "bf356f2";
         private const string PriorQuick = "8f5ec8e";
         private const string PriorHistory = "e408dd2";
@@ -50,6 +51,7 @@ namespace ZapIME
             PriorQuick, PriorHistory, PriorWinUI, PriorKeypad, PriorBlue, PriorConsent,
             PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7
         };
+        private static readonly string[] MemoryRetained = new List<string>(HandoffRetained) { PriorHandoff }.ToArray();
         private const string PriorS7Original = "f628b0bc1eb9c99ca034a9513a724209d2325eec8d9dd04bea3c54948a599065";
         private const string PriorS7Hot = "7bf6bac711355fba2c8c907883717b38866277375f1e10cfb041f7b61e15e842";
         private static readonly Regex Digest = new Regex(@"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
@@ -720,6 +722,11 @@ namespace ZapIME
             string file = Path.Combine(dir, "current.txt");
             string hash = Sha(file);
             string id = Path.GetFileName(dir);
+            // Only the twelve known retained hosts carry c31047d / bf356f2.
+            if (retainedBy == PriorMemory)
+                return Array.IndexOf(MemoryRetained, id) >= 0 &&
+                    hash == "39d30b6d77b7e19b0118532d3cc10f91f6bb0cdd04f204db34b21b4696bc4924";
+            if (id == PriorMemory) return retainedBy == null && hash == originalHash;
             // bf356f2 owns its packaged pointer. Only its eleven retained bridges
             // may carry the exact bf356f2 / 8f5ec8e pair, never an older pair.
             if (retainedBy == PriorHandoff)
@@ -818,6 +825,11 @@ namespace ZapIME
                 manifestHash = "dd9b020947c90e239b9696c21333a5e17c6b2cd979a1fc7bce5c67ab13d6ed04";
                 setupHash = "9de02eca02b130a1cf77cbf4bc230f25302257a447403a694384fde00f8ef762";
             }
+            if (Path.GetFileName(dir) == PriorMemory)
+            {
+                manifestHash = "2d316b4b6a7de1c7e3da9d9f3eaec28b0411420990cb1239921511e537d10af1";
+                setupHash = "315bd99f8bd78f082e0e24b7c67fc30a71b9f14d083258672904c8665294c8d2";
+            }
             if (Path.GetFileName(dir) == PriorHandoff)
             {
                 manifestHash = "6fcb31359669bb89f38ba2b7f42f2fbe11d5574598399cb8feac5d4e161aec0b";
@@ -879,15 +891,17 @@ namespace ZapIME
                         throw new CryptographicException("原 S7 安装文件已经变化，无法升级。");
             }
             if (retainedBy == null) TransferMaintenance(dir, null, null);
-            else if (Array.IndexOf(HandoffRetained, Path.GetFileName(dir)) < 0 ||
-                     (Path.GetFileName(dir) == PriorQuick && retainedBy != PriorHandoff))
+            else if (retainedBy == PriorMemory
+                     ? Array.IndexOf(MemoryRetained, Path.GetFileName(dir)) < 0
+                     : Array.IndexOf(HandoffRetained, Path.GetFileName(dir)) < 0 ||
+                       (Path.GetFileName(dir) == PriorQuick && retainedBy != PriorHandoff))
                 throw new IOException("旧目录不属于兼容版本。");
         }
 
         private static bool CompatibleLegacy(string dir)
         {
             string id = Path.GetFileName(dir);
-            return id == PriorHandoff || Array.IndexOf(HandoffRetained, id) >= 0;
+            return id == PriorMemory || Array.IndexOf(MemoryRetained, id) >= 0;
         }
 
         private static void SwapPointer(string path, string expected, string value)
@@ -1067,7 +1081,7 @@ namespace ZapIME
             string old = Path.Combine(BaseDirectory(), PriorId, "ZapIMETsf.dll");
             bool migrating = prior != null;
             string previous = Path.Combine(BaseDirectory(), PriorW7);
-            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent, PriorBlue, PriorKeypad, PriorWinUI, PriorHistory, PriorQuick, PriorHandoff })
+            foreach (string id in new[] { PriorRanking, PriorFast, PriorSingle, PriorForecast, PriorPaste, PriorBrowser, PriorS7, PriorRegistration, PriorManager, PriorCenter, PriorSingleton, PriorConsent, PriorBlue, PriorKeypad, PriorWinUI, PriorHistory, PriorQuick, PriorHandoff, PriorMemory })
             {
                 string ranked = Path.Combine(BaseDirectory(), id);
                 if (SamePath(prior, Path.Combine(ranked, "ZapIMETsf.dll"))) previous = ranked;
@@ -1178,7 +1192,9 @@ namespace ZapIME
                         });
                     }
                     BridgeLegacy(previous, target, undo);
-                    string[] retained = Path.GetFileName(previous) == PriorHandoff
+                    string[] retained = Path.GetFileName(previous) == PriorMemory
+                        ? MemoryRetained
+                        : Path.GetFileName(previous) == PriorHandoff
                         ? HandoffRetained
                         : Path.GetFileName(previous) == PriorQuick
                         ? new[] { PriorHistory, PriorWinUI, PriorKeypad, PriorBlue, PriorConsent, PriorSingleton, PriorCenter, PriorManager, PriorRegistration, PriorS7 }

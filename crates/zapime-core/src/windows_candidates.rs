@@ -341,15 +341,17 @@ impl WindowsCandidates {
                 return Some((phrase, 0));
             }
         }
-        // An unfinished final syllable still has a literal dictionary reading.
-        // Keep spelling correction as an alternative in that case.
+        // A verified mixed spelling can consume every key even when the
+        // canonical spelling is longer. A correction must not drop an onset
+        // (zen'm'y -> zen'y) ahead of that literal dictionary answer.
         let keep_first = full
             && first.is_some_and(|row| {
                 row.source.is_dictionary()
                     && row.corrected_from.is_empty()
                     && !row.fuzzy
-                    && !uses_initials(row)
-                    && row.canonical_pinyin.replace('\'', "").starts_with(raw)
+                    && ((!uses_initials(row)
+                        && row.canonical_pinyin.replace('\'', "").starts_with(raw))
+                        || (self.options.mixed && reading(row, raw).is_some()))
             });
 
         if !self.options.correction {
@@ -413,6 +415,21 @@ pub(super) fn retain_sentence_tails(
         }
         false
     });
+}
+
+// Only a literal, fully typed single can start a new multi-piece word.
+pub(super) fn single_piece(row: &WordItem, typed: &str) -> Option<String> {
+    (pinyin_word(row)
+        && row.word.chars().count() == 1
+        && row.source.is_dictionary()
+        && !row.fuzzy
+        && row.fixed_position == 0
+        && row.corrected_from.is_empty()
+        && (1..=6).contains(&typed.len())
+        && typed.bytes().all(|b| b.is_ascii_lowercase())
+        && row.pinyin == typed
+        && row.canonical_pinyin == typed)
+        .then(|| typed.to_owned())
 }
 
 // Only bind a selected word to syllables supplied by the decoder. A corrected
@@ -526,6 +543,15 @@ mod tests {
 
     #[test]
     fn word_memory_requires_verified_syllables() {
+        let mut single = WordItem::new("chong", "重", 1, CandidateSource::Database, "chong");
+        assert_eq!(single_piece(&single, "chong").as_deref(), Some("chong"));
+        assert_eq!(single_piece(&single, "zhong"), None);
+        assert_eq!(single_piece(&single, "ch"), None);
+        single.fuzzy = true;
+        assert_eq!(single_piece(&single, "chong"), None);
+        single.fuzzy = false;
+        single.corrected_from = "chogn".into();
+        assert_eq!(single_piece(&single, "chong"), None);
         let mut word = WordItem::new("ban'b", "半边", 1, CandidateSource::Database, "ban'bian");
         assert_eq!(reading(&word, "banb").as_deref(), Some("ban bian"));
         assert_eq!(reading(&word, "banx"), None);
