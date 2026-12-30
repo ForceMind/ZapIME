@@ -124,8 +124,14 @@ class Host {
     // Only the engine thread owns this pointer. A queued render can be
     // superseded by the next edit, never across a click, turn or index query.
     std::shared_ptr<std::atomic<bool>> queuedFrame;
+    std::atomic<size_t> firstPresented{0};
+    std::atomic<bool> storageFailed{false};
+    zapjournal::Method journalMethod=zapjournal::other;
+    bool journalFirst=false;
+    const std::string activation=std::to_string(GetCurrentProcessId())+"/"+std::to_string(GetTickCount64())+"/";
     PopupQueue ui;
     zaplib::LibraryWorker library; // joins before the UI thread
+    zaplib::LibraryWorker journalWriter;
     zaplib::PersonalRows rows;
     zaplib::SelectionChain pieces;
     Json view,config,proposed=nullptr;
@@ -151,6 +157,7 @@ class Host {
         }catch(...){}
     }
     Json process(Json op,bool personal){
+        journalMethod=zapjournal::other;
         proposed=nullptr;
         if(op.at("op")!="select"||!personal||!active.learning||!rows.available||
            !pieces.continues(rows,active.revision))pieces={};
@@ -166,6 +173,17 @@ class Host {
                 return {{"error","stale_generation"}};
             }
             auto &entry=rows.entries[index];
+            if(personal&&(settings.journal()&zapjournal::statsBit)&&!entry.symbol&&!entry.snippet()){
+                auto reading=entry.reading;
+                if(reading.empty()&&entry.single)reading=rows.singles.value(entry.text,"");
+                auto code=rows.code;
+                if(!entry.complete&&!reading.empty()){
+                    auto n=std::count_if(reading.begin(),reading.end(),[](char c){return c!=' ';});
+                    if(n>0&&static_cast<size_t>(n)<code.size())code.resize(n);
+                }
+                journalMethod=zapjournal::spelling(code,reading);
+                journalFirst=index==firstPresented.load();
+            }
             if(entry.source==SIZE_MAX&&!entry.record.is_null()){
                 if(!personal)return {{"error","private_session"}};
                 auto check=library.bounded({{"op","get"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}},25,rows.profile);
@@ -262,6 +280,30 @@ public:
     }
     Json dispatch(const Json &in){
         auto action=in.at("action").get<std::string>();
+        if(action=="confirmed"){
+            const auto flags=settings.journal();
+            if(!zapjournal::revision(flags)||in.at("rev")!=zapjournal::revision(flags)||
+               in.at("generation")!=view.at("generation"))return false;
+            zapjournal::Commit e;
+            e.rev=zapjournal::revision(flags);e.app=settings.application();
+            e.when=zapjournal::now();
+            if((e.history=(flags&zapjournal::historyBit)!=0)){
+                e.text=in.at("text").get<std::string>();
+                e.scope=activation+std::to_string(e.rev)+"/"+std::to_string(in.at("field").get<uint64_t>());
+            }
+            if((e.stats=(flags&zapjournal::statsBit)!=0)){
+                e.chars=in.at("chars").get<int>();e.elapsed=in.at("elapsed").get<int64_t>();
+                if(in.value("selected",false)){e.method=journalMethod;e.first=journalFirst;}
+            }
+            journalMethod=zapjournal::other;
+            if(!journalWriter.post([this,e=std::move(e)]{
+                if(storageFailed.exchange(false))zapjournal::markFailure();
+                else zapjournal::append(e);
+            })){
+                storageFailed=true;return false;
+            }
+            return true;
+        }
         // No selection, learning, popup, or engine changes for an editor paste.
         if(action=="predict"){
             if(proposed.is_null()&&view.value("code","").empty())predict(in);
@@ -335,11 +377,13 @@ public:
         RECT rect{r.at(0).get<LONG>(),r.at(1).get<LONG>(),r.at(2).get<LONG>(),r.at(3).get<LONG>()};
         editorEpoch=in.at("epoch").get<uint64_t>();
         if(action=="quick"||action=="notice"){
-            ui.post([window,rect,stamp=editorEpoch,notice=action=="notice",cfg=config,prefs=settings.snapshot()](Popup &p){
+            ui.post([window,rect,stamp=editorEpoch,notice=action=="notice",cfg=config,prefs=settings.snapshot(),
+                     recovery=in.value("recovery",false),app=settings.application()](Popup &p){
                 p.retire();p.finish();p.bar.hide();p.quick.close();
                 p.editor=window;p.epoch=stamp;
                 p.quick.configure(prefs.theme);
                 if(notice)p.quick.message(window,rect,L"粘贴未确认，请检查原文");
+                else if(recovery)p.quick.recover(window,rect,app);
                 else p.quick.open(window,rect,cfg);
             });
             return true;
@@ -373,13 +417,14 @@ public:
             }catch(...){initial=0;count=0;}
         }
         if(mode.empty())queuedFrame=std::make_shared<std::atomic<bool>>(true);
-        ui.post([current=queuedFrame,window,rect,entries=std::move(words),hint=widen(mode),flags=rows.flags(),initial,
+        ui.post([presented=&firstPresented,current=queuedFrame,window,rect,entries=std::move(words),hint=widen(mode),flags=rows.flags(),initial,
                  prefs=mode.empty()?active:settings.snapshot(),
                  epoch=editorEpoch,version=in.at("generation").get<uint64_t>()](Popup &p)mutable{
             // Keep the old frame visible and unclickable until its replacement
             // is ready. The ordered edit, finish/hide and failure paths remain.
             if(current&&!current->load())return;
             p.retire();p.editor=window;p.epoch=epoch;p.generation=version;
+            presented->store(initial);
             if(initial){
                 zapui::changeLeader(entries,0,initial);
                 if(flags.size()==entries.size())zapui::changeLeader(flags,0,initial);
@@ -400,12 +445,12 @@ public:
                 for(size_t i=0;i<count;++i)
                     choices.push_back(sentence?zaplib::utf8(tails[i]):rows.entries[i].text);
                 ranking.submit(std::move(choices),sentence?zaplib::utf8(prefix):in.at("context").get<std::string>(),
-                    [queue=&ui,monitor=&settings,window,stamp=editorEpoch,
+                    [queue=&ui,monitor=&settings,presented=&firstPresented,window,stamp=editorEpoch,
                      version=view.at("generation").get<uint64_t>()](zaprank::Worker::Ticket live,size_t pick){
-                        queue->post([live,monitor,window,stamp,version,pick](Popup &p){
+                        queue->post([live,monitor,presented,window,stamp,version,pick](Popup &p){
                             if(!live->load()||p.update||p.editor!=window||p.epoch!=stamp||
                                p.generation!=version||!p.pending.empty()||!monitor->snapshot().learning)return;
-                            if(p.bar.promote(pick,p.order.promoted))p.order.promoted=pick;
+                            if(p.bar.promote(pick,p.order.promoted)){p.order.promoted=pick;presented->store(pick);}
                         });
                     },initial);
             }catch(...){} // The original generation is already visible or queued.

@@ -10,9 +10,9 @@
 3. [输入统计](design/windows-history-statistics/03-stats.png) 以合成数据展示输入量、平均速度和首选命中率。七天合计 18,642 字，5,000 次选词中 4,369 次选中首选，显示 87.4%。
 4. [隐私设置](design/windows-history-statistics/04-privacy.png) 展示首次使用。历史和统计默认关闭，独立开启。历史只存本机，图中保留 24 小时为建议值。统计只保留汇总。两者跳过排除的应用、密码及私密输入。
 
-### 交互线稿已完成，待用户确认
+### 交互已确认 · 实现中
 
-[23 页可点击线稿](design/windows-history-statistics/interaction/Windows-W11-W12-Interaction.pdf) · [目录](design/windows-history-statistics/interaction/01.png) · [四步找回](design/windows-history-statistics/interaction/10.png)。在支持内部链接的 PDF 阅读器中，点目录、页签、蓝色序号或右侧说明跳转。下列行为均为提案。
+[23 页可点击线稿](design/windows-history-statistics/interaction/Windows-W11-W12-Interaction.pdf) · [目录](design/windows-history-statistics/interaction/01.png) · [四步找回](design/windows-history-statistics/interaction/10.png)。用户确认的交互基线为 `11dfc20`。
 
 | 页码 | 关键操作与边界 |
 | --- | --- |
@@ -20,12 +20,19 @@
 | 10–17 | 防丢开启后按 `Ctrl + Shift + H` 唤起，保留剪贴板原组合键。默认不勾选，方向键移动、空格勾选、[确认所选片段](design/windows-history-statistics/interaction/13.png) 后按 Enter 只插入一次，Esc 取消。焦点改变或记录失效则停止，写入结果不明时先核对原文。热键冲突可改键或从设置中心复制。 |
 | 18–23 | [输入统计](design/windows-history-statistics/interaction/19.png) 仅保留本机最近 30 个自然日的汇总，可单独停用、清空。按可见字素计字，含标点，跳过空白、粘贴和恢复。有效输入间隔最多计 10 秒，示例 18,642 字 ÷ 274 分钟约为 68 字/分钟。首选按原始排序第一项计算，翻页或换行不改变排名。无分母时显示「—」。 |
 
-已逐页查看渲染，核对 23 个书签、1,035 个内部跳转及合成示例数字，未发现指向不同页的重叠点击区。此阶段只交付设计，未运行应用或浏览器，未修改输入法、启用记录或读取用户输入。交互确认后再进入实现。
+线稿已核对 23 个书签和 1,035 个内部跳转。实施顺序如下，验收使用合成输入，不改个人电脑的安装及记录状态。
+
+1. 已接入本机分段历史和按日统计，TSF 与 Host 通过本机 MSVC 语法检查。`ZapIMEJournalTests` 在隔离目录用合成数据通过四种开关组合、字素、分组、过期、清空与迟到写入检查。真实编辑器上屏另验。
+2. 找回浮窗、独立热键、按段选择与 TSF 原位置插入已接入。新增隔离 RichEdit 验收，已检查 MSVC 语法，待 Actions 实跑。
+3. 已接入 WinUI 的历史、统计、隐私范围和快捷键页面。用现有开发版的 .NET 与 WinUI 引用进行 Roslyn 静态编译检查，8 份源文件没有错误。四个新路由已加入独立 WinUI 合成布局测试，尚未据此认定真实窗口操作通过。
+4. 进行中。隔离合成回归、[PR #155](https://github.com/ForceMind/ZapIME/pull/155) 的 Windows Actions、文档与分支同步。不在个人电脑上安装或开启记录。
 
 <a id="windows-typing-memory"></a>
 ## Windows 混拼与选词记忆 · 2026-12-30 UTC
 
 范围和验收见 [W9–W14](DEVELOPMENT_PLAN.md#w9w14--2026-12-30)。W9、W10 仅用合成输入和隔离资料库测试，不改 Windows 接入层。
+
+待修排序对照（本轮仅诊断）。在隔离空词库和默认混拼下，启用纠错后 `shizenmy` 首选「是怎样」，完整覆盖四音节的「是怎么样」反而排第二。`zenmy` 也会先出「怎样」。仅在合成测试关闭纠错后两组分别首选「是怎么样」「怎么样」。对照 `shizeny` 仍应首选「是怎样」。后续优先保留能逐音节解释全部字母的混拼，验证纠错仍可兜底。
 
 **开发版升级与本机验收**（2026-12-30 UTC）
 

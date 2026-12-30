@@ -20,6 +20,7 @@
 #include "Identity.h"
 #include "Session.h"
 #include "Settings.h"
+#include "InputReceipt.h"
 #include "ChineseMarks.h"
 #include "CandidateAnchor.h"
 using Microsoft::WRL::ComPtr;
@@ -228,7 +229,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(!manager||!editor||editor!=GetFocus()||GetAncestor(editor,GA_ROOT)!=GetForegroundWindow())return;
         syncRouting();
         shiftFocus=pendingFocus=nullptr;
-        if(code!=clipCombo||recording())return;
+        const bool recover=session&&code&&code==zapjournal::shortcut(session->keyboard());
+        if((code!=clipCombo&&!recover)||recording())return;
         if(quick){closeQuick();return;}
         ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
         if(secureMode||composition||composing()||!safeWindow(editor)||manager->GetFocus(&doc)!=S_OK||!doc||
@@ -236,7 +238,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(ctx.Get()!=observedContext.Get())watchEditor(ctx.Get());
         if(activeContext.Get()!=ctx.Get()){cancelContext();activeContext=ctx;}
         dismissHint();menu=false;
-        editNow(ctx.Get(),{{"op","quickOpen"}},TF_ES_READ);
+        editNow(ctx.Get(),{{"op","quickOpen"},{"recovery",recover}},TF_ES_READ);
     }
     void startShiftObserver(){
         if(shiftOwner)return;
@@ -298,6 +300,10 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         return call({{"action","index"},{"local",local}}).get<size_t>();
     }
     bool secureMode=false,quick=false,menu=false,personalComposition=false;
+    bool recovery=false;
+    zapjournal::Receipt receipt;
+    uint64_t journalField=1;
+    HWND journalOwner=nullptr;
     ComPtr<ITfRange> origin;
     ComPtr<ITfSource> observedEditor;
     ComPtr<ITfContext> observedContext;
@@ -321,8 +327,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         }
         return true;
     }
-    bool canUseLibrary(TfEditCookie cookie,ITfContext *context,ITfRange *range)const{
-        if(secureMode||!safeWindow(GetFocus())||!range)return false;
+    bool canUseLibrary(TfEditCookie cookie,ITfContext *context,ITfRange *range,bool strict=false)const{
+        if(secureMode||!safeWindow(GetFocus())||!range||
+           GetPropW(GetAncestor(GetFocus(),GA_ROOT),L"ZapIME.Manager.Owner.v1"))return false;
         TF_STATUS status{};
         if(context->GetStatus(&status)!=S_OK||(status.dwDynamicFlags&TF_SD_READONLY))return false;
         ComPtr<ITfReadOnlyProperty> property;
@@ -330,13 +337,20 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         VARIANT value;VariantInit(&value);
         auto hr=property->GetValue(cookie,range,&value);
         struct Guard{VARIANT *v;~Guard(){VariantClear(v);}} guard{&value};
-        if(SUCCEEDED(hr)&&value.vt==VT_EMPTY)return true;
+        if(SUCCEEDED(hr)&&value.vt==VT_EMPTY){
+            if(!strict)return true;
+            wchar_t type[96]{};
+            return GetClassNameW(GetFocus(),type,96)>0&&
+                (!_wcsicmp(type,L"Edit")||!_wcsnicmp(type,L"RichEdit",8))&&
+                !SendMessageW(GetFocus(),EM_GETPASSWORDCHAR,0,0);
+        }
         // Stock RichEdit 5 returns E_FAIL + VT_EMPTY for an unset scope.
         // Explicit scopes (including IS_PRIVATE) are VT_UNKNOWN objects.
         // Do not infer this legacy default for arbitrary TSF providers.
         if(hr==E_FAIL&&value.vt==VT_EMPTY){
             wchar_t name[64]{};
-            return GetClassNameW(GetFocus(),name,64)>0&&!_wcsicmp(name,MSFTEDIT_CLASS);
+            return GetClassNameW(GetFocus(),name,64)>0&&!_wcsicmp(name,MSFTEDIT_CLASS)&&
+                   (!strict||!SendMessageW(GetFocus(),EM_GETPASSWORDCHAR,0,0));
         }
         if(hr!=S_OK||value.vt!=VT_UNKNOWN||!value.punkVal)return false;
         ComPtr<ITfInputScope> scope;
@@ -346,6 +360,14 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         std::unique_ptr<InputScope,decltype(&CoTaskMemFree)> list(items,&CoTaskMemFree);
         if(hr!=S_OK||!items||!count||count>128)return false;
         for(UINT i=0;i<count;++i){
+            if(strict){
+                // A future or opaque input scope must not opt the field into history.
+                switch(items[i]){
+                case IS_DEFAULT:case IS_TEXT:case IS_CHAT:case IS_CHAT_WITHOUT_EMOJI:
+                case IS_CHINESE_HALFWIDTH:case IS_CHINESE_FULLWIDTH:case IS_NATIVE_SCRIPT:break;
+                default:return false;
+                }
+            }
             switch(items[i]){
             case IS_PASSWORD:case IS_PRIVATE:case IS_NUMERIC_PASSWORD:case IS_NUMERIC_PIN:
             case IS_ALPHANUMERIC_PIN:case IS_ALPHANUMERIC_PIN_SET:return false;
@@ -355,7 +377,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         return true;
     }
     void detachQuick()noexcept{
-        quick=false;quickEditor=nullptr;origin.Reset();
+        quick=false;recovery=false;quickEditor=nullptr;origin.Reset();
     }
     void unwatchEditor()noexcept{
         pasteEditor=nullptr;
@@ -420,8 +442,11 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selected,&fetched)!=S_OK||fetched!=1)return E_ABORT;
         ComPtr<ITfRange> range;range.Attach(selected.range);
         BOOL empty=FALSE;
-        if(!range||range->IsEmpty(cookie,&empty)!=S_OK||!empty||!canUseLibrary(cookie,context,range.Get()))
+        const bool restoring=op.at("op")=="quickOpen"?op.value("recovery",false):recovery;
+        if(!range||range->IsEmpty(cookie,&empty)!=S_OK||!empty||!canUseLibrary(cookie,context,range.Get(),restoring))
             return E_ABORT;
+        if(restoring&&(!(session->keyboard()&zapjournal::historyBit)||
+           (op.contains("journalRev")&&op.at("journalRev")!=zapjournal::revision(session->keyboard()))))return E_ABORT;
         if(op.at("op")=="quickOpen"){
             traceStage(11);
             ComPtr<ITfContextView> cv;BOOL clipped=FALSE;RECT r{};
@@ -440,9 +465,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
                 detachQuick();return E_ABORT;
             }
             traceStage(13);
-            quickAnchor={a.x,a.y,b.x,b.y};quickEditor=editor;quick=true;++epoch;
+            quickAnchor={a.x,a.y,b.x,b.y};quickEditor=editor;quick=true;recovery=restoring;++epoch;
             try{call({{"action","quick"},{"editor",reinterpret_cast<uintptr_t>(editor)},{"epoch",epoch},
-                      {"rect",{a.x,a.y,b.x,b.y}}});}
+                      {"rect",{a.x,a.y,b.x,b.y}},{"recovery",restoring}});}
             catch(...){closeQuick();return E_FAIL;}
             return S_OK;
         }
@@ -450,7 +475,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(!quick||!origin||op.at("epoch")!=epoch||quickEditor!=GetFocus()||
            range->CompareStart(cookie,origin.Get(),TF_ANCHOR_START,&start)!=S_OK||start||
            range->CompareEnd(cookie,origin.Get(),TF_ANCHOR_END,&end)!=S_OK||end)return E_ABORT;
-        if(op.at("op")=="manageClip")return S_OK;
+        if(op.at("op")=="manageClip"||op.at("op")=="manageHistory")return S_OK;
+        if(restoring!=op.value("recovery",false))return E_ABORT;
         auto expiry=op.at("expires").get<int64_t>();
         auto now=std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -466,7 +492,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(range->Collapse(cookie,TF_ANCHOR_END)!=S_OK)return E_FAIL;
         TF_SELECTION caret{range.Get(),{TF_AE_NONE,FALSE}};
         auto hr=context->SetSelection(cookie,1,&caret);
-        if(hr==S_OK&&context==activeContext.Get())queuePaste(original);
+        if(!restoring&&hr==S_OK&&context==activeContext.Get())queuePaste(original);
         return hr;
     }
     void openManager(bool clipboard){
@@ -487,12 +513,13 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if(!manager||manager->GetFocus(&doc)!=S_OK||!doc||doc->GetTop(&ctx)!=S_OK||
            !ctx||ctx.Get()!=activeContext.Get()||!editable(ctx.Get())){closeQuick();return;}
         if(quick){
-            if(kind!="paste"&&kind!="manageClip")return;
+            if(kind!="paste"&&kind!="manageClip"&&kind!="manageHistory")return;
             item["op"]=kind;
             HWND editor=quickEditor;
             auto hr=editNow(ctx.Get(),item,kind=="paste"?TF_ES_READWRITE:TF_ES_READ);
             closeQuick();
-            if(kind=="manageClip"&&hr==S_OK)openManager(true);
+            if(kind=="manageHistory"&&hr==S_OK&&session)session->manage(false,"",fs::path(modulePath()).u8string(),true);
+            else if(kind=="manageClip"&&hr==S_OK)openManager(true);
             else if(kind=="paste"&&FAILED(hr)&&hr!=E_ABORT&&editor==GetFocus()&&session)
                 call({{"action","notice"},{"editor",reinterpret_cast<uintptr_t>(editor)},{"epoch",epoch},
                       {"rect",{quickAnchor.left,quickAnchor.top,quickAnchor.right,quickAnchor.bottom}}});
@@ -529,6 +556,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         hide();
     }
     void cancelContext() {
+        receipt={};++journalField;journalOwner=nullptr;
         pasteEditor=nullptr;pendingTerm.clear();closeQuick();
         shiftFocus=pendingFocus=nullptr;
         if(activeContext && composition && client!=TF_CLIENTID_NULL){
@@ -907,7 +935,8 @@ public:
         }
         if(activeContext.Get()!=context)return S_OK;
         BOOL changed=FALSE;
-        if(!record||record->GetSelectionStatus(&changed)!=S_OK||changed){
+        if(!record||record->GetSelectionStatus(&changed)!=S_OK||changed||
+           (recovery&&(!origin||!canUseLibrary(cookie,context,origin.Get(),true)))){
             quick=false;
             if(!PostMessageW(signalWindow,changedMessage,epoch,0))closeQuick();
         }
@@ -926,7 +955,7 @@ public:
             if(canPredict(editor)&&!hintFrame.value("context","").empty())call(hintFrame);
             return S_OK;
         }
-        if(op.at("op")=="quickOpen"||op.at("op")=="paste"||op.at("op")=="manageClip")
+        if(op.at("op")=="quickOpen"||op.at("op")=="paste"||op.at("op")=="manageClip"||op.at("op")=="manageHistory")
             return quickEdit(cookie,context,op);
         if(op.at("op")=="menu"){
             ComPtr<ITfRange> range;
@@ -967,6 +996,12 @@ public:
         const auto owner=GetFocus();
         auto stamp=epoch;
         personalComposition=(!composition||personalComposition)&&canUseLibrary(cookie,context,range.Get());
+        if(owner!=journalOwner){journalOwner=owner;++journalField;receipt={};}
+        auto route=session?session->keyboard():0;
+        const bool journalEligible=(route&(zapjournal::historyBit|zapjournal::statsBit))&&
+            personalComposition&&!recording()&&canUseLibrary(cookie,context,range.Get(),true);
+        if(!journalEligible)++journalField;
+        receipt.advance(route,composition!=nullptr,journalEligible,GetTickCount64());
         if(op.at("op")=="caret"){
             WCHAR buf[257]{};ULONG count=0;
             if(!composition||range->GetText(cookie,0,buf,257,&count)!=S_OK||!count||count>256||
@@ -993,6 +1028,7 @@ public:
         }
         Json next;
         std::wstring prefix;
+        bool rawRemainder=false;
         try{
             if(op.at("op")=="disconnect")throw std::runtime_error("service exited");
             if(composition&&composing()&&(operation["op"]=="key"||operation["op"]=="command")&&
@@ -1021,6 +1057,7 @@ public:
                 if(!markOnly&&!next.value("preedit","").empty()){
                     auto rest=engine({{"op","command"},{"name","CommitRaw"}});
                     if(!rest["commit"].is_string())throw std::runtime_error("unfinished phrase");
+                    rawRemainder=true;
                     prefix+=wide(rest.at("commit").get<std::string>());
                     next=std::move(rest);
                 }
@@ -1037,6 +1074,10 @@ public:
         // A mouse position is never permission to replace editor text.
         HRESULT hr=op.at("op")=="caret"?S_OK:range->SetText(cookie,0,text.data(),static_cast<LONG>(text.size()));
         if(FAILED(hr)){reset();return hr;}
+        ComPtr<ITfRange> committed;
+        if(hr==S_OK&&receipt.flags&&!rawRemainder&&!prefix.empty()&&prefix.size()<=8192&&
+           (operation.at("op")=="select"||markOnly)&&operation.value("name","")!="CommitRaw"&&
+           range->Clone(&committed)!=S_OK)committed.Reset();
         // After SetText the key belongs to us. Never let a range/paint
         // failure replay it as a second character in the host application.
         auto failAfterWrite=[&](){
@@ -1081,6 +1122,23 @@ public:
         if(FAILED(context->SetSelection(cookie,1,&selection)))return failAfterWrite();
         if(stamp!=epoch||activeContext.Get()!=context)return S_OK;
         view=std::move(next);
+        // Successful text, composition and selection changes are all required.
+        // Never capture surrounding text. Only verify the prefix just written.
+        if(committed&&owner==GetFocus()&&session&&canUseLibrary(cookie,context,caret.Get(),true)){
+            try{
+                std::wstring check(prefix.size(),0);ULONG copied=0;
+                if(committed->GetText(cookie,0,check.data(),static_cast<ULONG>(check.size()),&copied)==S_OK&&
+                   copied==prefix.size()&&check==prefix&&session&&stamp==epoch&&owner==GetFocus()&&
+                   context==activeContext.Get()){
+                    auto ack=receipt.make(session->keyboard(),prefix,operation.at("op")=="select",journalField);
+                    if(!ack.is_null()){
+                        ack["generation"]=view.at("generation");
+                        call(ack);
+                    }
+                }
+            }catch(...){} // A local history failure never replays the edit.
+            receipt.elapsed=0;
+        }
         if(personalComposition&&operation.at("op")=="select"&&!op.contains("mark")&&!prefix.empty()&&
            preedit.empty()&&owner==GetFocus()&&canUseLibrary(cookie,context,caret.Get())){
             try{

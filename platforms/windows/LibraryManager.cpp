@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "Library.h"
 #include "ClipboardHistory.h"
+#include "TypingJournal.h"
 #include "FluentHost.h"
 #include "ManagerInstance.h"
 #include "Settings.h"
@@ -22,6 +23,30 @@
 #include <thread>
 #pragma comment(lib,"comctl32.lib")
 #pragma comment(lib,"dwmapi.lib")
+
+// Called by a WinUI background task in this process. Never expose a named
+// pipe, a command-line verb or a path to retrieve private text.
+extern "C" __declspec(dllexport) char* __cdecl ZapLocalInput(HWND owner,const char *json){
+    try{
+        DWORD pid=0;
+        if(!owner||!json||!GetWindowThreadProcessId(owner,&pid)||pid!=GetCurrentProcessId()||
+           !GetPropW(owner,zaplib::instance::ready))return nullptr;
+        auto in=zapipc::Json::parse(json);
+        auto action=in.at("op").get<std::string>();
+        bool copy=action=="copy";
+        if(copy)in["op"]="select";
+        else if(action=="select"||action=="expiry")return nullptr;
+        auto out=zapjournal::request(in);
+        if(copy&&!out.contains("error")){
+            if(!zaplib::history::availableDesktop()||out.at("expires").get<int64_t>()<=zapjournal::now())return nullptr;
+            out=zaplib::history::copy(owner,zaplib::wide(out.at("text").get<std::string>()));
+        }
+        auto bytes=out.dump();
+        auto buf=static_cast<char*>(CoTaskMemAlloc(bytes.size()+1));
+        if(buf)memcpy(buf,bytes.c_str(),bytes.size()+1);
+        return buf;
+    }catch(...){return nullptr;}
+}
 
 namespace zaplib {
 namespace {
@@ -240,7 +265,7 @@ class Manager {
     size_t total=0,count=0,pins=0,learned=0;
     unsigned dpi=96;
     HFONT normal=nullptr,detailFont=nullptr,bold=nullptr,titleFont=nullptr,icons=nullptr;
-    int activeNav=-1;
+    int activeNav=-1,journalNav=0;
     HBRUSH brush=nullptr;
     Colors palette=colors(false);
     int left=0,right=0,height=0,firstY=0,rowHeight=0;
@@ -1356,7 +1381,7 @@ class Manager {
     }
     void openAccount(){
         if(busy||dialog)return;
-        settingsPage=accountPage;accountVisited=true;KillTimer(window,searchTimer);
+        journalNav=0;settingsPage=accountPage;accountVisited=true;KillTimer(window,searchTimer);
         if(account.page==zapaccountui::Page::server&&!account.configuring()){
             showServerDraft(wide(account.server()));
         }
@@ -1655,7 +1680,11 @@ class Manager {
     void saveSettings(const zapset::Settings &draft){
         if(!settingsKnown||busy)return;
         retryDraft=draft;
-        beginSettings(Task::settingsSave,[draft,old=settings.clip]{
+        beginSettings(Task::settingsSave,[draft,old=settings.clip,marks=settings.marks]{
+            if(draft.clip!=old||draft.marks!=marks){
+                auto reserved=zapjournal::readPolicy().key;
+                if(draft.clip==reserved||draft.marks==reserved)return Json{{"error","occupied"}};
+            }
             if(draft.clip!=old&&!zapset::available(draft.clip))return Json{{"error","occupied"}};
             return zapset::save(draft);
         });
@@ -1693,7 +1722,7 @@ class Manager {
             refresh();
         }else layout();
     }
-    void openSettingsPage(int pageIndex){
+    void openSettingsPage(int pageIndex,int journal=0){
         if(busy||dialog)return;
         if(pageIndex==accountPage){openAccount();return;}
         if(settingsPage==accountPage){
@@ -1701,7 +1730,7 @@ class Manager {
             if(account.configuring())discardConfigure();
             clearRecovery();clearPassword();authRequest.reset();
         }
-        settingsPage=pageIndex;
+        journalNav=journal;settingsPage=pageIndex;
         fontDragging=false;demoExpanded=false;
         settingsNotice.clear();settingsRetryable=false;retryDraft.reset();
         KillTimer(window,searchTimer);
@@ -1805,7 +1834,7 @@ class Manager {
         left=scale(232);right=area.right-scale(33);height=area.bottom;
         // Owner-drawn children are clipped out of the parent paint. Repaint both
         // ends of a navigation change even when the controls did not move.
-        const int nextNav=settingsPage>=0?settingsNav+settingsPage:snippet?snippetNav:clip?clipNav:wordNav;
+        const int nextNav=journalNav?journalNav:settingsPage>=0?settingsNav+settingsPage:snippet?snippetNav:clip?clipNav:wordNav;
         if(activeNav!=nextNav){
             for(int id:{activeNav,nextNav})if(id>=0)if(auto hwnd=child(window,id))InvalidateRect(hwnd,nullptr,FALSE);
             RemovePropW(window,L"ZapIME.FluentReady");
@@ -1964,7 +1993,7 @@ class Manager {
             if(account.configuring())discardConfigure();
             clearRecovery();clearPassword();authRequest.reset();
         }
-        settingsPage=-1;
+        journalNav=0;settingsPage=-1;
         snippet=shortPhrase;clip=clipboard&&!snippet;
         if(forceTab){page().tab=tab;page().part=0;page().id.clear();}
         setQueryText(page().query);
@@ -3079,6 +3108,7 @@ class Manager {
         entrySource.reset(request->source.h);
         request->source.h=nullptr;
         sessionInfo=std::move(request->info);
+        if(sessionInfo.value("history",false)){openSettingsPage(3,541);return;}
         auto &target=pages[request->clipboard?1:0];
         target.query=std::move(request->query);
         target.id.clear();target.part=0;
@@ -3266,6 +3296,7 @@ public:
     Manager(bool clipboard,const std::wstring &query,const Json &session):sessionInfo(session),clip(clipboard){
         page().query=query.substr(0,256);
         if(session.value("general",false))settingsPage=0;
+        if(session.value("history",false)){journalNav=541;settingsPage=3;}
     }
     static inline Manager *owner=nullptr;
     int start(){

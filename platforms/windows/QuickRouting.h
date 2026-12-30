@@ -51,11 +51,13 @@ inline bool legacyForeground(){
 // recognizes the physical chord. RegisterHotKey would prevent its delivery.
 class Binding {
     int bound=0,slot=0;
+    const int base;
 public:
+    explicit Binding(int range=0):slot(range),base(range){}
     ~Binding(){if(bound)UnregisterHotKey(nullptr,slot);}
     int code()const{return bound;}
     bool update(int desired){
-        if(legacyForeground()){
+        if(!desired||(!base&&legacyForeground())){
             if(bound&&!UnregisterHotKey(nullptr,slot))return false;
             bound=0;
             return true;
@@ -63,7 +65,7 @@ public:
         if(!desired||desired==bound)return true;
         // Rotate the ID also on reacquisition, so a queued WM_HOTKEY from
         // the prior owner cannot be delivered to a newly focused editor.
-        const int next=slot%0x3fff+1;
+        const int next=base+(slot-base)%0x3fff+1;
         if(!RegisterHotKey(nullptr,next,zapset::modifiers(desired),desired&255))return false;
         if(bound&&!UnregisterHotKey(nullptr,slot)){
             UnregisterHotKey(nullptr,next);
@@ -76,7 +78,7 @@ public:
     bool accepts(const MSG &msg)const{
         return msg.message==WM_HOTKEY&&!msg.hwnd&&bound&&msg.wParam==static_cast<WPARAM>(slot)&&
                HIWORD(msg.lParam)==(bound&255)&&LOWORD(msg.lParam)==(zapset::modifiers(bound)&~MOD_NOREPEAT)&&
-               !legacyForeground();
+               (base||!legacyForeground());
     }
 };
 

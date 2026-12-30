@@ -19,6 +19,7 @@
 #include "../Identity.h"
 #include "../Session.h"
 #include "../QuickRouting.h"
+#include "../TypingJournal.h"
 #include "LibraryExercise.h"
 #include "../ClipboardHistory.h"
 using Microsoft::WRL::ComPtr;
@@ -844,7 +845,12 @@ static int editorTest(bool personal){
             key('N');key('I');
             DWORD stillRunning=0;
             require(GetWindowThreadProcessId(popup(),&stillRunning)&&stillRunning==original,"no_swap_on_key");
-            key(VK_ESCAPE);switchBack();
+            key(VK_ESCAPE);
+            require(zaplib::root().parent_path().filename()==L"isolated","journal_scope");
+            auto opts=zapjournal::readPolicy();opts.history=opts.stats=true;
+            auto enabled=zapjournal::request({{"op","configure"},{"rev",opts.rev},{"policy",opts}});
+            require(!enabled.contains("error"),"journal_consent");
+            switchBack();
             DWORD current=exercise(mainBuild);
             auto exited=WaitForSingleObject(old,1500);CloseHandle(old);
             require(original!=current&&exited==WAIT_OBJECT_0,"old_service_retired");
@@ -891,6 +897,41 @@ static int editorTest(bool personal){
                 restoreEndpoint.advertised=nullptr;
                 require(binding.update(chord)&&binding.code()==chord&&!binding.accepts(queued),"quick_rebind_drop_old_event");
                 std::cout<<"PASS active protocol-4 legacy shortcut, same editor, new host preview and single TSF insert, global rebind\n";
+            }
+            {
+                auto until=GetTickCount64()+3500;
+                auto list=[](){return zapjournal::request({{"op","list"}});};
+                while(list().value("total",0)==0&&GetTickCount64()<until)pumpFor(40);
+                auto stored=list();
+                require(stored.value("total",0)==1&&stored["rows"][0]["parts"].size()==1&&
+                        stored["rows"][0]["parts"][0]["text"]=="你好吗","journal_real_tsf_commit");
+                auto days=zapjournal::request({{"op","stats"}}).at("days");
+                require(days.size()==1&&days[0][1]==3,"journal_real_counts");
+                auto before=body();auto seq=GetClipboardSequenceNumber();
+                auto sink=zapquick::endpoint(GetCurrentThreadId());
+                zapquick::Binding clip,recover(0x4000);
+                require(sink&&clip.update(0x300+VK_OEM_1)&&recover.update(opts.key)&&
+                        !recover.update(clip.code())&&recover.code()==opts.key,"journal_conflict");
+                require(PostMessageW(sink,zapipc::quickShortcut,reinterpret_cast<WPARAM>(editWindow),opts.key)!=FALSE,
+                        "journal_route");
+                auto panel=[](){return exercise::find(L"ZapIME.QuickClipboard");};
+                until=GetTickCount64()+3000;
+                while(!exercise::prop(panel(),L"ZapIME.RecoveryReady")&&GetTickCount64()<until)pumpFor(30);
+                require(exercise::prop(panel(),L"ZapIME.RecoveryReady")&&!exercise::prop(panel(),L"ZapIME.RecoveryMarked")&&
+                        body()==before,"journal_unchecked");
+                key(VK_SPACE);pumpFor(100);
+                require(exercise::prop(panel(),L"ZapIME.RecoveryMarked")==1,"journal_choose");
+                key(VK_RETURN);until=GetTickCount64()+2500;
+                while(panel()&&GetTickCount64()<until)pumpFor(30);
+                pumpFor(150);
+                require(!panel()&&body()==before+L"你好吗"&&seq==GetClipboardSequenceNumber()&&
+                    zapjournal::request({{"op","stats"}}).at("days")==days&&
+                    list().at("rows")==stored.at("rows"),"journal_insert_once_no_echo");
+                require(recover.update(0)&&recover.code()==0&&clip.code()==0x300+VK_OEM_1,"journal_unbind");
+                opts=zapjournal::readPolicy();opts.history=opts.stats=false;
+                require(!zapjournal::request({{"op","configure"},{"rev",opts.rev},{"policy",opts}}).contains("error"),
+                        "journal_disable");
+                std::cout<<"PASS W11 W12 confirmed RichEdit commit, recovery and aggregate isolation\n";
             }
             // Represent the update helper's published record for this intentionally
             // missing service. The C# gate verifies the signed download separately.

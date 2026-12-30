@@ -89,6 +89,10 @@
             return;
         }
         if(dialog||!IsWindowEnabled(window))return;
+        if(id>=541&&id<=544){
+            openSettingsPage(3,id);
+            publishLater();return;
+        }
         if(id==search||id==accountServerAddress||id==accountUsername||id==accountEmail||
             id==accountPassword||id==accountRecoveryCode||id==accountCopyCode){
             auto control=child(window,id);

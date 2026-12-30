@@ -159,7 +159,9 @@ inline int run(){
     Handle changed(CreateEventW(nullptr,FALSE,FALSE,routeChanged));
     if(!changed)return 4;
     FocusChanges hooks(changed.h);
-    Binding binding;
+    Binding binding,recover(0x4000);
+    Handle recoveryConflict(CreateEventW(nullptr,TRUE,FALSE,zapjournal::conflictName));
+    ULONGLONG cleanAt=0;
     int desired=0;
     auto bind=[&]{
         if(binding.update(desired)){
@@ -175,6 +177,18 @@ inline int run(){
         popup.configure(prefs.theme);
         desired=prefs.clip;
         bind();
+        try{
+            auto p=zapjournal::readPolicy();
+            int key=p.history?p.key:0;
+            bool ok=recover.update(key);
+            if(recoveryConflict){
+                if(ok)ResetEvent(recoveryConflict.h);else SetEvent(recoveryConflict.h);
+            }
+            if(GetTickCount64()>=cleanAt){
+                cleanAt=GetTickCount64()+60000;
+                zapjournal::expire();
+            }
+        }catch(...){recover.update(0);}
         return true;
     };
     auto invoke=[&]{
@@ -208,6 +222,13 @@ inline int run(){
             if(msg.message==WM_QUIT)return 0;
             if(msg.message==WM_HOTKEY){
                 if(binding.accepts(msg))invoke();
+                else if(recover.accepts(msg)){
+                    // Only TSF can confirm the current input scope. A native
+                    // window class alone cannot disprove a private field.
+                    Origin editor;
+                    if(zaplib::history::availableDesktop()&&editor.identify()&&!editor.route(recover.code()))
+                        popup.message(editor.field,editor.anchor,L"请切回闪电，或从输入历史复制");
+                }
             }else DispatchMessageW(&msg);
             done();
         }

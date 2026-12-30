@@ -78,7 +78,7 @@ internal sealed partial class Surface
         // The native handoff probe waits for real XAML layout, including the
         // destination content, rather than just for a successful state update.
         Root.LayoutUpdated+=(_,_)=>{
-            if(arrangedNav==nav||nav<0||!Root.IsLoaded||side.ActualWidth<=0)return;
+            if(arrangedNav==nav||nav<0||journalLoading||!Root.IsLoaded||side.ActualWidth<=0)return;
             if(main.Content is not FrameworkElement { IsLoaded:true, ActualWidth:>0, ActualHeight:>0 })return;
             arrangedNav=nav;
             Send(-nav);
@@ -109,7 +109,7 @@ internal sealed partial class Surface
         brand.Children.Add(new Border{Child=bolt,Background=PgBlueFill,CornerRadius=new CornerRadius(9),Width=32,Height=32});
         brand.Children.Add(Text("闪电输入法",17,Ink,true));col.Children.Add(brand);
         void Row(int id,string glyph,string label){
-            bool on=id==nav;
+            bool on=id==nav||(id==304&&nav==543)||(id==303&&nav==544);
             var text=Text(label,15,on?Blue:Ink,on);
             text.MaxLines=1;text.TextTrimming=TextTrimming.CharacterEllipsis;
             var stack=Stack(1);stack.Children.Add(text);
@@ -135,6 +135,7 @@ internal sealed partial class Surface
         void Group(string s){var t=Text(s,13,Gray);t.Margin=new Thickness(13,12,0,3);col.Children.Add(t);}
         Group("输入设置");Row(301,"\uE713","常规");Row(302,"\uE790","外观");Row(303,"\uE765","快捷键");
         Group("我的资料");Row(101,"\uE736","个人词库");Row(308,"\uE8BD","常用短语");Row(102,"\uE77F","剪贴板");
+        Row(541,"\uE81C","输入历史");Row(542,"\uE9D2","输入统计");
         Group("系统");Row(304,"\uE72E","隐私");Row(306,"\uE895","更新");Row(305,"\uE946","关于");
         Row(307,"\uE77B",name);
         dock.MinHeight=side.ViewportHeight;side.Content=dock;
@@ -158,7 +159,11 @@ internal sealed partial class Surface
         updating=true;
         try{
             if(change){search=null;header=null;items=null;preview=null;categories=null;}
-            if(nav==301){if(change)main.Content=General();else PgApply();}
+            if(change)StopJournal();
+            if(nav is >=541 and <=544){
+                if(change){PgBegin(0);StartJournal();}
+            }
+            else if(nav==301){if(change)main.Content=General();else PgApply();}
             else if(nav==307){
                 if(change||page!=accountPage||!RefreshFields()){
                     main.Content=Account();main.ChangeView(null,0,null,true);
