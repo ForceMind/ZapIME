@@ -3090,7 +3090,8 @@ class Manager {
         if(!pendingEntry)return;
         if(IsIconic(window))ShowWindow(window,SW_RESTORE);
         HWND front=GetLastActivePopup(window);
-        if(dialog||!IsWindowEnabled(window)||editingAccount()||fontDragging||closeAfterDiscard){
+        if(dialog||!IsWindowEnabled(window)||editingAccount()||fontDragging||closeAfterDiscard||
+           (activeNav==545&&fluent::publish&&!fluent::publish(window,-1,1,nullptr))){
             pendingEntry.reset();
             SetForegroundWindow(dialog?dialog:front);
             return;
@@ -3255,6 +3256,8 @@ class Manager {
         case confirmMessage:if(hwnd==dialog&&!dialogEdit)commitDialog();return 0;
         case WM_CLOSE:if(main){
                 if(dialog)return 0;
+                // The XAML island owns model drafts. Ask it before abandoning one.
+                if(activeNav==545&&fluent::publish&&!fluent::publish(window,-1,0,nullptr))return 0;
                 if(accountBusy&&!accountPassive)return 0;
                 if(account.candidateState()=="signingIn"||account.candidateState()=="registering"||
                     account.candidateState()=="sendingReset")return 0;

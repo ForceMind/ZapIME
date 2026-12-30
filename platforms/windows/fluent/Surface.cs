@@ -77,13 +77,21 @@ internal sealed partial class Surface
         };
         // The native handoff probe waits for real XAML layout, including the
         // destination content, rather than just for a successful state update.
-        Root.LayoutUpdated+=(_,_)=>{
-            if(arrangedNav==nav||nav<0||journalLoading||!Root.IsLoaded||side.ActualWidth<=0)return;
+        void ReportLayout(){
+            if(updating||arrangedNav==nav||nav<0||journalLoading||modelsLoading||!Root.IsLoaded||side.ActualWidth<=0)return;
             if(main.Content is not FrameworkElement { IsLoaded:true, ActualWidth:>0, ActualHeight:>0 })return;
             arrangedNav=nav;
             Send(-nav);
-        };
+        }
+        Root.LayoutUpdated+=(_,_)=>ReportLayout();
+        // The final layout pass may precede Loaded, especially when a new
+        // destination has the same bounds. Check the current page at both.
+        main.RegisterPropertyChangedCallback(ContentControl.ContentProperty,(_,_)=>{
+            if(main.Content is FrameworkElement page)
+                page.Loaded+=(_,_)=>{if(ReferenceEquals(main.Content,page))ReportLayout();};
+        });
         Root.KeyDown+=(_,e)=>{
+            if(nav==545&&e.Key==VirtualKey.Escape&&!e.Handled){e.Handled=ModelEscape();return;}
             if(nav is not (101 or 102 or 308))return;
             if(e.Key==VirtualKey.F&&Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
                 .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)){
@@ -125,7 +133,10 @@ internal sealed partial class Surface
             if(on&&id==301)button.Loaded+=(_,_)=>{
                 if(nav==301)button.Focus(FocusState.Programmatic);
             };
-            button.Click+=(_,_)=>Send(id);
+            button.Click+=(_,_)=>{
+                if(nav!=545)Send(id);
+                else if(id!=545)LeaveModels(()=>Send(id));
+            };
             if(id==307){
                 var foot=Stack(12);foot.Margin=new Thickness(12,6,12,16);
                 foot.Children.Add(PgRule());foot.Children.Add(button);
@@ -136,6 +147,7 @@ internal sealed partial class Surface
         Group("输入设置");Row(301,"\uE713","常规");Row(302,"\uE790","外观");Row(303,"\uE765","快捷键");
         Group("我的资料");Row(101,"\uE736","个人词库");Row(308,"\uE8BD","常用短语");Row(102,"\uE77F","剪贴板");
         Row(541,"\uE81C","输入历史");Row(542,"\uE9D2","输入统计");
+        Group("AI 助手");Row(545,"\uE8F1","模型管理");
         Group("系统");Row(304,"\uE72E","隐私");Row(306,"\uE895","更新");Row(305,"\uE946","关于");
         Row(307,"\uE77B",name);
         dock.MinHeight=side.ViewportHeight;side.Content=dock;
@@ -160,7 +172,11 @@ internal sealed partial class Surface
         try{
             if(change){search=null;header=null;items=null;preview=null;categories=null;}
             if(change)StopJournal();
-            if(nav is >=541 and <=544){
+            if(change&&nav!=545)StopModels();
+            if(nav==545){
+                if(change){PgBegin(0);if(modelBook==null)LoadModels();else RenderModels();}
+            }
+            else if(nav is >=541 and <=544){
                 if(change){PgBegin(0);StartJournal();}
             }
             else if(nav==301){if(change)main.Content=General();else PgApply();}

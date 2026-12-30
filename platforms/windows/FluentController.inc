@@ -89,7 +89,10 @@
             return;
         }
         if(dialog||!IsWindowEnabled(window))return;
-        if(id>=541&&id<=544){
+        if(id==546&&activeNav==545){
+            PostMessageW(window,WM_CLOSE,0,0);return;
+        }
+        if(id>=541&&id<=545){
             openSettingsPage(3,id);
             publishLater();return;
         }

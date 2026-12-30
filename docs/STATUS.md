@@ -1,5 +1,29 @@
 # ZapIME 项目执行状态
 
+<a id="windows-model-management"></a>
+## Windows W13.1 模型管理 · 2026-12-30 UTC
+
+**视觉与交互已确认，开发中** · 交互稿基线 `fdd341f`。沿用蓝色设置中心和 [Lucide 线性图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)，蓝色用于主要操作和选中项，绿色表示测试通过，灰色为说明。插图、用户、渠道、模型及测试结果均为示例。
+
+1. [模型管理](design/windows-model-management/01-models.png) 将当前渠道、连接状态和默认模型放在上方。对话、纠错润色、长文、日记和记忆可分别选择模型或跟随默认值。仅配置模型不会开启这些功能或授权发送历史。
+2. [添加渠道](design/windows-model-management/02-connect.png) 展示兼容的云端 API 与本机模型服务。可手动填写或显式导入，测试前提示可能产生费用，使用合成消息，成功后选择默认模型并保存。配置密钥只供绑定的目标使用。
+
+**[22 页交互线稿](design/windows-model-management/interaction/Windows-W13.1-Interaction.pdf)** · [目录预览](design/windows-model-management/interaction/01.png)。在 PDF 内点击按钮、序号或右栏可跳转。PNG 仅供预览。
+
+| 入口 | 可审阅的操作 | 需要确认的行为 |
+| --- | --- | --- |
+| 02–08 接入服务 | [云端表单](design/windows-model-management/interaction/03.png)、导入核对、本机服务、[测试与取消](design/windows-model-management/interaction/06.png)、验证回复、保存 | 导入先核对再填表。主动测试才查列表并发送合成消息。取消保留表单，丢弃迟到结果。新增第二条不自动切换 |
+| 09–15 选择模型 | [五项任务](design/windows-model-management/interaction/09.png)、更改默认、单独指定、影响对照、[模型失效](design/windows-model-management/interaction/13.png)、[确认新地址](design/windows-model-management/interaction/15.png) | 新默认值只影响跟随项。失效项等待重新指定。选择另一渠道时核对目标，原密钥、消息不转移 |
+| 16–22 维护渠道 | 本机渠道、[编辑地址](design/windows-model-management/interaction/17.png)、移除、放弃草稿、校验和故障恢复 | 换址清除原密钥引用并重新测试。删除当前渠道后不自动改用别处。配置保存失败时保留原配置 |
+
+已用 Poppler 渲染并逐页检查，校验 22 个书签、949 个内部跳转的目标和边界，检查云端、本机、导入、测试、切换、修改与删除的主要路径。已装的 W12.1 开发包不含此界面。
+
+1. 本机 .NET 8 隔离验收通过。合成 HTTP 回环服务核对只取列表、实际示例请求和回复、取消、跳转拒绝、错误与空回复。随机目录和 Windows 当前用户 DPAPI 验证了保存重开、换址拒绝复用、任务分配、失效处理、切换与删除、过期快照和损坏拒写。未连接第三方服务。
+2. 已接入 WinUI 3 的「AI 助手 → 模型管理」。首次配置、按用途分配、模型失效、切换、编辑、移除与离开时的草稿保护均已写入。本机使用现有 WinUI 引用和 .NET 8 通过 C# 编译检查。
+3. [e206d35 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52824716979/job/163519052913) 编译通过。合成 WinUI 页面已布局 545 模型页和后续 304、306、305，最后 307 账户页 5 秒内没有就绪回报，退出码 12。未到窗口操作或打包。补充内容 Loaded 时检查当前页，保留已加载、有效尺寸、异步数据就绪和原时限要求，输出超时页码。尚未确认当时的具体事件顺序。
+4. [04ce6a9 第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52825522608/job/163521795867) 已通过所有合成页布局、独立进程的账户页、原生输入、受保护存储和模拟服务边界用例。隔离 WinUI 实际添加、测试、保存并重开模型页，刷新返回的列表移除了默认模型。脚本读取选择时使用了不存在的 UI Automation 方法，尚未验明下架后的显示。查询本机程序集后改用 `SelectionPattern.Current.GetSelection()`，并同时核对下架前有一个选项、下架后没有选项。
+5. 待验收 · 现有 Windows 开发构建、隔离界面与安装包检查。不改用户当前安装，不导入个人密钥，不连接实际付费服务。
+
 <a id="windows-typing-recall"></a>
 ## Windows W12.1 混拼、组词与历史版升级 · 2026-12-30 UTC
 
@@ -12,6 +36,12 @@
 5. 本机工作区 Rust 测试、格式与 Clippy 通过。另用已验证的四份权重运行 `pinned_weights`，固定六例中键盘阶段命中 4 例，桌面阶段命中 6 例，不能据此推断真实输入准确率。隔离原生用例通过真实词典选字和临时 SQLite 库反复重开，核对首两次「重掷」第 2、第三次第 1、缺失上下文拒绝、禁学。Rust 另验到期、旧回执、清除、撤销和置顶。
 6. [草稿 #156](https://github.com/ForceMind/ZapIME/pull/156) 的源码 `8af90b7` 已推送。[Windows Actions 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52773248397/job/163343123582) 通过 W12.1 原生用例和 RichEdit 历史找回，Chrome 首键停在 `browser_new_candidate_frame`。激活后一直为 stage 14，窗口有焦点、测试页 ready、代次为 0，未观察到按键处理阶段。清理通过，原因未定。
 7. [同提交复验](https://github.com/ForceMind/ZapIME/actions/runs/52773248397/job/163349649900) 的 Chrome 和 Edge 通过。剪贴板监听首次保存期间，轮询列表返回 `storage`，没有底层错误码。合成库中并发独占 350 毫秒可复现同一错误，尚不能断定线上失败原因。仅对剪贴板列表读取使用独立的 SQLite 忙等待设置，退出时恢复。未放宽测试断言或更改候选查询、写入与工作流。实测同一用例读到 1 条，持续占用仍返回错误，工作区测试与静态检查通过。未安装，未开启历史或 AI 服务。
+8. 源码 `eb7537c`，[Windows Actions](https://github.com/ForceMind/ZapIME/actions/runs/52777477335/job/163357588780) 的合并构建 `db7de90` 通过。包括两个 W12.1 原生用例、两组旧版指针正反例、隔离 RichEdit 选词和找回、剪贴板监听、Chrome 与 Edge 连续候选/上屏/退出、W7 管理升级和回退。试记的端到端证据覆盖真实解码器和临时词库，未据此声称在个人应用中实际选过「重掷」。
+9. [Windows x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52777477335/artifacts/18252937466) 含 895 项。内层 `ZapIME-S7-db7de90-windows-x64.zip` 的 SHA-256 为 `44ebc79fd5f29e3e66e63d26891e270fa2fe56ecad4697aa4da9f4f74d8b6f92`。本机已按 Actions 核对外层及内层包、清单内 893 项和两个服务文件。安装与历史、统计开关分别按用户选择处理。
+10. 同提交的 [Android](https://github.com/ForceMind/ZapIME/actions/runs/52777477315)、[同步服务](https://github.com/ForceMind/ZapIME/actions/runs/52777477283)、[语音](https://github.com/ForceMind/ZapIME/actions/runs/52777477296) 通过。共享核心的 Windows、Linux 通过。GitHub 的 macOS arm64 运行机容量不足，前两轮 macOS 共享核心和 Apple 宿主排队后取消。第三轮 [macOS 共享核心](https://github.com/ForceMind/ZapIME/actions/runs/52777477524/job/163387641692) 通过，[Apple 宿主](https://github.com/ForceMind/ZapIME/actions/runs/52777477524/job/163387640952) 仍未分配运行机，#156 该工作流整体失败。
+11. [草稿 #157](https://github.com/ForceMind/ZapIME/pull/157) 的 `ab9f3f3` 与 `eb7537c` 仅文档及效果图不同。[Apple 宿主](https://github.com/ForceMind/ZapIME/actions/runs/52783326259/job/163377581275) 通过 macOS 输入法编译、开发包构建、iOS 应用及键盘编译和模拟器测试。该分支的 [macOS 共享核心](https://github.com/ForceMind/ZapIME/actions/runs/52783326259/job/163394898687) 因运行机容量不足未执行，故两次工作流各缺一项，不能合称单次全过。
+12. `ab9f3f3` 的 [Windows 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52783325912/job/163377580059) 两项 W12.1 用例均通过，旧快捷键预览和 Chrome 自动聚焦失败。[同提交复验](https://github.com/ForceMind/ZapIME/actions/runs/52783325912/job/163385096428) 通过，含旧快捷键唤起新宿主、单次插入、Chrome 和 Edge。两处首轮失败原因未确定，未修改程序或工作流。
+13. 2026-12-30 UTC，经确认本机从 `c31047d` 升级到未签名开发版 `db7de90`。核对安装器、893 项文件、TSF 注册、维护与开始菜单入口、登录启动、13 个旧目录的新主指针和原版本回退指针。升级前后原账户路由、加密登录与密钥材料、原有词条及确认计数、输入与剪贴板设置摘要一致，更新选项不变，SQLite 快检通过。未新建输入历史数据库，未开启历史或统计，未重启用户应用。快捷键和剪贴板各有一个新版进程，升级前后监听活动检查均未通过，升级后 Windows 会话没有报告已解锁。未检查剪贴板正文，不能据进程在运行判定正在记录。
 
 <a id="windows-history-statistics"></a>
 ## Windows W11、W12 输入历史与统计 · 2026-12-30 UTC
@@ -27,7 +57,7 @@
 
 源码 [49f913a](https://github.com/ForceMind/ZapIME/commit/49f913a4941c09ae871de8bd7f6a98177e539e56) 的 [Windows Actions](https://github.com/ForceMind/ZapIME/actions/runs/52742092147/job/163237593206) 已通过。PR 合成构建 `a67eb80`，基线 `cc99cf0`。[操作说明](WINDOWS_NATIVE.md#local-input) · [开发包归档](https://github.com/ForceMind/ZapIME/actions/runs/52742092147/artifacts/18237267340)。核对 895 个安装文件，内层 `ZapIME-S7-a67eb80-windows-x64.zip` SHA256 为 `D27570AE70C92EF5B23B7255D8986D6BFA589A315E362D6A8ACC41453CE4A97D`。
 
-尚未合并、发布或安装。此归档只代表隔离开发验收。未把个人电脑的开发版 `c31047d` 加入本批专用迁移校验，不能据此声明可以就地升级。后续如需在个人电脑实测，先核对当时实际安装、补齐对应升级校验。这一版包含新的 TSF 回执，旧进程只切换 Host 无法补出该能力。
+此处的 `a67eb80` 仅用于隔离开发验收，未安装到个人电脑。后续 [W12.1](#windows-typing-recall) 补齐 `c31047d` 的迁移校验后，已使用 `db7de90` 完成本机升级。旧进程只切换 Host 无法补出新 TSF 回执。
 
 [23 页可点击线稿](design/windows-history-statistics/interaction/Windows-W11-W12-Interaction.pdf) · [目录](design/windows-history-statistics/interaction/01.png) · [四步找回](design/windows-history-statistics/interaction/10.png)。用户确认的交互基线为 `11dfc20`。
 

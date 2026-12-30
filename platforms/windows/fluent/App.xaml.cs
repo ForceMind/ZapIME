@@ -49,8 +49,9 @@ internal static class Program
         try
         {
             if(window==0){
-                surface?.StopJournal();source?.Dispose(); source=null; surface=null;MainWindow=0;return 1;
+                surface?.StopModels();surface?.StopJournal();source?.Dispose(); source=null; surface=null;MainWindow=0;return 1;
             }
+            if(state==0 && width==-1)return surface?.CanLeaveModels(height==0)==false?0:1;
             MainWindow=window;
             if(source==null){
                 Trace("initialize");
