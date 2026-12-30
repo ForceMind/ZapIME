@@ -1,9 +1,20 @@
 # ZapIME 项目执行状态
 
+<a id="windows-assistant-chat"></a>
+## Windows W13.2 对话浮窗 · 2026-12-30 UTC
+
+**三张高保真效果图待视觉确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。三张静态图均已检查，尚未实现、注册快捷键或调用模型。
+
+1. [提问前核对选文](design/windows-assistant-chat/01-ask.png)。拟用 `Ctrl + Shift + J` 唤起，可直接提问。主动附加选文后可核对来源、预览内容、移除选文并查看接收地址。按下发送前不提交。
+2. [深色模式下的生成过程](design/windows-assistant-chat/02-stream.png)。原稿保持可见，回答逐步出现，可停止生成。
+3. [核对并插入结果](design/windows-assistant-chat/03-answer.png)。显示原目标，提供复制、继续提问或确认后插到选文后方。目标变化时不写入，不自动替换或发送。
+
+确认视觉方向后再画交互线稿，届时补充焦点变化、服务不可用和中断恢复等分支。上一阶段见 [W13.1 模型管理](#windows-model-management)。
+
 <a id="windows-model-management"></a>
 ## Windows W13.1 模型管理 · 2026-12-30 UTC
 
-**视觉与交互已确认，开发中** · 交互稿基线 `fdd341f`。沿用蓝色设置中心和 [Lucide 线性图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)，蓝色用于主要操作和选中项，绿色表示测试通过，灰色为说明。插图、用户、渠道、模型及测试结果均为示例。
+**已通过 Windows 隔离验收，未在个人设备安装** · [操作与导入格式](WINDOWS_NATIVE.md#model-management) · [源码](https://github.com/ForceMind/ZapIME/pull/157) · 交互稿基线 `fdd341f`。沿用蓝色设置中心和 [Lucide 线性图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)，蓝色用于主要操作和选中项，绿色表示测试通过，灰色为说明。插图、用户、渠道、模型及测试结果均为示例。
 
 1. [模型管理](design/windows-model-management/01-models.png) 将当前渠道、连接状态和默认模型放在上方。对话、纠错润色、长文、日记和记忆可分别选择模型或跟随默认值。仅配置模型不会开启这些功能或授权发送历史。
 2. [添加渠道](design/windows-model-management/02-connect.png) 展示兼容的云端 API 与本机模型服务。可手动填写或显式导入，测试前提示可能产生费用，使用合成消息，成功后选择默认模型并保存。配置密钥只供绑定的目标使用。
@@ -22,7 +33,8 @@
 2. 已接入 WinUI 3 的「AI 助手 → 模型管理」。首次配置、按用途分配、模型失效、切换、编辑、移除与离开时的草稿保护均已写入。本机使用现有 WinUI 引用和 .NET 8 通过 C# 编译检查。
 3. [e206d35 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52824716979/job/163519052913) 编译通过。合成 WinUI 页面已布局 545 模型页和后续 304、306、305，最后 307 账户页 5 秒内没有就绪回报，退出码 12。未到窗口操作或打包。补充内容 Loaded 时检查当前页，保留已加载、有效尺寸、异步数据就绪和原时限要求，输出超时页码。尚未确认当时的具体事件顺序。
 4. [04ce6a9 第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52825522608/job/163521795867) 已通过所有合成页布局、独立进程的账户页、原生输入、受保护存储和模拟服务边界用例。隔离 WinUI 实际添加、测试、保存并重开模型页，刷新返回的列表移除了默认模型。脚本读取选择时使用了不存在的 UI Automation 方法，尚未验明下架后的显示。查询本机程序集后改用 `SelectionPattern.Current.GetSelection()`，并同时核对下架前有一个选项、下架后没有选项。
-5. 待验收 · 现有 Windows 开发构建、隔离界面与安装包检查。不改用户当前安装，不导入个人密钥，不连接实际付费服务。
+5. 2026-12-30 20:00 UTC 复核 [c689cde 的 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52827383684/job/163528103201)，PR 合并构建 `6b5809d` 全部步骤通过。隔离 WinUI 设置窗口从空配置开始，核对遮挡的密钥框、主动测试前不请求、获取列表和示例回复、加密保存、五个任务入口、切走再重开、刷新前后默认选择从 1 变为 0 且无额外推理请求。按用途分配、移除、切换、导入和错误处理另有 .NET 合成用例，未逐一操作所有弹窗。原有 RichEdit、Chrome、Edge、剪贴板独立监听和升级回退检查通过。
+6. [通用 x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52827383684/artifacts/18274105090) 已由 Actions 生成。未合并或正式发布，未将 `db7de90` 加入安装器的已知旧版，尚不支持从该开发版直接升级。未改个人安装、导入实际密钥或调用第三方模型。这里只配置模型及测试连接，对话、写作、日记和记忆另行确认与实现。
 
 <a id="windows-typing-recall"></a>
 ## Windows W12.1 混拼、组词与历史版升级 · 2026-12-30 UTC
