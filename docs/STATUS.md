@@ -29,6 +29,8 @@
 
 `758f600` 的 [第一次](https://github.com/ForceMind/ZapIME/actions/runs/52735821011/job/163216585257) 和 [第二次](https://github.com/ForceMind/ZapIME/actions/runs/52735821011/job/163221923998) 均通过独立 RichEdit 确认上屏、初始不选、空格勾选、回车插入一次、系统剪贴板未变、历史和统计不重计。第一次 Edge 初始候选未出现，第二次 Chrome 与 Edge 均通过，首次原因未确定。第二次 W7 夹具在改写剪贴板开关时遇到文件占用。已用合成文件复现，并验证临时文件替换、短暂占用有界重试和读回。安装器和 W7 测试编译通过。卸载仅在勾选并确认清除本机资料后才移除历史、统计及配置，加入默认保留和显式清除断言。
 
+`0a67cd6` 的[第一次](https://github.com/ForceMind/ZapIME/actions/runs/52739383252/job/163228474700) 停在 `you_point_right` 和 Chrome 激活。[第二次](https://github.com/ForceMind/ZapIME/actions/runs/52739383252/job/163232188259) 通过这两项、W11/W12 真实编辑器、Chrome 连续输入与 Shift，随后 Chrome 未在 4 秒内退出。首次两项间歇失败原因未定。浏览器夹具原先发送 Esc 后立即投递关闭消息，现先核实第二次组字已结束、原文不变、候选已收起，再按原 4 秒门禁检查进程退出。仅在隔离的 Windows Actions 实跑。
+
 <a id="windows-typing-memory"></a>
 ## Windows 混拼与选词记忆 · 2026-12-30 UTC
 

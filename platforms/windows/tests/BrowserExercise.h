@@ -19,6 +19,7 @@ static void browserExercise(bool edge){
       document.title=document.activeElement!==box?"ZapIME-blur":
         starts>ends?"ZapIME-composing":box.value==="\u4f60\u597d"&&starts===1&&ends===1?"ZapIME-committed":
         box.value==="\u4f60\u597dab"&&starts===1&&ends===1?"ZapIME-english":
+        box.value==="\u4f60\u597dab"&&starts===2&&ends===2?"ZapIME-cancelled":
         ends?"ZapIME-ended":box.value==="nihao"?"ZapIME-raw":
         box.value?"ZapIME-other":"ZapIME-ready";
     }
@@ -57,8 +58,10 @@ static void browserExercise(bool edge){
         return condition();
     };
     auto close=[&]{
-        if(owns(window))PostMessageW(window,WM_CLOSE,0,0);
-        return wait([&]{return WaitForSingleObject(process.h,0)==WAIT_OBJECT_0;},4000);
+        const bool sent=owns(window)&&PostMessageW(window,WM_CLOSE,0,0);
+        bool exited=wait([&]{return WaitForSingleObject(process.h,0)==WAIT_OBJECT_0;},4000);
+        if(!exited)std::cout<<"browser_probe close_sent="<<sent<<" owned_window="<<owns(window)<<std::endl;
+        return exited;
     };
     try{
         bool sawFixture=false,foreground=false;
@@ -183,6 +186,12 @@ static void browserExercise(bool edge){
         require(wait([&]{return titled(window,L"ZapIME-composing")&&editorPopup(pi.dwProcessId);},2000),
                 "browser_shift_back_to_chinese");
         press(VK_ESCAPE);
+        // SendInput only queues Escape. Wait for the renderer to confirm the
+        // second composition ended without changing the previous commit before
+        // posting WM_CLOSE, which can otherwise overtake pending key input.
+        require(wait([&]{return titled(window,L"ZapIME-cancelled")&&!editorPopup(pi.dwProcessId);},2000),
+                "browser_cancel_before_close");
+        settle();
         std::cout<<"PASS browser left Shift English and right Shift Chinese\n";
     }catch(...){
         std::cout<<"browser_probe closed_after_failure="<<close()<<std::endl;
