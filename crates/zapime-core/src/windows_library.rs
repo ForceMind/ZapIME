@@ -75,6 +75,21 @@ const SCHEMA: &str = "
     CREATE UNIQUE INDEX library_origin ON library_records(origin) WHERE kind='favorite';
 ";
 
+// History never enters the records table observed by the sync triggers.
+const CLIP_HISTORY_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS library_local_history (
+        id TEXT PRIMARY KEY, rev INTEGER NOT NULL, text TEXT NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL, created INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS library_history_created ON library_local_history(created DESC,id);
+    CREATE INDEX IF NOT EXISTS library_history_expiry ON library_local_history(expires);
+    CREATE INDEX IF NOT EXISTS library_clip_origin ON library_records(origin) WHERE kind='clip';
+    CREATE VIEW IF NOT EXISTS library_local_clips AS
+        SELECT id,rev,'clip' AS kind,text,'' AS code,'' AS spelling,0 AS learned,pinned,expires,
+               created,0 AS used,'' AS origin,0 AS confirmations,0 AS confirmed
+          FROM library_local_history;
+";
+
 const FIELDS: &str = "r.id,r.rev,r.kind,r.text,r.code,r.spelling,r.learned,r.pinned,r.expires,r.created,r.used,r.origin,r.confirmations,r.confirmed";
 const PREVIEW_FIELDS: &str = "r.id,r.rev,r.kind,substr(r.text,1,100),r.code,r.spelling,r.learned,r.pinned,r.expires,r.created,r.used,r.origin,r.confirmations,r.confirmed";
 const FAVORITE: &str =
@@ -94,6 +109,7 @@ struct Record {
     created: i64,
     used: i64,
     origin: String,
+    local: bool,
     confirmations: i64,
     confirmed: i64,
 }
@@ -113,6 +129,7 @@ impl Record {
             created: now,
             used: 0,
             origin: String::new(),
+            local: false,
             confirmations: 0,
             confirmed: 0,
         }
@@ -132,6 +149,7 @@ impl Record {
             created: row.get(9)?,
             used: row.get(10)?,
             origin: row.get(11)?,
+            local: false,
             confirmations: row.get(12)?,
             confirmed: row.get(13)?,
         })
@@ -142,11 +160,21 @@ impl Record {
             "id": self.id, "rev": self.rev, "kind": self.kind, "text": self.text,
             "code": self.code, "spelling": self.spelling, "learned": self.learned,
             "pinned": self.pinned, "favorite": favorite, "expires": self.expires,
-            "created": self.created, "used": self.used
+            "created": self.created, "used": self.used, "local": self.local
         })
     }
 
     fn write(&self, db: &Connection) -> Result<()> {
+        if self.local {
+            db.execute(
+                "INSERT INTO library_local_history(id,rev,text,pinned,expires,created)
+                 VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,text=excluded.text,pinned=excluded.pinned",
+                params![self.id, self.rev, self.text, self.pinned, self.expires, self.created],
+            )
+            .storage()?;
+            return Ok(());
+        }
         let table = if self.kind == "snippet" {
             "library_snippets"
         } else {
@@ -263,7 +291,11 @@ fn library_version(db: &Connection) -> Result<i64> {
 }
 
 fn select_record(db: &Connection, id: &str) -> Result<Option<Record>> {
-    for table in ["library_records", "library_snippets"] {
+    for (table, local) in [
+        ("library_records", false),
+        ("library_snippets", false),
+        ("library_local_clips", true),
+    ] {
         let record = db
             .query_row(
                 &format!("SELECT {FIELDS} FROM {table} r WHERE id=?1"),
@@ -272,8 +304,9 @@ fn select_record(db: &Connection, id: &str) -> Result<Option<Record>> {
             )
             .optional()
             .storage()?;
-        if record.is_some() {
-            return Ok(record);
+        if let Some(mut record) = record {
+            record.local = local;
+            return Ok(Some(record));
         }
     }
     Ok(None)
@@ -325,6 +358,12 @@ fn is_kind(kind: &str) -> bool {
 fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Value> {
     let kind = string(request, "kind")?;
     let filter = request["filter"].as_str().unwrap_or("all");
+    let source = match request["source"].as_str() {
+        None | Some("all") => "",
+        Some("manual") if kind == "word" => " AND learned=0",
+        Some("learned") if kind == "word" => " AND learned=1",
+        _ => return Err("invalid"),
+    };
     let query = request["query"]
         .as_str()
         .unwrap_or("")
@@ -343,19 +382,24 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
     {
         return Err("invalid");
     }
-    let table = if kind == "snippet" {
-        "library_snippets"
-    } else {
-        "library_records"
+    let clip_source = format!(
+        "(SELECT {FIELDS},0 AS local FROM library_records r WHERE kind='clip'
+          UNION ALL SELECT {FIELDS},1 AS local FROM library_local_clips r)"
+    );
+    let (table, local) = match kind {
+        "snippet" => ("library_snippets", "0"),
+        "clip" => (clip_source.as_str(), "r.local"),
+        _ => ("library_records", "0"),
     };
-    let (count, pins): (i64, i64) = db
+    let (count, pins, local_count, local_pins): (i64, i64, i64, i64) = db
         .query_row(
             &format!(
-                "SELECT count(*),COALESCE(sum(pinned),0) FROM {table}
-         WHERE kind=?1 AND (expires=0 OR expires>?2)"
+                "SELECT count(*),COALESCE(sum(pinned),0),
+                        COALESCE(sum({local}),0),COALESCE(sum(pinned*{local}),0)
+                 FROM {table} r WHERE kind=?1 AND (expires=0 OR expires>?2)"
             ),
             params![kind, now],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .storage()?;
     let learned: i64 = if kind == "word" {
@@ -375,7 +419,7 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
     };
     let condition = format!(
         "kind=?1 AND (expires=0 OR expires>?2) AND (?5='' OR id=?5)
-          AND (?3='' OR instr(lower(text),?3)>0 OR (?1 IN ('word','snippet') AND instr(code,?4)>0)){filter_sql}"
+          AND (?3='' OR instr(lower(text),?3)>0 OR (?1 IN ('word','snippet') AND instr(code,?4)>0)){filter_sql}{source}"
     );
     let total: i64 = db
         .query_row(
@@ -386,24 +430,31 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
         .storage()?;
     let order = if filter == "recent" {
         "used DESC,id"
+    } else if kind == "clip" {
+        "created DESC,rev DESC,id"
+    } else if matches!(kind, "word" | "snippet") && request["modified"] == true {
+        "pinned DESC,rev DESC,id"
     } else {
         "pinned DESC,created DESC,id"
     };
     let sql = format!(
-        "SELECT {PREVIEW_FIELDS},{FAVORITE} FROM {table} r
+        "SELECT {PREVIEW_FIELDS},{FAVORITE},{local} FROM {table} r
                        WHERE {condition} ORDER BY {order} LIMIT ?6 OFFSET ?7"
     );
     let mut statement = db.prepare_cached(&sql).storage()?;
     let rows = statement
         .query_map(params![kind, now, query, code, id, limit, offset], |r| {
-            Ok(Record::read(r)?.json(r.get(14)?))
+            let mut record = Record::read(r)?;
+            record.local = r.get(15)?;
+            Ok(record.json(r.get(14)?))
         })
         .storage()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .storage()?;
-    Ok(
-        json!({"rows":rows,"total":total,"count":count,"pins":pins,"learned":learned,"version":version}),
-    )
+    Ok(json!({
+        "rows":rows, "total":total, "count":count, "pins":pins, "learned":learned,
+        "localCount":local_count, "localPins":local_pins, "version":version
+    }))
 }
 
 fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Value> {
@@ -506,6 +557,7 @@ struct Change {
     id: String,
     undo: Option<(Vec<Record>, Option<String>)>,
     duplicate: bool,
+    local_only: bool,
 }
 
 impl Change {
@@ -514,6 +566,7 @@ impl Change {
             id,
             undo: None,
             duplicate: false,
+            local_only: false,
         }
     }
 
@@ -522,6 +575,14 @@ impl Change {
             id,
             undo: Some((before, inserted)),
             duplicate: false,
+            local_only: false,
+        }
+    }
+
+    fn local(id: String) -> Self {
+        Self {
+            local_only: true,
+            ..Self::done(id)
         }
     }
 
@@ -530,6 +591,7 @@ impl Change {
             id,
             undo: None,
             duplicate: true,
+            local_only: false,
         }
     }
 }
@@ -576,6 +638,50 @@ fn add(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change> {
     };
     record.write(db)?;
     Ok(Change::done(record.id))
+}
+
+fn history_add(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change> {
+    let text = clip_text(string(request, "text")?)?;
+    let latest = db
+        .query_row(
+            "SELECT id,text FROM library_local_history WHERE expires>?1 ORDER BY rowid DESC LIMIT 1",
+            [now],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .storage()?;
+    if let Some((id, stored)) = latest {
+        if stored == text {
+            return Ok(Change::duplicate(id));
+        }
+    }
+    let mut record = Record::new("clip", text, rev, now);
+    record.local = true;
+    record.write(db)?;
+    Ok(Change::local(record.id))
+}
+
+fn cloud_copy(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change> {
+    let source = current(db, request, now)?;
+    if !source.local {
+        return Err("invalid");
+    }
+    let existing = db
+        .query_row(
+            "SELECT id FROM library_records WHERE kind='clip' AND origin=?1 AND expires>?2 AND text=?3",
+            params![source.id, now, source.text],
+            |row| row.get(0),
+        )
+        .optional()
+        .storage()?;
+    if let Some(id) = existing {
+        return Ok(Change::duplicate(id));
+    }
+    let mut copy = Record::new("clip", &source.text, rev, now);
+    copy.origin = source.id;
+    copy.expires = source.expires;
+    copy.write(db)?;
+    Ok(Change::done(copy.id))
 }
 
 fn set_pin(db: &Connection, record: &mut Record, pinned: bool, rev: i64) -> Result<Option<Record>> {
@@ -635,7 +741,11 @@ fn edit(db: &Connection, request: &Value, mut record: Record, rev: i64) -> Resul
     }
     record.rev = rev;
     record.write(db)?;
-    Ok(Change::done(record.id))
+    Ok(if record.local {
+        Change::local(record.id)
+    } else {
+        Change::done(record.id)
+    })
 }
 
 fn learn(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change> {
@@ -733,21 +843,27 @@ fn record_change(db: &Connection, request: &Value, op: &str, now: i64, rev: i64)
                 before.push(other);
             }
             record.write(db)?;
-            if record.kind == "word" {
+            if record.local {
+                Ok(Change::local(record.id))
+            } else if record.kind == "word" {
                 Ok(Change::undoable(record.id, before, None))
             } else {
                 Ok(Change::done(record.id))
             }
         }
         "delete" => {
-            let table = if record.kind == "snippet" {
+            let table = if record.local {
+                "library_local_history"
+            } else if record.kind == "snippet" {
                 "library_snippets"
             } else {
                 "library_records"
             };
             db.execute(&format!("DELETE FROM {table} WHERE id=?1"), [&record.id])
                 .storage()?;
-            if record.kind == "word" {
+            if record.local {
+                Ok(Change::local(record.id))
+            } else if record.kind == "word" {
                 Ok(Change::undoable(record.id.clone(), vec![record], None))
             } else {
                 Ok(Change::done(record.id))
@@ -772,8 +888,22 @@ fn record_change(db: &Connection, request: &Value, op: &str, now: i64, rev: i64)
 
 impl Library {
     fn open(path: &Path) -> Result<Self> {
-        let db = zapime_data::windows::open_library(path, Duration::from_millis(30))
+        let mut db = zapime_data::windows::open_library(path, Duration::from_millis(30))
             .map_err(|_| "storage")?;
+        let ready: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view' AND name='library_local_clips')",
+                [],
+                |row| row.get(0),
+            )
+            .storage()?;
+        if !ready {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .storage()?;
+            tx.execute_batch(CLIP_HISTORY_SCHEMA).storage()?;
+            tx.commit().storage()?;
+        }
         Ok(Self {
             path: path.into(),
             db,
@@ -816,7 +946,9 @@ impl Library {
             .storage()?;
         let version = library_version(&tx)?;
         let rev = version.checked_add(1).ok_or("storage")?;
-        if matches!(op, "clear" | "candidate") && number(request, "version")? != version {
+        if matches!(op, "clear" | "history_clear" | "candidate")
+            && number(request, "version")? != version
+        {
             return Err("stale");
         }
         if op == "undo" {
@@ -856,17 +988,32 @@ impl Library {
             "learn" => learn(&tx, request, now, rev),
             "candidate" => pin_candidate(&tx, request, now, rev),
             "clear" => clear(&tx, request),
+            "history_add" => history_add(&tx, request, now, rev),
+            "history_clear" => {
+                tx.execute("DELETE FROM library_local_history", [])
+                    .storage()?;
+                Ok(Change::local(String::new()))
+            }
+            "cloud_copy" => cloud_copy(&tx, request, now, rev),
             _ => record_change(&tx, request, op, now, rev),
         }?;
         if change.duplicate {
-            return Ok(json!({"error":"duplicate","id":change.id}));
+            return if matches!(op, "history_add" | "cloud_copy") {
+                Ok(json!({"id":change.id,"token":"","duplicate":true}))
+            } else {
+                Ok(json!({"error":"duplicate","id":change.id}))
+            };
         }
         if op != "learn" && op != "candidate" {
-            tx.execute(
-                "DELETE FROM library_records WHERE expires>0 AND expires<=?1",
-                [now],
-            )
-            .storage()?;
+            tx.execute("DELETE FROM library_local_history WHERE expires<=?1", [now])
+                .storage()?;
+            if !change.local_only {
+                tx.execute(
+                    "DELETE FROM library_records WHERE expires>0 AND expires<=?1",
+                    [now],
+                )
+                .storage()?;
+            }
         }
         set_version(&tx, rev)?;
         let token = if let Some((before, inserted)) = change.undo {
@@ -1218,6 +1365,15 @@ mod tests {
         assert_eq!(search["total"], 2);
         assert_eq!(search["learned"], 1);
         assert_eq!(search["rows"][0]["text"], "铭天");
+        for (source, expected) in [("manual", "明天"), ("learned", "铭天")] {
+            let subset = run(
+                &mut library,
+                json!({"op":"list","kind":"word","source":source,"query":"ming tian","limit":1}),
+                NOW + 2,
+            );
+            assert_eq!(subset["total"], 1);
+            assert_eq!(subset["rows"][0]["text"], expected);
+        }
         let mut other = Library::open(&path).unwrap();
         let mut lookup = run(
             &mut library,
@@ -1311,6 +1467,231 @@ mod tests {
             library.run(&json!({"op":"undo","token":delta["token"]}), NOW + 7),
             Err("stale")
         );
+    }
+
+    #[test]
+    fn local_clip_history_is_ordered_revisable_and_excluded_from_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let mut library = Library::open(&path).unwrap();
+        // Model the kind-5 capture boundary at the same table that the W8
+        // triggers observe. A local action must emit no clip mutation.
+        library
+            .db
+            .execute_batch(
+                "CREATE TEMP TABLE captures(action TEXT);
+                 CREATE TEMP TRIGGER captured_insert AFTER INSERT ON library_records
+                   WHEN NEW.kind='clip' BEGIN INSERT INTO captures VALUES ('insert'); END;
+                 CREATE TEMP TRIGGER captured_update AFTER UPDATE ON library_records
+                   WHEN NEW.kind='clip' BEGIN INSERT INTO captures VALUES ('update'); END;
+                 CREATE TEMP TRIGGER captured_delete AFTER DELETE ON library_records
+                   WHEN OLD.kind='clip' BEGIN INSERT INTO captures VALUES ('delete'); END;",
+            )
+            .unwrap();
+
+        let legacy = run(
+            &mut library,
+            json!({"op":"add","kind":"clip","text":"旧版保存的合成资料"}),
+            NOW,
+        );
+        for text in ["　", "123 456", "验证码 １２３４５６", "文\0字"] {
+            assert!(library
+                .run(&json!({"op":"history_add","text":text}), NOW)
+                .is_err());
+        }
+        assert_eq!(
+            library.run(&json!({"op":"history_add","text":"样".repeat(8193)}), NOW),
+            Err("invalid")
+        );
+        let first_text = format!("{}\n搜索合成词", "设计评审。".repeat(22));
+        let first_history = run(
+            &mut library,
+            json!({"op":"history_add","text":first_text}),
+            NOW + 1,
+        );
+        let old = run(&mut library, json!({"op":"list","kind":"clip"}), NOW + 1);
+        assert_eq!(old["localCount"], 1);
+        assert_eq!(old["rows"][0]["id"], first_history["id"]);
+        assert_eq!(old["rows"][0]["local"], true);
+        assert_eq!(old["rows"][1]["id"], legacy["id"]);
+        assert_eq!(old["rows"][1]["local"], false);
+        let repeated = run(
+            &mut library,
+            json!({"op":"history_add","text":first_text}),
+            NOW + 2,
+        );
+        assert_eq!(repeated["id"], first_history["id"]);
+        assert_eq!(repeated["duplicate"], true);
+        let unchanged = run(&mut library, json!({"op":"list","kind":"clip"}), NOW + 2);
+        assert_eq!(unchanged["version"], old["version"]);
+        assert_eq!(unchanged["rows"][0]["expires"], NOW + 1 + TTL_MS);
+
+        let second = run(
+            &mut library,
+            json!({"op":"history_add","text":"另一条测试资料"}),
+            NOW + 3,
+        );
+        let row = &old["rows"][0];
+        let full = run(
+            &mut library,
+            json!({"op":"get","id":row["id"],"rev":row["rev"]}),
+            NOW + 3,
+        );
+        assert_eq!(full["row"]["text"], first_text);
+        assert_eq!(full["row"]["local"], true);
+        run(
+            &mut library,
+            json!({"op":"pin","id":row["id"],"rev":row["rev"],"pinned":true}),
+            NOW + 4,
+        );
+        let pinned = run(
+            &mut library,
+            json!({"op":"list","kind":"clip","filter":"pinned","query":"搜索合成词"}),
+            NOW + 4,
+        );
+        assert_eq!(pinned["localPins"], 1);
+        assert_eq!(pinned["total"], 1);
+        assert_eq!(pinned["rows"][0]["expires"], NOW + 1 + TTL_MS);
+        let latest = first(&mut library, "clip", NOW + 4);
+        assert_eq!(latest["id"], second["id"]);
+        let paged = run(
+            &mut library,
+            json!({"op":"list","kind":"clip","offset":1,"limit":1}),
+            NOW + 4,
+        );
+        assert_eq!(paged["total"], 3);
+        assert_eq!(paged["rows"][0]["id"], first_history["id"]);
+        assert_eq!(
+            library.run(
+                &json!({"op":"history_clear","version":old["version"]}),
+                NOW + 4
+            ),
+            Err("stale")
+        );
+        let pinned = &pinned["rows"][0];
+        assert_eq!(
+            library.run(
+                &json!({"op":"edit","id":row["id"],"rev":row["rev"],"text":"旧版本"}),
+                NOW + 4
+            ),
+            Err("stale")
+        );
+        run(
+            &mut library,
+            json!({"op":"edit","id":pinned["id"],"rev":pinned["rev"],"text":"修改后的合成资料"}),
+            NOW + 5,
+        );
+
+        let copy_source = run(
+            &mut library,
+            json!({"op":"list","kind":"clip","query":"修改后的合成"}),
+            NOW + 5,
+        );
+        let copy_source_row = &copy_source["rows"][0];
+        assert_eq!(copy_source_row["expires"], NOW + 1 + TTL_MS);
+        let cloud_request =
+            json!({"op":"cloud_copy","id":copy_source_row["id"],"rev":copy_source_row["rev"]});
+        let cloud = run(&mut library, cloud_request.clone(), NOW + 6);
+        let duplicate = run(&mut library, cloud_request, NOW + 7);
+        assert_eq!(duplicate["id"], cloud["id"]);
+        assert_eq!(duplicate["duplicate"], true);
+        let cloud_row = first(&mut library, "clip", NOW + 7);
+        assert_eq!(cloud_row["id"], cloud["id"]);
+        assert_eq!(cloud_row["local"], false);
+        assert_eq!(cloud_row["expires"], NOW + 1 + TTL_MS);
+        assert_eq!(
+            library.run(
+                &json!({"op":"cloud_copy","id":cloud_row["id"],"rev":cloud_row["rev"]}),
+                NOW + 7
+            ),
+            Err("invalid")
+        );
+        let favorite = run(
+            &mut library,
+            json!({"op":"favorite","id":copy_source_row["id"],"rev":copy_source_row["rev"]}),
+            NOW + 8,
+        );
+        let before_deletion = run(&mut library, json!({"op":"list","kind":"clip"}), NOW + 8);
+        let second_row = before_deletion["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == second["id"])
+            .unwrap();
+        run(
+            &mut library,
+            json!({"op":"delete","id":second_row["id"],"rev":second_row["rev"]}),
+            NOW + 8,
+        );
+        let before_clear = run(&mut library, json!({"op":"list","kind":"clip"}), NOW + 9);
+        assert_eq!(before_clear["localCount"], 1);
+        run(
+            &mut library,
+            json!({"op":"history_clear","version":before_clear["version"]}),
+            NOW + 9,
+        );
+        let left = run(&mut library, json!({"op":"list","kind":"clip"}), NOW + 9);
+        assert_eq!(left["localCount"], 0);
+        assert_eq!(left["total"], 2);
+        assert_eq!(
+            first(&mut library, "favorite", NOW + 9)["id"],
+            favorite["id"]
+        );
+        assert_eq!(
+            library
+                .db
+                .query_row("SELECT group_concat(action) FROM captures", [], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap(),
+            "insert,insert"
+        );
+    }
+
+    #[test]
+    fn local_clip_history_expires_without_reusing_the_old_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let mut library = Library::open(&path).unwrap();
+        let recording = json!({"op":"history_add","text":"临时剪贴板合成样本"});
+        let created = run(&mut library, recording.clone(), NOW);
+        let row = first(&mut library, "clip", NOW);
+        let favorite = run(
+            &mut library,
+            json!({"op":"favorite","id":row["id"],"rev":row["rev"]}),
+            NOW + 1,
+        );
+        drop(library);
+        let mut library = Library::open(&path).unwrap();
+        let expiry = NOW + TTL_MS;
+        assert_eq!(
+            library.run(&json!({"op":"get","id":row["id"],"rev":row["rev"]}), expiry),
+            Err("expired")
+        );
+        assert_eq!(
+            library.run(
+                &json!({"op":"cloud_copy","id":row["id"],"rev":row["rev"]}),
+                expiry
+            ),
+            Err("expired")
+        );
+        let fresh = run(&mut library, recording, expiry);
+        assert_ne!(fresh["id"], created["id"]);
+        assert_eq!(
+            first(&mut library, "clip", expiry)["expires"],
+            expiry + TTL_MS
+        );
+        assert_eq!(
+            first(&mut library, "favorite", expiry)["id"],
+            favorite["id"]
+        );
+        let physical_count: i64 = library
+            .db
+            .query_row("SELECT count(*) FROM library_local_history", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(physical_count, 1);
     }
 
     #[test]

@@ -208,10 +208,11 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     static LRESULT CALLBACK signalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         auto s=shiftOwner;
-        if(s&&s->signalWindow==hwnd&&(message==manageMessage||message==changedMessage||message==pasteMessage||message==tapMessage||message==caretMessage||message==zapipc::picked||message==WM_APP+88)){
+        if(s&&s->signalWindow==hwnd&&(message==zapipc::quickShortcut||message==manageMessage||message==changedMessage||message==pasteMessage||message==tapMessage||message==caretMessage||message==zapipc::picked||message==WM_APP+88)){
             s->AddRef();
             try{
-                if(message==manageMessage){if(w==s->epoch&&!s->composition)s->openManager(false);}
+                if(message==zapipc::quickShortcut)s->globalQuick(reinterpret_cast<HWND>(w),static_cast<int>(l));
+                else if(message==manageMessage){if(w==s->epoch&&!s->composition)s->openManager(false);}
                 else if(message==changedMessage){if(w==s->epoch)s->closeQuick();}
                 else if(message==pasteMessage)s->finishPaste(w);
                 else if(message==tapMessage)s->finishTap();
@@ -223,12 +224,26 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         }
         return DefWindowProcW(hwnd,message,w,l);
     }
+    void globalQuick(HWND editor,int code){
+        if(!manager||!editor||editor!=GetFocus()||GetAncestor(editor,GA_ROOT)!=GetForegroundWindow())return;
+        syncRouting();
+        shiftFocus=pendingFocus=nullptr;
+        if(code!=clipCombo||recording())return;
+        if(quick){closeQuick();return;}
+        ComPtr<ITfDocumentMgr> doc;ComPtr<ITfContext> ctx;
+        if(secureMode||composition||composing()||!safeWindow(editor)||manager->GetFocus(&doc)!=S_OK||!doc||
+           doc->GetTop(&ctx)!=S_OK||!ctx||!editable(ctx.Get(),true)||!ensureSession())return;
+        if(ctx.Get()!=observedContext.Get())watchEditor(ctx.Get());
+        if(activeContext.Get()!=ctx.Get()){cancelContext();activeContext=ctx;}
+        dismissHint();menu=false;
+        editNow(ctx.Get(),{{"op","quickOpen"}},TF_ES_READ);
+    }
     void startShiftObserver(){
         if(shiftOwner)return;
         signalWindow=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,module,nullptr);
         if(!signalWindow||!SetWindowLongPtrW(signalWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(signalProc)))return;
         shiftObserver=SetWindowsHookExW(WH_KEYBOARD,observeShift,nullptr,GetCurrentThreadId());
-        if(shiftObserver)shiftOwner=this;
+        if(shiftObserver){shiftOwner=this;SetPropW(signalWindow,zapipc::quickEndpoint,reinterpret_cast<HANDLE>(1));}
     }
     void stopShiftObserver(){
         if(shiftOwner==this)shiftOwner=nullptr;
@@ -499,6 +514,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     bool composing() const {return view.contains("code") && !view["code"].get<std::string>().empty();}
     std::string typed(WPARAM key) const {
+        // The keypad decimal is a literal dot, independent of the layout's separator.
+        // Num Lock off delivers VK_DELETE and still uses normal editing.
+        if(key==VK_DECIMAL)return ".";
         BYTE state[256]{};wchar_t chars[4]{};
         if(!GetKeyboardState(state))return {};
         // 标志 4 保持死键状态不变，避免测试按键时改变系统键盘状态。
@@ -557,7 +575,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         const bool shift=GetKeyState(VK_SHIFT)<0;
         if(key==VK_SPACE&&shift)return true;
         if(english)return false;
-        if(toggleMark)return true;
+        if(toggleMark||key==VK_DECIMAL)return true;
         const bool active=activeContext.Get()==context&&composing();
         if(rawLetter(key))return active;
         const auto text=typed(key);
@@ -814,6 +832,7 @@ public:
                 }else if(zapmarks::hasChineseForm(text[0])&&!(text=="'"&&composing())){
                     op=composing()?highlighted():Json{{"op","mark"}};
                     op["mark"]=text;
+                    if(key==VK_DECIMAL)op["keypadDecimal"]=true;
                 }else op={{"op","key"},{"text",text}};
             }
             *eaten=editNow(context,std::move(op))==S_OK;
@@ -957,12 +976,12 @@ public:
             }
         }
         auto operation=op;
-        for(auto field:{"mark","suffix","epoch","editor"})operation.erase(field);
+        for(auto field:{"mark","keypadDecimal","suffix","epoch","editor"})operation.erase(field);
         const bool markOnly=op.at("op")=="mark";
         std::wstring mark;
         if(op.contains("mark")){
             auto ascii=op.at("mark").get<std::string>().at(0);
-            if(chineseMarks){
+            if(chineseMarks&&!op.value("keypadDecimal",false)){
                 const bool contextual=ascii=='.'||ascii=='"'||ascii=='\''||ascii==':'||ascii=='?'||ascii=='_';
                 auto before=contextual?beforeRange(cookie,range.Get()):std::wstring();
                 // A preceding digit belongs to the previous token if we're

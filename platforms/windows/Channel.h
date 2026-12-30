@@ -9,6 +9,8 @@
 namespace zapipc {
 using Json=nlohmann::json;
 constexpr UINT picked=WM_APP+181;
+constexpr UINT quickShortcut=WM_APP+182;
+constexpr wchar_t quickEndpoint[]=L"ZapIME.QuickEndpoint.1";
 constexpr uint32_t protocol=4;
 constexpr size_t capacity=256*1024;
 // Per activation, unnamed, no network endpoint. There is one in-flight request

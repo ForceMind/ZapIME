@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #define NOMINMAX
 #include "Channel.h"
+#include "ManagerRoute.h"
 #include "SettingsMonitor.h"
+#include "ClipboardHistory.h"
 #include "CandidateBar.h"
 #include "PersonalRows.h"
 #include "Ranking.h"
@@ -16,6 +18,7 @@
 #include <thread>
 #include <atomic>
 #include <imm.h>
+#include "GlobalQuick.h"
 #pragma comment(lib,"imm32.lib")
 using namespace zapipc;
 namespace fs=std::filesystem;
@@ -164,15 +167,15 @@ class Host {
                 if(!check.contains("row")||check.at("row").at("text")!=entry.text)
                     return {{"error","stale_record"}};
             }
-            if(personal&&active.learning&&entry.complete&&rows.available&&!entry.snippet()){
+            if(personal&&active.learning&&rows.available&&entry.customizable()){
                 previousCode=rows.code;
                 chosen=entry.text;
                 exact=(entry.exact||entry.single)&&entry.source!=SIZE_MAX;
             }
             if(entry.source==SIZE_MAX){
-                if(!personal||entry.record.is_null())return {{"error","invalid_mapping"}};
+                if(!entry.symbol&&(!personal||entry.record.is_null()))return {{"error","invalid_mapping"}};
                 view=run({{"op","reset"}});
-                view["commit"]=entry.text;
+                if(!view.contains("error"))view["commit"]=entry.text;
             }else{
                 op["index"]=entry.source;
                 view=run(op);
@@ -399,18 +402,33 @@ public:
 
 int wmain(int argc,wchar_t **argv){
     try{
-        if(argc==2&&std::wstring(argv[1])==L"--settings"){
+        const std::wstring mode=argc>1?argv[1]:L"";
+        if(argc==2&&mode==L"--quick-key"){
+            if(routeManager(true))return 2;
+            ImmDisableIME(static_cast<DWORD>(-1));
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            return zapquick::run();
+        }
+        if(argc==2&&mode==L"--clipboard-history"){
+            // Reject loose builds, stale paths and unverified hosts. Never route to a settings window.
+            if(routeManager(true))return 2;
+            ImmDisableIME(static_cast<DWORD>(-1));
+            return zaplib::history::runBackground();
+        }
+        if(argc==2&&(mode==L"--settings"||mode==L"--settings-current")){
+            if(routeManager(mode==L"--settings-current"))return 0;
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             return zaplib::runManager(false,L"",{{"general",true},{"source",0}});
         }
-        if(argc==3&&std::wstring(argv[1])==L"--manage"){
+        if(argc==3&&(mode==L"--manage"||mode==L"--manage-current")){
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             Handle handoff(reinterpret_cast<HANDLE>(std::stoull(argv[2])));
             Mapping channel;channel.open(handoff.h);
             auto initial=channel.p->read();
             if(initial.at("query").get_ref<const std::string&>().size()>1024)return 2;
             Handle source(reinterpret_cast<HANDLE>(initial.at("source").get<uintptr_t>()));
-            return zaplib::runManager(initial.at("clipboard").get<bool>(),widen(initial.at("query").get<std::string>()),initial);
+            if(routeManager(mode==L"--manage-current",handoff.h,source.h))return 0;
+            return zaplib::runManager(initial.at("clipboard").get<bool>(),widen(initial.at("query").get<std::string>()),initial,handoff.h);
         }
         if(argc!=5)return 2;
         // The worker owns only a non-activating popup, never an IME client.
@@ -429,6 +447,7 @@ int wmain(int argc,wchar_t **argv){
         zapset::Monitor settings(frame);
         Host host(reinterpret_cast<HWND>(frame.target),frame.owner,settings);
         if(!host.open(fs::path(path).parent_path()))return 3;
+        zapquick::ActiveBridge activeBridge(frame);
         frame.write({{"image",fs::path(path).filename().u8string()}});
         frame.ready=1;SetEvent(reply.h);
         HANDLE events[]={stop.h,request.h,settings.updated.h};

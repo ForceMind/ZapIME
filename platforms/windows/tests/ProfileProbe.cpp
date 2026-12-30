@@ -18,7 +18,9 @@
 #include <stdexcept>
 #include "../Identity.h"
 #include "../Session.h"
+#include "../QuickRouting.h"
 #include "LibraryExercise.h"
+#include "../ClipboardHistory.h"
 using Microsoft::WRL::ComPtr;
 namespace fs=std::filesystem;
 using Registration=HRESULT(__stdcall *)();
@@ -334,6 +336,43 @@ static bool seedClipboard(HWND edit){
     require(SetClipboardData(CF_UNICODETEXT,data)!=nullptr,"fixture_text");
     return true;
 }
+static void historyTest(HWND edit){
+    namespace history=zaplib::history;
+    require(zaplib::root().parent_path().filename()==L"isolated","history_scope");
+    auto list=[](){return exercise::db({{"op","list"},{"kind","clip"}});};
+    auto wait=[](auto condition,const char *why){
+        auto end=GetTickCount64()+3000;
+        while(!condition()){
+            require(GetTickCount64()<end,why);
+            Sleep(25);
+        }
+    };
+    std::cout<<"history_probe step=initial_empty\n";
+    require(!history::status().at("enabled").get<bool>()&&list()["rows"].empty(),"history_default");
+    history::Monitor monitor;
+    seedClipboard(edit);
+    require(history::enable(true).at("enabled").get<bool>(),"history_consent");
+    struct Stop{~Stop(){history::enable(false);}} stop;
+    std::cout<<"history_probe step=wait_for_listener\n";
+    wait([]{return history::status().value("active",false);},"history_listener");
+    Sleep(100);
+    require(list()["rows"].empty(),"history_no_backfill");
+    seedClipboard(edit);
+    std::cout<<"history_probe step=wait_for_row\n";
+    wait([&]{return list()["rows"].size()==1;},"history_receive");
+    auto previous=list();
+    require(previous["rows"][0].value("local",false),"history_local");
+    require(history::copy(edit,L"合成再次复制").value("copied",false),"history_own_copy");
+    Sleep(150);
+    require(previous["version"]==list()["version"],"history_no_echo");
+    require(!history::enable(false).at("enabled").get<bool>(),"history_disable");
+    seedClipboard(edit);
+    Sleep(150);
+    require(previous["version"]==list()["version"],"history_stopped");
+    exercise::db({{"op","history_clear"},{"version",previous["version"]}});
+    require(list()["rows"].empty(),"history_cleanup");
+    std::cout<<"PASS hosted clipboard opt-in, no backfill, local capture, no echo and opt-out\n";
+}
 static int editorTest(bool personal){
     exercise::isolate();
     HRESULT init=OleInitialize(nullptr);if(FAILED(init))return 1;
@@ -397,6 +436,7 @@ static int editorTest(bool personal){
                  <<" stage="<<probeStage(L"ZapIME.Stage")
                  <<" launch="<<exercise::prop(window.focusEdit,L"ZapIME.ActivationProbe")<<"\n";
         if(personal){
+            historyTest(window.focusEdit);
             exercise::run(window.focusEdit,key,pumpFor,body,popup,[&]{return seedClipboard(window.focusEdit);});
         }else{
         std::optional<VisibilityTrace> continuity;
@@ -525,7 +565,17 @@ static int editorTest(bool personal){
         require(body()==prior+L",!","english_marks");
         prior=body();compose();key(VK_OEM_COMMA);
         require(body()==prior+L"你好，"&&!popup(),"candidate_plus_mark");
+        prior=body();compose();key(VK_SPACE);key(VK_DECIMAL);key(VK_OEM_PERIOD);
+        require(body()==prior+L"你好.。","keypad_dot_and_main_period");
+        prior=body();compose();key(VK_DECIMAL);
+        require(body()==prior+L"你好."&&!popup(),"keypad_dot_after_preedit");
         std::cout<<"PASS W1 Chinese and English marks, decimal, operators and punctuation toggle\n";
+        std::cout<<"PASS keypad decimal after Chinese and during preedit, main period unchanged\n";
+        prior=body();typeCode("YOU");key('4');
+        require(body()==prior+L"\U0001F449"&&!popup(),"you_point_right");
+        typeCode("YOU");key('5');
+        require(body()==prior+L"\U0001F449\u2192"&&!popup(),"you_arrow_right");
+        std::cout<<"PASS you right-pointing hand and arrow selected by number\n";
         prior=body();typeCode("NIHSO");key(VK_HOME);require(cursor()==prior.size(),"caret_home");
         key(VK_END);key(VK_LEFT);key(VK_LEFT);require(cursor()==prior.size()+3,"move_to_typo");
         key(VK_DELETE);key('A');
@@ -790,6 +840,51 @@ static int editorTest(bool personal){
             DWORD current=exercise(mainBuild);
             auto exited=WaitForSingleObject(old,1500);CloseHandle(old);
             require(original!=current&&exited==WAIT_OBJECT_0,"old_service_retired");
+            // Keep the actual TSF DLL, process and RichEdit HWND. Removing only
+            // our thread's forwarding property reproduces a pre-QuickEndpoint
+            // protocol-4 sink without a second registration or a test DLL.
+            {
+                constexpr int chord=0x300+VK_OEM_1;
+                zapquick::Binding binding;
+                HWND sink=zapquick::endpoint(GetCurrentThreadId());
+                require(sink&&binding.update(chord)&&binding.code()==chord,"quick_modern_bound");
+                MSG queued{};
+                queued.message=WM_HOTKEY;
+                queued.wParam=1;
+                queued.lParam=MAKELPARAM(MOD_CONTROL|MOD_SHIFT,VK_OEM_1);
+                require(binding.accepts(queued),"quick_fresh_registration");
+                HANDLE advertised=RemovePropW(sink,zapipc::quickEndpoint);
+                require(advertised!=nullptr,"quick_hide_forwarding");
+                struct RestoreEndpoint {
+                    HWND sink; HANDLE advertised;
+                    ~RestoreEndpoint(){if(advertised)SetPropW(sink,zapipc::quickEndpoint,advertised);}
+                } restoreEndpoint{sink,advertised};
+                require(zapquick::legacyForeground()&&!binding.accepts(queued)&&
+                        binding.update(chord)&&!binding.code(),"quick_yield_to_active_legacy");
+                require(zaplib::root().parent_path().filename()==L"isolated","quick_scope");
+                exercise::db({{"op","history_add"},{"text","切换回归"}});
+                auto before=body();
+                auto sequence=GetClipboardSequenceNumber();
+                verifyFocus();
+                exercise::combo(editWindow,VK_OEM_1,true);
+                auto clipboard=[](){return exercise::find(L"ZapIME.QuickClipboard");};
+                auto until=GetTickCount64()+3000;
+                while(!exercise::prop(clipboard(),L"ZapIME.ClipboardPreview")&&GetTickCount64()<until)pumpFor(20);
+                DWORD quickHost=0;
+                require(clipboard()&&GetWindowThreadProcessId(clipboard(),&quickHost)&&quickHost==current&&
+                        exercise::prop(clipboard(),L"ZapIME.ClipboardReady")&&
+                        exercise::prop(clipboard(),L"ZapIME.ClipboardPreview")&&body()==before,"quick_legacy_preview_new_host");
+                key(VK_RETURN);
+                until=GetTickCount64()+2000;
+                while(clipboard()&&GetTickCount64()<until)pumpFor(20);
+                pumpFor(100);
+                require(!clipboard()&&body()==before+L"切换回归"&&sequence==GetClipboardSequenceNumber()&&
+                        GetModuleHandleW(L"ZapIMETsf.dll")==bridge&&GetFocus()==editWindow,"quick_legacy_insert_once");
+                require(SetPropW(sink,zapipc::quickEndpoint,advertised)!=FALSE,"quick_restore_forwarding");
+                restoreEndpoint.advertised=nullptr;
+                require(binding.update(chord)&&binding.code()==chord&&!binding.accepts(queued),"quick_rebind_drop_old_event");
+                std::cout<<"PASS active protocol-4 legacy shortcut, same editor, new host preview and single TSF insert, global rebind\n";
+            }
             // Represent the update helper's published record for this intentionally
             // missing service. The C# gate verifies the signed download separately.
             auto metadata=root/L"update.json";

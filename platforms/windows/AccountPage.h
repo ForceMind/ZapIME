@@ -51,6 +51,15 @@ struct View {
         for(size_t i=0;i<selection.size();++i)if(enabled(i))return true;
         return false;
     }
+    void toggleSelection(size_t index,HWND row){
+        selection.at(index)=!selection.at(index);
+        // BS_OWNERDRAW can paint the released button before BN_CLICKED.
+        // Its caption is unchanged and WS_CLIPCHILDREN excludes it from parent paints.
+        if(row)InvalidateRect(row,nullptr,FALSE);
+    }
+    size_t selectionCount()const{return std::count(selection.begin(),selection.end(),true);}
+    void toggleAll(){selection.fill(selectionCount()!=selection.size());}
+    bool firstSync()const{return signedIn()&&native()&&snapshot.value("firstConsent",false);}
     bool anySelected()const{return std::any_of(selection.begin(),selection.end(),[](bool selected){return selected;});}
     Json conflict()const{return snapshot.value("conflict",Json(nullptr));}
     Json devices()const{return snapshot.value("devices",Json::array());}
@@ -106,7 +115,8 @@ struct View {
             page=modern()&&(!snapshot.value("configured",false)||native())?Page::server:Page::login;
             return;
         }
-        if(modern()&&native()&&snapshot.value("firstConsent",false)&&!firstConsentDismissed&&
+        if(page==Page::consent&&!firstSync())page=Page::home;
+        if(modern()&&firstSync()&&!firstConsentDismissed&&
             (page==Page::home||page==Page::server||page==Page::login)){
             page=Page::consent;return;
         }

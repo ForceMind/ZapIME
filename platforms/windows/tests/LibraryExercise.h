@@ -161,6 +161,35 @@ inline void accountViews(){
         {"firstConsent",true},{"words",false},{"phrases",false},{"favorites",false},{"clipboard",false}};
     native.read(a);
     expect(native.page==Page::consent&&native.signedIn()&&!native.anySelected(),"s7_first_consent_default_off");
+    HWND row=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"BUTTON",L"scope",WS_POPUP|WS_VISIBLE|BS_OWNERDRAW,
+                             -30000,-30000,160,40,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    expect(row!=nullptr,"consent_row_fixture");
+    unsigned mask=0;
+    for(size_t i:{0,1,2,3,0,1,2,3}){
+        ValidateRect(row,nullptr);
+        native.toggleSelection(i,row);
+        expect(GetUpdateRect(row,nullptr,FALSE)!=FALSE,"consent_row_repaint");
+        mask^=1u<<i;
+        native.read(a); // passive status refresh before the user confirms
+        auto request=native.consent();
+        expect(native.page==Page::consent&&native.anySelected()==(mask!=0),"consent_submit_enabled");
+        for(size_t j=0;j<native.selection.size();++j){
+            const bool checked=(mask&(1u<<j))!=0;
+            expect(native.selection[j]==checked&&request.at(scopes[j])==checked,"consent_display_request");
+        }
+    }
+    DestroyWindow(row);
+    native.toggleAll();
+    native.page=Page::devices;native.read(a);
+    expect(native.firstSync()&&native.page==Page::devices&&native.selectionCount()==4,"consent_devices_draft");
+    native.page=Page::consent;
+    for(auto key:scopes)expect(native.consent().at(key)==true,"all_scopes_selected");
+    native.toggleAll();
+    expect(!native.anySelected()&&native.selectionCount()==0,"all_scopes_cleared");
+    auto enrolled=native;
+    auto updated=a;updated["firstConsent"]=false;
+    enrolled.read(updated);
+    expect(enrolled.page==Page::home,"no_obsolete_consent");
     native.selection[3]=true;
     expect(native.consent().at("clipboard")==true&&native.consent().at("words")==false,"s7_explicit_clipboard_scope");
     native.firstConsentDismissed=true;native.page=Page::home;
@@ -305,8 +334,8 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
     auto list=[](const char *kind){return db({{"op","list"},{"kind",kind}}).at("rows");};
     std::wstring prefix=body();
     db({{"op","add"},{"kind","word"},{"text","闪电验收"},{"code","csy"}});
-    db({{"op","add"},{"kind","clip"},{"text","其他文本"}});
-    db({{"op","add"},{"kind","clip"},{"text","你好，会议室见。"}});
+    db({{"op","history_add"},{"text","其他文本"}});
+    db({{"op","history_add"},{"text","你好，会议室见。"}});
     type("CSY");
     // TSF may defer activation until it receives actual input.
     bool connected=false;
@@ -404,12 +433,28 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
         expect(SendInput(6,keys,sizeof(INPUT))==6,"shortcut_input");
         wait(ready,"open_quick");expect(GetFocus()==edit&&prop(quick(),L"ZapIME.ClipboardRows")==3,"quick_two_rows");
     };
+    open();key(VK_DOWN);
+    wait([&]{return prop(quick(),L"ZapIME.ClipboardSelected")==2&&prop(quick(),L"ZapIME.ClipboardPreview");},"second_preview");
+    key(VK_TAB);
+    wait([&]{return ready()&&prop(quick(),L"ZapIME.ClipboardRows")==1&&!prop(quick(),L"ZapIME.ClipboardPreview");},"switch_group");
+    key(VK_ESCAPE);wait([&]{return !quick();},"dismiss_preview");
+    expect(body()==prefix,"preview_wrote");
     open();type("NIHAO");
     wait([&]{return ready()&&prop(quick(),L"ZapIME.ClipboardComposing");},"search_composition");
     key(VK_SPACE);
     wait([&]{return ready()&&prop(quick(),L"ZapIME.ClipboardSearchLength")==2&&prop(quick(),L"ZapIME.ClipboardRows")==2;},"chinese_filter");
     expect(body()==prefix,"search_leaked");key(VK_RETURN);prefix+=L"你好，会议室见。";
     wait([&]{return !quick()&&body()==prefix;},"paste_once");
+    open();
+    wait([&]{return prop(quick(),L"ZapIME.ClipboardPreview")!=0;},"first_preview");
+    const auto originalText=zaplib::wide(list("clip").at(0).at("text").get<std::string>());
+    auto view=quick();
+    mouse(view,70,120);
+    expect(body()==prefix,"single_click_wrote");
+    const auto scale=GetDpiForWindow(view);
+    send(view,WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(zapui::px(86,scale),zapui::px(136,scale)));
+    prefix+=originalText;
+    wait([&]{return !quick()&&body()==prefix;},"double_click_once");
     open();auto old=list("clip").at(0);
     db({{"op","edit"},{"id",old.at("id")},{"rev",old.at("rev")},{"text","版本已改变"}});
     key(VK_RETURN);

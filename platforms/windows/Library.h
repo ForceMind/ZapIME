@@ -87,5 +87,5 @@ inline Json request(Json op,const fs::path &expected={},bool includeProfile=fals
     }catch(...){}
     return Json{{"error","storage"}};
 }
-int runManager(bool clipboard,const std::wstring &query,const Json &session);
+int runManager(bool clipboard,const std::wstring &query,const Json &session,HANDLE handoff=nullptr);
 }

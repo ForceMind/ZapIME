@@ -77,6 +77,7 @@ namespace ZapIME
             string old = Installation.PrepareManagedFixture();
             string dll = Path.Combine(old, "ZapIMETsf.dll");
             Require(Installation.SwitcherIconCurrent(old), "old input switcher icon");
+            Installation.TestBridgeRollback(old);
             string manifest = Path.Combine(old, "payload.txt");
             byte[] original = File.ReadAllBytes(manifest);
             bool refused = false;
@@ -96,10 +97,23 @@ namespace ZapIME
             try { Installation.Install(true, (n, text) => progress = n, () => progress >= 98); }
             catch (OperationCanceledException) { cancelled = true; }
             Require(cancelled && Installation.RegisteredPath() == dll && !Directory.Exists(dir), "upgrade rollback");
-            Require(Installation.SwitcherIconCurrent(old) && !File.Exists(Installation.StartShortcutPath()),
+            Require(Installation.SwitcherIconCurrent(old) && Installation.StartShortcutCurrent(old),
                 "upgrade icon and shortcut rollback");
-            // Retry also verifies all restored maintenance values, types and old files.
-            Require(Installation.Install(true, delegate { }, () => false) == dir, "managed upgrade");
+            var probe = new ProcessStartInfo(Path.Combine(Path.GetDirectoryName(typeof(Tests).Assembly.Location),
+                "ZapIMEManagerProbe.exe"), "\"" + old + "\" \"" + dir + "\"") {
+                UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true
+            };
+            using (var child = Process.Start(probe))
+            {
+                var ready = child.StandardOutput.ReadLineAsync();
+                Require(ready.Wait(8000) && ready.Result == "ready", "old session before upgrade");
+                // Retry also verifies all restored maintenance values, types and old files.
+                Require(Installation.Install(true, delegate { }, () => false) == dir, "managed upgrade");
+                child.StandardInput.WriteLine("check");
+                Require(child.WaitForExit(30000) && child.ExitCode == 0, "live manager handoff");
+            }
+            ZapIMEAccount.AccountServer.Stop();
+            Console.WriteLine("PASS retained session opens active word, clipboard and settings windows with live account pipe");
             CheckMaintenance(true);
             Require(File.Exists(dll) && File.ReadAllText(db) == "synthetic", "upgrade retention");
             foreach (string model in new[] { "msime-bigram.bin", "msime-trigram.bin",
@@ -145,6 +159,157 @@ namespace ZapIME
                 Require(u.Load().status == "invalid" && File.ReadAllText(file) == old, "downgrade after rollback");
             });
         }
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_open16([MarshalAs(UnmanagedType.LPWStr)]string path, out IntPtr db);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_prepare16_v2(IntPtr db, [MarshalAs(UnmanagedType.LPWStr)]string sql, int n, out IntPtr stmt, IntPtr tail);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_step(IntPtr stmt);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_column_int(IntPtr stmt, int col);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_finalize(IntPtr stmt);
+        [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int sqlite3_close(IntPtr db);
+
+        static bool CapturedOnce(string path)
+        {
+            if (!File.Exists(path)) return false;
+            IntPtr db = IntPtr.Zero, stmt = IntPtr.Zero;
+            try
+            {
+                return sqlite3_open16(path, out db) == 0 &&
+                    sqlite3_prepare16_v2(db, "SELECT count(*),sum(text='合成独立记录样本') FROM library_local_history",
+                        -1, out stmt, IntPtr.Zero) == 0 && sqlite3_step(stmt) == 100 &&
+                    sqlite3_column_int(stmt, 0) == 1 && sqlite3_column_int(stmt, 1) == 1;
+            }
+            finally
+            {
+                if (stmt != IntPtr.Zero) sqlite3_finalize(stmt);
+                if (db != IntPtr.Zero) sqlite3_close(db);
+            }
+        }
+
+        static bool HistoryAlive()
+        {
+            System.Threading.EventWaitHandle stop;
+            if (!System.Threading.EventWaitHandle.TryOpenExisting(Installation.HistoryStop, out stop)) return false;
+            stop.Dispose();
+            return true;
+        }
+
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        static extern IntPtr FindWindow(string cls,string name);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        static extern IntPtr GetProp(IntPtr h,string key);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
+        static void Stroke(byte vk,bool up) { keybd_event(vk,0,up?2u:0u,UIntPtr.Zero); }
+        static int RecallStage()
+        {
+            var popup=FindWindow("ZapIME.QuickClipboard",null);
+            return popup==IntPtr.Zero?0:GetProp(popup,"ZapIME.RecallStage").ToInt32();
+        }
+        static void PumpUntil(Func<bool> ready,string label)
+        {
+            var clock=Stopwatch.StartNew();
+            do {
+                System.Windows.Forms.Application.DoEvents();
+                if(ready())return;
+                System.Threading.Thread.Sleep(10);
+            } while(clock.ElapsedMilliseconds < 6000);
+            throw new Exception("global recall " + label + " stage=" + RecallStage());
+        }
+        static void QuickRecall()
+        {
+            using(var form=new System.Windows.Forms.Form())
+            using(var box=new System.Windows.Forms.TextBox())
+            {
+                box.ImeMode=System.Windows.Forms.ImeMode.Disable;
+                box.Text="A|B";
+                form.Controls.Add(box);
+                form.Show();
+                SetForegroundWindow(form.Handle);
+                form.Activate();
+                box.Focus();
+                box.Select(1,0);
+                PumpUntil(()=>box.Focused && GetForegroundWindow()==form.Handle,"editor focus");
+                Console.WriteLine("global_recall step=synthetic_editor");
+                Action chord=delegate {
+                    Require(box.Focused && GetForegroundWindow()==form.Handle,"synthetic editor only");
+                    Stroke(0xA2,false);Stroke(0xA0,false);Stroke(0xBA,false);
+                    Stroke(0xBA,true);Stroke(0xA0,true);Stroke(0xA2,true);
+                };
+                Action open=delegate {
+                    chord();
+                    PumpUntil(delegate {
+                        var popup=FindWindow("ZapIME.QuickClipboard",null);
+                        return popup!=IntPtr.Zero && GetForegroundWindow()==popup &&
+                               GetProp(popup,"ZapIME.ClipboardPreview")!=IntPtr.Zero;
+                    },"open with recording disabled and preview");
+                };
+                open();
+                Console.WriteLine("global_recall step=preview");
+                box.Select(0,0);
+                Stroke(13,false);Stroke(13,true);
+                PumpUntil(()=>box.Focused&&GetForegroundWindow()==form.Handle&&RecallStage()==5,"restore after changed selection");
+                Require(box.Text=="A|B","no stale write");
+                Console.WriteLine("global_recall step=stale_caret_refused");
+                box.Select(1,0);
+                open();
+                Stroke(13,false);Stroke(13,true);
+                PumpUntil(()=>box.Focused&&RecallStage()==12&&box.Text=="A合成独立记录样本|B","exact caret and single insert");
+                box.PasswordChar='*';
+                box.Select(1,0);
+                chord();
+                PumpUntil(delegate {
+                    var h=FindWindow("ZapIME.QuickClipboard",null);
+                    return h!=IntPtr.Zero && GetProp(h,"ZapIME.EditorPID")!=IntPtr.Zero && box.Focused &&
+                        GetProp(h,"ZapIME.ClipboardRows")==IntPtr.Zero && GetProp(h,"ZapIME.ClipboardPreview")==IntPtr.Zero;
+                },"password field refused before list");
+                Require(System.Windows.Forms.Clipboard.GetText()=="关闭后的合成文字","system clipboard unchanged");
+                form.Close();
+            }
+            Console.WriteLine("PASS global shortcut without TIP or recording, full preview, stale caret, direct insert, unchanged clipboard");
+        }
+
+        static void LoginHistory(string dir, string data)
+        {
+            // Only called inside the hosted-runner + empty profile gate, without a manager or TIP worker.
+            string folder = Path.Combine(data, "settings"), db = Path.Combine(data, "library.sqlite3");
+            string pref = Path.Combine(folder, "clipboard-history.json");
+            Require(!File.Exists(pref) && !File.Exists(db) && !HistoryAlive(), "default off");
+            Directory.CreateDirectory(folder);
+            string exe = Path.Combine(dir, "ZapIMESetup.exe");
+            Require((string)Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run",
+                "ZapIMEUpdate", null) == "\"" + exe + "\" --watch", "login command");
+            System.Windows.Forms.Clipboard.SetText("不补录的合成文字");
+            File.WriteAllText(pref, "{\"enabled\":true,\"revision\":1}");
+            try
+            {
+                using (var child = Process.Start(new ProcessStartInfo(exe, "--watch") { UseShellExecute = false }))
+                    Require(child.WaitForExit(10000) && child.ExitCode == 0, "unconfigured login entry");
+                Require(System.Threading.SpinWait.SpinUntil(HistoryAlive, 5000), "independent history process");
+                Installation.StartHistory(dir);
+                System.Threading.Thread.Sleep(900);
+                Require(HistoryAlive() && !File.Exists(db), "no backfill on login");
+                System.Windows.Forms.Clipboard.SetText("合成独立记录样本");
+                Require(System.Threading.SpinWait.SpinUntil(() => CapturedOnce(db), 5000), "capture without editor or manager");
+            }
+            finally
+            {
+                File.WriteAllText(pref, "{\"enabled\":false,\"revision\":2}");
+                ZapIMEAccount.AccountServer.Stop();
+            }
+            Require(System.Threading.SpinWait.SpinUntil(() => !HistoryAlive(), 5000), "history process exited on opt-out");
+            System.Windows.Forms.Clipboard.SetText("关闭后的合成文字");
+            System.Threading.Thread.Sleep(300);
+            Require(CapturedOnce(db), "no capture after opt-out");
+            QuickRecall();
+            Console.WriteLine("PASS independent clipboard: login, duplicate launch, no backfill, capture without UI or TIP, opt-out exit");
+        }
+
         [STAThread]
         static int Main()
         {
@@ -181,15 +346,27 @@ namespace ZapIME
                       StandardErrorEncoding = System.Text.Encoding.UTF8 };
                 using (var process = Process.Start(setup))
                 {
+                    // A verified resident host may inherit the writer. On success the
+                    // setup exit code is final, even while that process stays alive.
+                    var errors=process.StandardError.ReadToEndAsync();
                     Require(process.WaitForExit(30000), "setup timed out");
-                    Require(process.ExitCode == 0, "setup failed " + process.StandardError.ReadToEnd());
+                    if(process.ExitCode!=0)
+                        throw new Exception("setup failed " + process.ExitCode + " " +
+                            (errors.Wait(500)?errors.Result:"error stream still held by a child"));
+                    Console.WriteLine("PASS W7 setup process completed while hotkey host resident");
                 }
                 string dir = Program.Home;
                 CheckMaintenance(true);
                 CheckIcons(dir);
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "installed version");
                 Console.WriteLine("PASS W7 per-user registration and repeated setup");
+                LoginHistory(dir, data);
+                new Updates(dir).Preference("--auto-off");
                 ManagedUpgrade(dir, data);
+                var preferences = new Updates(dir);
+                Require(!preferences.Load().automatic && !preferences.Load().download, "preserve prior preferences");
+                preferences.Preference("--auto-on");
+                preferences.Preference("--download-on");
                 Exercise(dir);
                 Console.WriteLine("PASS W7 published service, replay rejection and recovery");
                 Require(Installation.Install(false, delegate { }, () => false) == dir, "reopen after rollback");
@@ -197,6 +374,8 @@ namespace ZapIME
                 string db = Path.Combine(data, "library.sqlite3"), settings = Path.Combine(data, "settings", "input.json");
                 File.WriteAllText(db, "synthetic");
                 File.WriteAllText(settings, "{}");
+                string history = Path.Combine(data, "settings", "clipboard-history.json");
+                File.WriteAllText(history, "{}");
                 bool occupied = false;
                 using (File.Open(Path.Combine(dir, "current.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
                 {
@@ -208,13 +387,13 @@ namespace ZapIME
                 Installation.Uninstall(dir, false, delegate { });
                 CheckMaintenance(false);
                 Console.WriteLine("PASS W7 uninstall without erasure");
-                Require(File.ReadAllText(db) == "synthetic" && File.ReadAllText(settings) == "{}", "retain by default");
+                Require(File.ReadAllText(db) == "synthetic" && File.ReadAllText(settings) == "{}" && File.ReadAllText(history) == "{}", "retain by default");
                 dir = Installation.Install(false, delegate { }, () => false);
                 CheckMaintenance(true);
                 Require(!new Updates(dir).Load().automatic, "opt out");
                 Installation.Uninstall(dir, true, delegate { });
                 CheckMaintenance(false);
-                Require(!File.Exists(db) && !File.Exists(settings), "explicit erase");
+                Require(!File.Exists(db) && !File.Exists(settings) && !File.Exists(history), "explicit erase");
                 Console.WriteLine("PASS W7 install, signed updates, cancellation, retention and explicit removal");
                 return 0;
             }

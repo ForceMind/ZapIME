@@ -1,5 +1,9 @@
 # ZapIME（闪电输入法）完整产品与工程开发计划
 
+Windows 设置中心与剪贴板快捷浮窗已确认[蓝色统一视觉稿](design/windows-unified-blue/Windows-Blue.pdf)与[42 页交互线稿](design/windows-unified-blue/interaction/Windows-Interaction.pdf)。十页 WinUI 3 主界面和全局浮窗已通过 Windows 隔离验收。[验收记录与开发包](STATUS.md) · [快捷键和使用限制](WINDOWS_NATIVE.md)。
+
+Windows Fluent 设置中心按 [46 页交互线稿](design/windows-fluent-flow.pdf) 实施，范围为常规、账户与同步、剪贴板管理与本机自愿记录。[当前验收](STATUS.md) · [操作说明](WINDOWS_NATIVE.md)。
+
 S7 以 [双端已确认线稿](https://github.com/ForceMind/ZapIME/blob/e97bdace31237e5e2ff5c068b571f08a3741f048/docs/design/s7-server-flow.pdf) 为准。Windows 接入、双站与安装验收进度见 [STATUS](STATUS.md)。
 S3/S4 内置账号和同步进度见 [STATUS](STATUS.md)，S1–S6 总计划在配套服务分支 builtin-accounts。
 

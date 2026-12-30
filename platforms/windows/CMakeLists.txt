@@ -20,12 +20,16 @@ target_compile_definitions(ZapIMETsf PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEA
 target_compile_options(ZapIMETsf PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/EHsc>")
 target_link_libraries(ZapIMETsf PRIVATE nlohmann_json::nlohmann_json
   ole32 oleaut32 uuid advapi32 shell32 user32 bcrypt)
+add_executable(ZapIMEFluentProbe tests/FluentProbe.cpp)
+target_compile_definitions(ZapIMEFluentProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+target_compile_options(ZapIMEFluentProbe PRIVATE /utf-8 /EHsc)
+target_link_libraries(ZapIMEFluentProbe PRIVATE nlohmann_json::nlohmann_json ole32 user32)
 foreach(host ZapIMEHost ZapIMEHostBaseline)
-  add_executable(${host} ZapIMEHost.cpp LibraryManager.cpp ZapIME.rc)
+  add_executable(${host} ZapIMEHost.cpp LibraryManager.cpp ClipboardHistory.cpp ZapIME.rc)
   target_include_directories(${host} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
   target_compile_definitions(${host} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
   target_compile_options(${host} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8;/EHsc>")
-  target_link_libraries(${host} PRIVATE zapime-core nlohmann_json::nlohmann_json
+  target_link_libraries(${host} PRIVATE wtsapi32 zapime-core nlohmann_json::nlohmann_json
     ole32 oleaut32 uuid advapi32 shell32 user32 gdi32 comctl32 bcrypt userenv ws2_32 ntdll secur32 crypt32)
 endforeach()
 target_compile_definitions(ZapIMEHostBaseline PRIVATE ZAP_BASELINE)
@@ -35,12 +39,16 @@ target_compile_options(ZapIMEWindowsTests PRIVATE /W4 /utf-8 /EHsc)
 target_compile_definitions(ZapIMEWindowsTests PRIVATE UNICODE _UNICODE)
 target_link_libraries(ZapIMEWindowsTests PRIVATE zapime-core nlohmann_json::nlohmann_json
   ole32 uuid advapi32 bcrypt userenv ws2_32 ntdll secur32 crypt32)
+add_executable(ZapIMEManagerProbe tests/ManagerProbe.cpp)
+target_compile_options(ZapIMEManagerProbe PRIVATE /W4 /utf-8 /EHsc)
+target_compile_definitions(ZapIMEManagerProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+target_link_libraries(ZapIMEManagerProbe PRIVATE nlohmann_json::nlohmann_json user32 bcrypt)
 enable_testing()
 add_test(NAME windows-native-com-and-engine COMMAND ZapIMEWindowsTests)
-add_executable(ZapIMEWindowsProfileProbe tests/ProfileProbe.cpp)
+add_executable(ZapIMEWindowsProfileProbe tests/ProfileProbe.cpp ClipboardHistory.cpp)
 target_compile_options(ZapIMEWindowsProfileProbe PRIVATE /W4 /utf-8 /EHsc)
-target_compile_definitions(ZapIMEWindowsProfileProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
-target_link_libraries(ZapIMEWindowsProfileProbe PRIVATE zapime-core nlohmann_json::nlohmann_json
+target_compile_definitions(ZapIMEWindowsProfileProbe PRIVATE ZAPIME_HISTORY_PROBE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+target_link_libraries(ZapIMEWindowsProfileProbe PRIVATE wtsapi32 zapime-core nlohmann_json::nlohmann_json
   ole32 oleaut32 uuid advapi32 shell32 user32 bcrypt userenv ws2_32 ntdll secur32 crypt32)
 add_custom_command(TARGET ZapIMETsf POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy "${json_SOURCE_DIR}/LICENSE.MIT" "$<TARGET_FILE_DIR:ZapIMETsf>/nlohmann-json-LICENSE.MIT")
