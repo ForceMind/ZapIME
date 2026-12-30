@@ -75,6 +75,14 @@ function Send-ModelFixture([string]$request,[string]$json) {
         $stream.Write($bytes,0,$bytes.Length)
     } finally { $client.Dispose() }
 }
+function Wait-ModelSelection([int]$expected,[string]$step) {
+    Wait-ModelWindow {
+        $e=Find-ModelElement 'ModelDefault'
+        if (!$e -or !$e.Current.IsEnabled) {return $false}
+        $pattern=$e.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
+        $pattern.Current.GetSelection().Length -eq $expected
+    } $step
+}
 function Test-ModelOverview {
     Wait-ModelWindow {
         $b=Find-ModelElement 'ModelRefresh'
@@ -83,6 +91,7 @@ function Test-ModelOverview {
     foreach ($i in 0..4) {
         if (!(Find-ModelElement "ModelTask$i")) {throw "Missing model task $i"}
     }
+    Wait-ModelSelection 1 'saved default selected'
 }
 if ((Find-ModelWindow) -ne 0) {throw 'Settings already open'}
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
@@ -122,10 +131,7 @@ try {
     Test-ModelOverview
     Invoke-ModelButton 'ModelRefresh'
     Send-ModelFixture 'GET /v1/models' '{"data":[{"id":"other"}]}'
-    Wait-ModelWindow {
-        $e=Find-ModelElement 'ModelDefault'
-        $e -and $e.Current.IsEnabled -and $e.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).GetCurrentSelection().Length -eq 0
-    } 'invalid default cleared'
+    Wait-ModelSelection 0 'invalid default cleared'
     if ($listener.Pending()) {throw 'Unexpected inference on refresh'}
     if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(7000) -or $proc.ExitCode -ne 0) {throw 'Manager shutdown'}
     Write-Output 'PASS W13.1 WinUI add, test, encrypted save, five tasks, reload, missing model and no automatic fallback'
