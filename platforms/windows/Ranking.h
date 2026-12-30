@@ -20,7 +20,8 @@ using zapipc::Json;
 // No file access, model initialization or waiting on the scoring worker.
 // Inspect only the already eligible prefix. A known collocation wins over
 // the fallback, and a repeated lead character protects topic-specific names.
-inline size_t firstFrame(const std::vector<std::wstring>& words,size_t count,std::wstring_view context){
+inline size_t firstFrame(const std::vector<std::wstring>& words,size_t count,std::wstring_view context,
+                         bool personalLeader=false){
     if(count<2||count>8||count>words.size()||context.size()>32)return 0;
     auto pair=[](std::wstring_view s){return (uint64_t(s[0])<<16)|s[1];};
     for(size_t i=0;i<count;++i)if(words[i].size()!=2)return 0;
@@ -29,7 +30,7 @@ inline size_t firstFrame(const std::vector<std::wstring>& words,size_t count,std
         for(size_t i=0;i<count;++i)
             if(std::binary_search(std::begin(contexts),std::end(contexts),left|pair(words[i])))return i;
     }
-    if(context.find(words.front()[0])!=std::wstring_view::npos)return 0;
+    if(personalLeader||context.find(words.front()[0])!=std::wstring_view::npos)return 0;
     const auto lead=pair(words.front())<<32;
     for(size_t i=1;i<count;++i)
         if(std::binary_search(std::begin(alternatives),std::end(alternatives),lead|pair(words[i])))return i;

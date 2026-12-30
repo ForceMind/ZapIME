@@ -8,6 +8,7 @@
 #include <mutex>
 #include <chrono>
 #include <functional>
+#include <iterator>
 
 namespace zaplib {
 // One ordered lane per engine service. Never issue SQLite calls from an
@@ -71,6 +72,8 @@ struct PersonalRows {
         bool single=false;
         int strength=0;
         bool symbol=false;
+        int evidence=0;
+        std::string reading;
         bool snippet()const{return record.is_object()&&record.value("kind","")=="snippet";}
         bool customizable()const{return complete&&!symbol&&!snippet();}
     };
@@ -81,6 +84,7 @@ struct PersonalRows {
     bool available=false;
     size_t sentenceCount=0;
     Json singles;
+    bool mixed=false,adaptive=true;
     std::vector<unsigned> flags()const{
         std::vector<unsigned> out;
         if(available)for(auto &entry:entries){
@@ -93,12 +97,13 @@ struct PersonalRows {
         }
         return out;
     }
-    size_t rankablePrefix()const{
+    size_t rankablePrefix(bool contextual=false)const{
         size_t count=0;
         for(auto &entry:entries){
-            if(entry.source==SIZE_MAX||!entry.complete||entry.preferred)break;
+            if(entry.source==SIZE_MAX||!entry.complete||
+               (entry.preferred&&!(contextual&&entry.evidence)))break;
             if(sentenceCount){
-                if(count>=sentenceCount||entry.source!=count)break;
+                if(count>=sentenceCount||entry.source>=sentenceCount)break;
             }else if(entries.front().single){
                 if(!entry.single)break;
             }else if(!entry.exact)break;
@@ -110,6 +115,10 @@ struct PersonalRows {
         entries.clear();available=false;profile.clear();
         code=normalized(state.value("code",""));
         auto &words=state.at("candidates");
+        mixed=state.value("mixed",false);
+        state.erase("mixed");
+        auto readings=state.contains("readings")?std::move(state.at("readings")):Json::object();
+        state.erase("readings");
         singles=state.contains("singles")?std::move(state.at("singles")):Json(nullptr);
         state.erase("singles");
         sentenceCount=state.value("sentence_count",size_t{0});
@@ -122,7 +131,9 @@ struct PersonalRows {
                              i<state.at("exact").size()&&state.at("exact")[i].is_boolean()&&
                              state.at("exact")[i].get<bool>();
             entries.push_back({words[i].get<std::string>(),i,full,nullptr,exact});
-            entries.back().single=full&&singles.contains(entries.back().text);
+            auto &entry=entries.back();
+            entry.single=full&&singles.contains(entry.text);
+            if(readings.contains(entry.text))entry.reading=readings.at(entry.text).get<std::string>();
         }
         state.erase("exact");
     }
@@ -132,24 +143,53 @@ struct PersonalRows {
         available=!profile.empty();if(!available)return;
         revision=result.at("version").get<uint64_t>();
         std::vector<Entry> priority,recent;
-        for(auto &row:result.at("rows")){
-            auto value=row.at("text").get<std::string>();
-            auto found=std::find_if(entries.begin(),entries.end(),[&](const Entry &e){return e.text==value;});
-            const bool explicitPreference=row.at("pinned").get<bool>()||!row.at("learned").get<bool>();
-            const bool learnedPreference=found!=entries.end()&&found->complete&&found->exact&&
-                                         row.value("learning_priority",0)>0;
-            const bool promote=explicitPreference||learnedPreference;
-            if(found!=entries.end()&&!promote){
-                if(found->complete)found->record=row;
-                continue;
+        auto merge=[&](const Json &row,bool related){
+            const auto value=row.at("text").get<std::string>();
+            auto matches=[&](const Entry &e){return e.text==value;};
+            if(std::any_of(priority.begin(),priority.end(),matches))return;
+            auto found=std::find_if(entries.begin(),entries.end(),matches);
+            const bool manual=!related&&(row.at("pinned").get<bool>()||!row.at("learned").get<bool>());
+            if(manual){
+                Entry entry{value,SIZE_MAX,true,row,false,true};
+                if(found!=entries.end()){
+                    if(found->complete){entry.source=found->source;entry.exact=found->exact;}
+                    entries.erase(found);
+                }
+                priority.push_back(std::move(entry));
+                return;
             }
-            Entry entry{value,SIZE_MAX,true,row,false,promote};
-            if(found!=entries.end()){
-                if(found->complete){entry.source=found->source;entry.exact=found->exact;}
-                entries.erase(found);
+            if(found!=entries.end()&&!found->complete)return;
+            const int score=row.value("strength",row.value("learning_priority",0));
+            if(found==entries.end()){
+                if(adaptive&&score>=3&&row.value("recalled",false)){
+                    if(std::any_of(recent.begin(),recent.end(),matches))return;
+                    // A learned combination absent from the decoder uses the
+                    // normal ID/revision check before any direct insertion.
+                    entries.push_back({value,SIZE_MAX,true,row});
+                    found=std::prev(entries.end());
+                    found->reading=row.at("spelling").get<std::string>();
+                }else{
+                    if(!related)recent.push_back({value,SIZE_MAX,true,row});
+                    return;
+                }
             }
-            if(promote)priority.push_back(std::move(entry));
-            else recent.push_back(std::move(entry));
+            if(!related||score>found->evidence)found->record=row;
+            if(adaptive&&!found->single&&(found->exact||!found->reading.empty())&&score>found->evidence){
+                found->evidence=score;
+                found->preferred=score>=3;
+            }
+        };
+        for(const auto &row:result.at("rows"))merge(row,false);
+        if(adaptive&&result.contains("related"))
+            for(const auto &row:result.at("related"))merge(row,true);
+        // A single choice buys one place. Established preferences can reach
+        // the front but never pass a stronger preference or a manual entry.
+        for(size_t i=1;i<entries.size();++i){
+            const int strength=entries[i].evidence;
+            if(!strength)continue;
+            size_t step=strength>=3?i:static_cast<size_t>(strength);
+            for(size_t j=i;j&&step&&entries[j-1].evidence<strength;--j,--step)
+                std::swap(entries[j-1],entries[j]);
         }
         // Single characters can move only within existing single-character
         // slots. Never outrank manual entries or materialize an absent word.
@@ -178,11 +218,19 @@ struct PersonalRows {
         words=Json::array();state.erase("complete");
         for(auto &entry:entries)words.push_back(entry.text);
     }
-    void project(Json &state,bool enabled,LibraryWorker &worker){
+    void project(Json &state,bool enabled,LibraryWorker &worker,bool learning=true){
         initialize(state);
+        adaptive=learning;
         if(enabled&&!code.empty()){
             Json lookup={{"op","lookup"},{"code",code}};
-            if(!singles.empty())lookup["singles"]=std::move(singles);
+            if(learning&&!singles.empty())lookup["singles"]=std::move(singles);
+            if(learning&&mixed&&code.size()>=2){
+                Json readings=Json::object();
+                for(const auto &entry:entries)
+                    if(entry.complete&&!entry.reading.empty())readings[entry.text]=entry.reading;
+                lookup["mixed"]=true;
+                lookup["readings"]=std::move(readings);
+            }
             applyLookup(state,worker.bounded(std::move(lookup)));
         }
         // Exact raw spelling only. Keep the leading words and the original
@@ -207,9 +255,46 @@ struct PersonalRows {
         if(entry.symbol||entry.snippet())return nullptr;
         if(action=="delete"&&!entry.record.is_null()&&entry.record.at("learned").get<bool>())
             return {{"op","delete"},{"id",entry.record.at("id")},{"rev",entry.record.at("rev")}};
-        if((action=="pin"||action=="unpin")&&entry.complete)
-            return {{"op","candidate"},{"code",code},{"text",entry.text},{"pinned",action=="pin"},{"version",revision}};
+        if((action=="pin"||action=="unpin")&&entry.complete){
+            auto target=entry.record.is_object()?entry.record.value("code",code):code;
+            return {{"op","candidate"},{"code",target},{"text",entry.text},{"pinned",action=="pin"},{"version",revision}};
+        }
         return nullptr;
+    }
+};
+
+// A partial selection is provisional. Only the final TSF acknowledgement
+// can turn consecutive pieces of one composition into a learned phrase.
+struct SelectionChain {
+    std::string text,reading,remaining;
+    fs::path profile;
+    uint64_t settings=0;
+    bool continues(const PersonalRows &rows,uint64_t revision)const{
+        return !text.empty()&&remaining==rows.code&&profile==rows.profile&&settings==revision;
+    }
+    void append(const PersonalRows &rows,const PersonalRows::Entry &piece,
+                const Json &result,uint64_t revision){
+        if(!continues(rows,revision))*this={};
+        auto key=piece.reading;
+        key.erase(std::remove(key.begin(),key.end(),' '),key.end());
+        auto suffix=normalized(result.value("code",""));
+        if(key.empty()||suffix.empty()||key+suffix!=rows.code||result.at("commit")!=piece.text||
+           reading.size()+1+piece.reading.size()>128||text.size()+piece.text.size()>96){
+            *this={};return;
+        }
+        text+=piece.text;
+        if(!reading.empty())reading+=' ';
+        reading+=piece.reading;
+        remaining=std::move(suffix);profile=rows.profile;settings=revision;
+    }
+    bool combine(Json &ack,const std::string &context)const{
+        if(text.empty()||!ack.value("whole",false)||ack.value("_profile","")!=profile.u8string())return false;
+        auto combined=text+ack.at("text").get<std::string>();
+        auto spelling=reading+" "+ack.at("code").get<std::string>();
+        if(spelling.size()>128||context.size()<combined.size()||
+           context.compare(context.size()-combined.size(),combined.size(),combined)!=0)return false;
+        ack["text"]=combined;ack["code"]=spelling;ack["exact"]=false;
+        return true;
     }
 };
 }

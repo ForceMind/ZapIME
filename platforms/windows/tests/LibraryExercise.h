@@ -406,6 +406,28 @@ void run(HWND edit,Key key,Pump pump,Body body,Candidate candidate,Save testSave
         pump(100);expect(body()==prefix,"paste_restore");
         std::cout<<"PASS RichEdit paste prediction and immediate initial plus space\n";
     }
+    {
+        // Same editor, real selection acknowledgments. The shortened spelling
+        // is absent from the base top 40 and must reuse the original record.
+        for(int count=1;count<=3;++count){
+            type(count==2?"SHOUJIBANBEN":"SHOUJIBANB");
+            wait([&]{return first(L"手机版本");},"mixed_first");
+            key(VK_SPACE);prefix+=L"手机版本";
+            wait([&]{auto r=words("shoujibanben");
+                return body()==prefix&&!candidate()&&r.size()==1&&r[0].at("text")=="手机版本"&&
+                       r[0].at("strength")==count;},"confirmed_mixed_learning");
+        }
+        type("SJBB");
+        wait([&]{return first(L"手机版本");},"learned_initials");
+        key('1');prefix+=L"手机版本";
+        wait([&]{auto r=words("shoujibanben");
+            return body()==prefix&&!candidate()&&r.size()==1&&r[0].at("strength")==4;},"learned_initials_commit");
+        expect(words("sjbb").empty()&&words("shoujibanb").empty(),"no_duplicate_learnt_alias");
+        SendMessageW(edit,EM_SETSEL,originalLength,-1);
+        SendMessageW(edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L""));
+        prefix.resize(originalLength);pump(100);expect(body()==prefix,"learned_fixture_restore");
+        std::cout<<"PASS W9/W10 real selection, mixed and full spelling share one confirmed phrase and initials\n";
+    }
     auto menu=[](){return find(L"ZapIME.CandidateMenu");};
     auto right=[&]{
         mouse(candidate(),32,23,true);

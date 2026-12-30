@@ -55,28 +55,68 @@ impl Options {
     }
 }
 
+// Keep literal completions separate from the autocorrect lattice: a corrected
+// sentence can completely replace a dictionary hit for an unfinished syllable.
+struct Probe {
+    session: Session,
+    typed: String,
+}
+
+impl Probe {
+    fn new(mut options: SessionOptions, correct: bool) -> Result<Self, String> {
+        options.sentence_alternatives = false;
+        options.autocorrect_types = if correct {
+            request_autocorrect_mask(true, true)
+        } else {
+            0
+        };
+        let mut session = Session::new(options).map_err(|_| "session_open_failed")?;
+        session.set_cloud_candidates_enabled(false);
+        Ok(Self {
+            session,
+            typed: String::new(),
+        })
+    }
+
+    fn reset(&mut self) {
+        if !self.typed.is_empty() {
+            self.session.command(Command::Cancel);
+            self.typed.clear();
+        }
+    }
+
+    fn query(&mut self, input: &str) -> SessionSnapshot {
+        if !input.starts_with(&self.typed) {
+            self.reset();
+        }
+        for key in input.bytes().skip(self.typed.len()) {
+            self.session.character(key, false);
+        }
+        self.typed.clear();
+        self.typed.push_str(input);
+        self.session.snapshot()
+    }
+}
+
 pub(super) struct WindowsCandidates {
     base: SessionOptions,
     pub(super) options: Options,
-    probe: Session,
-    typed: String,
+    probe: Probe,
+    literal: Probe,
     suggested_for: String,
+    joined: Option<(String, String)>,
     pub(super) suggestions: Vec<(String, usize)>,
 }
 
 impl WindowsCandidates {
     pub(super) fn new(base: SessionOptions) -> Result<Self, String> {
-        let mut options = base.clone();
-        options.sentence_alternatives = false;
-        options.autocorrect_types = request_autocorrect_mask(true, true);
-        let mut probe = Session::new(options).map_err(|_| "session_open_failed")?;
-        probe.set_cloud_candidates_enabled(false);
         Ok(Self {
+            probe: Probe::new(base.clone(), true)?,
+            literal: Probe::new(base.clone(), false)?,
             base,
             options: Options::default(),
-            probe,
-            typed: String::new(),
             suggested_for: String::new(),
+            joined: None,
             suggestions: Vec::new(),
         })
     }
@@ -103,12 +143,11 @@ impl WindowsCandidates {
             *engine = replacement;
         }
         self.options = options;
+        self.joined = None;
         self.suggested_for.clear();
         self.suggestions.clear();
-        if !self.typed.is_empty() {
-            self.probe.command(Command::Cancel);
-            self.typed.clear();
-        }
+        self.probe.reset();
+        self.literal.reset();
         Ok(true)
     }
 
@@ -124,29 +163,76 @@ impl WindowsCandidates {
         {
             return;
         }
+        self.joined = None;
         self.suggested_for.clear();
         self.suggestions.clear();
         if let Some(item) = self.suggest(view) {
             self.suggested_for.push_str(&view.editing_text);
             self.suggestions.push(item);
         }
-        if view.editing_text.is_empty() && !self.typed.is_empty() {
-            self.probe.command(Command::Cancel);
-            self.typed.clear();
+        if view.editing_text.is_empty() {
+            self.probe.reset();
+            self.literal.reset();
         }
     }
 
     fn query(&mut self, input: &str) -> SessionSnapshot {
-        if !input.starts_with(&self.typed) {
-            self.probe.command(Command::Cancel);
-            self.typed.clear();
+        self.probe.query(input)
+    }
+
+    // Try at most three distinct cuts, not three homophones at one cut.
+    // A longer word can swallow the first syllable of the following word.
+    fn join_words(&mut self, view: &SessionSnapshot, raw: &str) -> Option<String> {
+        let mut tried = Vec::with_capacity(3);
+        let mut fallback = None;
+        for prefix in view.candidates.iter().take(40) {
+            if !pinyin_word(prefix)
+                || !prefix.corrected_from.is_empty()
+                || prefix.word.chars().nth(1).is_none()
+                || prefix.pinyin.split('\'').next()?.len() < 2
+            {
+                continue;
+            }
+            let n = prefix.pinyin.bytes().filter(|&b| b != b'\'').count();
+            let Some(tail) = raw.get(n..) else { continue };
+            if !(2..=MAX_SUFFIX_KEYS).contains(&tail.len())
+                || !spelling_eq(&prefix.pinyin, &raw[..n])
+                || tried.contains(&n)
+            {
+                continue;
+            }
+            tried.push(n);
+            fallback.get_or_insert((prefix, tail));
+            let literal = self.literal.query(tail);
+            if let Some(word) = complete_rows(&literal)
+                .next()
+                .filter(|w| w.corrected_from.is_empty() && w.word.chars().nth(1).is_some())
+            {
+                let text = format!("{}{}", prefix.word, word.word);
+                if let (Some(left), Some(right)) = (reading(prefix, &raw[..n]), reading(word, tail))
+                {
+                    self.joined = Some((text.clone(), format!("{left} {right}")));
+                }
+                return Some(text);
+            }
+            if tried.len() == 3 {
+                break;
+            }
         }
-        for key in input.bytes().skip(self.typed.len()) {
-            self.probe.character(key, false);
-        }
-        self.typed.clear();
-        self.typed.push_str(input);
-        self.probe.snapshot()
+        // A typo is a fallback, never stronger than a literal reading.
+        let (prefix, tail) = fallback.filter(|_| self.options.correction)?;
+        let corrected = self.query(tail);
+        let word = complete_rows(&corrected)
+            .next()
+            .filter(|w| w.word.chars().nth(1).is_some())?;
+        Some(format!("{}{}", prefix.word, word.word))
+    }
+
+    pub(super) fn joined_reading(&self, text: &str, raw: &str) -> Option<&str> {
+        self.joined
+            .as_ref()
+            .filter(|(word, _)| word == text && self.suggested_for == raw)
+            .map(|(_, reading)| reading.as_str())
     }
 
     // Initials have many homophones. Keep the dictionary's first row;
@@ -250,36 +336,21 @@ impl WindowsCandidates {
             return None;
         }
 
-        // Reuse the best grounded prefix. Try one suffix only, so a mostly
-        // abbreviated spelling cannot trigger a search over all segmentations.
-        if let Some(prefix) = first.filter(|row| {
-            self.options.mixed
-                && !full
-                && pinyin_word(row)
-                && row.corrected_from.is_empty()
-                && row
-                    .pinyin
-                    .split('\'')
-                    .next()
-                    .is_some_and(|first| first.len() >= 2)
-                && row.word.chars().count() >= 2
-        }) {
-            let consumed = prefix.pinyin.bytes().filter(|&b| b != b'\'').count();
-            if let Some(suffix) = raw.get(consumed..).filter(|s| {
-                (2..=MAX_SUFFIX_KEYS).contains(&s.len())
-                    && consumed > 0
-                    && spelling_eq(&prefix.pinyin, &raw[..consumed])
-            }) {
-                let correction = self.options.correction;
-                let result = self.query(suffix);
-                let tail = complete_rows(&result)
-                    .find(|row| correction || row.corrected_from.is_empty())
-                    .filter(|row| row.word.chars().nth(1).is_some());
-                if let Some(tail) = tail {
-                    return Some((format!("{}{}", prefix.word, tail.word), 0));
-                }
+        if self.options.mixed && !full {
+            if let Some(phrase) = self.join_words(view, raw) {
+                return Some((phrase, 0));
             }
         }
+        // An unfinished final syllable still has a literal dictionary reading.
+        // Keep spelling correction as an alternative in that case.
+        let keep_first = full
+            && first.is_some_and(|row| {
+                row.source.is_dictionary()
+                    && row.corrected_from.is_empty()
+                    && !row.fuzzy
+                    && !uses_initials(row)
+                    && row.canonical_pinyin.replace('\'', "").starts_with(raw)
+            });
 
         if !self.options.correction {
             return None;
@@ -288,7 +359,10 @@ impl WindowsCandidates {
         let result = self.query(raw);
         let corrected = complete_rows(&result)
             .find(|row| row.corrected_from == raw && (mixed || !uses_initials(row)))?;
-        Some((corrected.word.clone(), 0))
+        if keep_first && first.is_some_and(|r| r.word == corrected.word) {
+            return None;
+        }
+        Some((corrected.word.clone(), usize::from(keep_first)))
     }
 }
 
@@ -339,6 +413,40 @@ pub(super) fn retain_sentence_tails(
         }
         false
     });
+}
+
+// Only bind a selected word to syllables supplied by the decoder. A corrected
+// spelling, fuzzy match or a predictive extra syllable is not such evidence.
+pub(super) fn reading(row: &WordItem, raw: &str) -> Option<String> {
+    if !pinyin_word(row)
+        || row.fuzzy
+        || row.fixed_position != 0
+        || !row.corrected_from.is_empty()
+        || !(row.source.is_dictionary() || row.sentence_association)
+        || !spelling_eq(&row.pinyin, raw)
+        || row.canonical_pinyin.len() > 128
+    {
+        return None;
+    }
+    let syllables = row.canonical_pinyin.split('\'');
+    let n = syllables.clone().count();
+    if n < 2 || n != row.word.chars().count() || n != row.pinyin.split('\'').count() {
+        return None;
+    }
+    for (index, (typed, full)) in row.pinyin.split('\'').zip(syllables).enumerate() {
+        if typed.is_empty()
+            || full.len() > 6
+            || !full.bytes().all(|b| b.is_ascii_lowercase())
+            || !full.starts_with(typed)
+            || (typed != full
+                && index + 1 != n
+                && typed.len() != 1
+                && !matches!(typed, "zh" | "ch" | "sh"))
+        {
+            return None;
+        }
+    }
+    Some(row.canonical_pinyin.replace('\'', " "))
 }
 
 fn spelling_eq(spelling: &str, raw: &str) -> bool {
@@ -414,6 +522,26 @@ mod tests {
         ] {
             assert!(Options::parse(&invalid).is_none());
         }
+    }
+
+    #[test]
+    fn word_memory_requires_verified_syllables() {
+        let mut word = WordItem::new("ban'b", "半边", 1, CandidateSource::Database, "ban'bian");
+        assert_eq!(reading(&word, "banb").as_deref(), Some("ban bian"));
+        assert_eq!(reading(&word, "banx"), None);
+        word.fuzzy = true;
+        assert_eq!(reading(&word, "banb"), None);
+        word.fuzzy = false;
+        word.corrected_from = "babn".into();
+        assert_eq!(reading(&word, "banb"), None);
+        let extra = WordItem::new(
+            "ni'hao",
+            "你好吗",
+            1,
+            CandidateSource::Database,
+            "ni'hao'ma",
+        );
+        assert_eq!(reading(&extra, "nihao"), None);
     }
 
     #[test]

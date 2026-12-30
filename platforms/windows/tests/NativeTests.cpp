@@ -320,6 +320,37 @@ int main(){
         auto options=[&](bool mixed,bool correction,int fuzzy){
             return request(handle,{{"op","windows_options"},{"mixed",mixed},{"correction",correction},{"fuzzy",fuzzy}});
         };
+        for(int fuzzy:{0,32}){
+            require(!options(true,true,fuzzy).contains("error"),"W9 configure mixed pinyin");
+            for(const auto &test:std::initializer_list<std::pair<const char*,const char*>>{
+                    {"shoujiban","手机版"},{"banb","版本"},{"banbe","版本"},
+                    {"shoujibanb","手机版本"},{"shoujibanbe","手机版本"},{"shoujibanben","手机版本"},
+                    {"diannaobanb","电脑版本"},{"anzhuobanb","安卓版本"},{"ruanjianbanb","软件版本"}}){
+                require(rank(test.first,test.second)==1,"W9 word boundary and suffix");
+                if(std::string(test.second)=="手机版本")
+                    require(view.at("readings").at("手机版本")=="shou ji ban ben","W10 canonical joined phrase");
+                auto answer=request(handle,{{"op","select"},{"index",0},{"generation",view.at("generation")}});
+                require(answer.at("commit")==test.second&&answer.at("preedit")=="","W9 one whole commit");
+            }
+        }
+        const int phone=rank("shoujibanb","手机");
+        require(phone>1&&phone<=5,"W9 original partial selection");
+        auto part=request(handle,{{"op","select"},{"index",phone-1},{"generation",view.at("generation")}});
+        require(part.at("commit")=="手机"&&part.at("preedit")=="banb"&&
+                part.at("candidates").at(0)=="版本","W9 original remainder");
+        require(view.at("readings").at("手机")=="shou ji"&&part.at("readings").at("版本")=="ban ben",
+                "W10 verified pieces");
+        require(request(handle,{{"op","select"},{"index",0},{"generation",view.at("generation")}})
+                    .value("error","")=="stale_generation","W9 stale whole candidate");
+        request(handle,{{"op","reset"}});
+        require(!options(true,false,0).contains("error")&&rank("shoujibanbe","手机版本")==1,
+                "W9 literal completion without autocorrection");
+        require(request(handle,{{"op","command"},{"name","CommitRaw"}}).at("commit")=="shoujibanbe",
+                "W9 preserve original letters");
+        require(!options(false,false,0).contains("error")&&rank("shoujibanb","手机版本")==0,
+                "W9 mixed off");
+        request(handle,{{"op","reset"}});
+        std::cout<<"PASS W9 mixed suffix boundaries and original candidate mapping\n";
         require(options(true,true,64).value("error","")=="invalid_windows_options","invalid fuzzy mask");
         require(!options(false,false,0).contains("error"),"turn off alternate spellings");
         require(rank("nihao","你好")==1,"full pinyin still works");
