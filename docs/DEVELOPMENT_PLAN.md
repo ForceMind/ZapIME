@@ -11,7 +11,7 @@ S3/S4 内置账号和同步进度见 [STATUS](STATUS.md)，S1–S6 总计划在�
 
 ### W9–W14 · 2026-12-30
 
-本轮只实施 W9 和 W10，基线为 `windows-current-settings` 的 `a4f6959`。实测与交接见 [STATUS](STATUS.md#windows-typing-memory)。
+W9 和 W10 已在 Windows 开发版 `c31047d` 验收，[查看记录](STATUS.md#windows-typing-memory)。W11 和 W12 目前只交付[四页高保真效果图](design/windows-history-statistics/Windows-W11-W12.pdf)，[视觉方向待确认](STATUS.md#windows-history-statistics)。尚未画交互线稿、实施记录或采集统计。
 
 | 步骤 | 用户可见行为 | 验收 |
 | --- | --- | --- |

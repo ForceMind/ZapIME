@@ -1,5 +1,17 @@
 # ZapIME 项目执行状态
 
+<a id="windows-history-statistics"></a>
+## Windows W11、W12 视觉稿 · 2026-12-30 UTC
+
+[四页效果图](design/windows-history-statistics/Windows-W11-W12.pdf) 已完成，待确认视觉方向。沿用[蓝色设置中心](design/windows-unified-blue/README.md)、[Lucide 图标许可](design/windows-unified-blue/LUCIDE-LICENSE.txt)和原有中文排版。[文件夹插画](design/windows-history-statistics/history-folder.png) 由 imagegen 生成。蓝色表示选中和主要操作，绿色表示正在记录，红色表示删除。图表另用青色和紫色区分简拼与混拼。
+
+1. [输入历史](design/windows-history-statistics/01-history.png) 展示主动开启后的本机记录，可按应用和时间查看同一次输入的片段。
+2. [找回输入](design/windows-history-statistics/02-recover.png) 模拟应用重开后第一段仍在，用户手选后两段共 56 字，确认目标后再插入或复制。范围限于已由闪电上屏并成功保存的片段，不能保证还原整份文档。
+3. [输入统计](design/windows-history-statistics/03-stats.png) 以合成数据展示输入量、平均速度和首选命中率。七天合计 18,642 字，5,000 次选词中 4,369 次选中首选，显示 87.4%。
+4. [隐私设置](design/windows-history-statistics/04-privacy.png) 展示首次使用。历史和统计默认关闭，独立开启。历史只存本机，图中保留 24 小时为建议值。统计只保留汇总。两者跳过排除的应用、密码及私密输入。
+
+已检查四张 2480 × 1784 原图及 PDF 四页渲染、书签和示例数字。仅静态图，未运行产品或浏览器，未采集个人输入。视觉确认后再画线稿，保留期限和找回入口等细节留待交互确认。
+
 <a id="windows-typing-memory"></a>
 ## Windows 混拼与选词记忆 · 2026-12-30 UTC
 
