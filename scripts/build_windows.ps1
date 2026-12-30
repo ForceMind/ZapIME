@@ -121,9 +121,6 @@ Copy-Item third_party "$Stage/third_party" -Recurse -Force
 Copy-Item LICENSE "$Stage/LICENSE" -Force
 Checked { python scripts/collect_rust_notices.py x86_64-pc-windows-msvc "$Stage/rust-licenses" }
 Push-Location $Stage
-try {
-    Checked { ./ZapIMEWindowsTests.exe }
-    Checked { ./ZapIMEJournalTests.exe }
-} finally { Pop-Location }
+try { Checked { ./ZapIMEWindowsTests.exe } } finally { Pop-Location }
 & "$PSScriptRoot/build_windows_update.ps1" -Stage $Stage -AccountConfig $AccountConfig -BuiltinAccountServer $BuiltinAccountServer
 Write-Output "Built Windows x64 TSF development DLL and two service builds; not signed or system-input accepted."

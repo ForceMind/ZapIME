@@ -25,7 +25,7 @@
 1. 已接入本机分段历史和按日统计，TSF 与 Host 通过本机 MSVC 语法检查。`ZapIMEJournalTests` 在隔离目录用合成数据通过四种开关组合、字素、分组、过期、清空与迟到写入检查。真实编辑器上屏另验。
 2. 找回浮窗、独立热键、按段选择与 TSF 原位置插入已接入。新增隔离 RichEdit 验收，已检查 MSVC 语法，待 Actions 实跑。
 3. 已接入 WinUI 的历史、统计、隐私范围和快捷键页面。用现有开发版的 .NET 与 WinUI 引用进行 Roslyn 静态编译检查，8 份源文件没有错误。四个新路由已加入独立 WinUI 合成布局测试，尚未据此认定真实窗口操作通过。
-4. 进行中。隔离合成回归、[PR #155](https://github.com/ForceMind/ZapIME/pull/155) 的 Windows Actions、文档与分支同步。不在个人电脑上安装或开启记录。
+4. 进行中。[PR #155](https://github.com/ForceMind/ZapIME/pull/155) 的 [首次 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52734377907) 在 `1c7bf11` 通过四个新增 WinUI 合成布局和独立历史测试。独立测试创建的空父目录触发 `refuse_existing_zapime_data`，未进入系统编辑器验收。将该测试移到空环境门禁及清理之后，要求原生编辑器输出独立的上屏与找回成功标记。没有放宽空目录检查，没有安装或开启个人记录。
 
 <a id="windows-typing-memory"></a>
 ## Windows 混拼与选词记忆 · 2026-12-30 UTC
