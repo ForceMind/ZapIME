@@ -72,6 +72,46 @@ namespace ZapIME
             }
             Require(Installation.RegisteredPath() == (installed ? Path.Combine(Program.Home,"ZapIMETsf.dll") : null), "COM registration");
         }
+        static void CheckHandoffPointers()
+        {
+            const string active = "bf356f2";
+            const string original = "08cc952d9f48f7f0d0189fa003b422ffaf510905067635b9742e74ca887da95f";
+            const string primary = "d6873ad6dde9c47da815cab487d97ec14516db93a1f1b00c31c2b8bed755e188";
+            const string fallback = "b9c5ccba2dffa206a619c9c0e68033bba63b342e281888479c2ead00c639a216";
+            const string packaged = primary + "\n51b74b02e1e286fd4df3891afa76bf7620bff72cd53a3dbed9a09ed7afdf162a";
+            const string pair = primary + "\n" + fallback;
+            string root = Path.Combine(Path.GetTempPath(), "zapime-pointer-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                foreach (string id in new[] { active, "1234567", "8f5ec8e", "e408dd2", "28e488b", "8fca44f",
+                                              "83f7078", "d8f40bd", "0d75ef6", "8e6ee92", "365f558", "0449a64", "3d23ff0" })
+                {
+                    string dir = Directory.CreateDirectory(Path.Combine(root, id)).FullName;
+                    string path = Path.Combine(dir, "current.txt");
+                    try
+                    {
+                        File.WriteAllText(path, pair);
+                        Require(Installation.VerifiedPriorPointer(dir, original, active) ==
+                            (id != active && id != "1234567"), "retained bridge membership " + id);
+                        Require(!Installation.VerifiedPriorPointer(dir, original, null) &&
+                            !Installation.VerifiedPriorPointer(dir, original, "8f5ec8e"), "wrong bridge owner");
+                        foreach (string bad in new[] { fallback + "\n" + primary, pair + "\n",
+                                primary + "\n" + new string('a', 64), packaged })
+                        {
+                            File.WriteAllText(path, bad);
+                            Require(!Installation.VerifiedPriorPointer(dir, original, active), "stale or changed pointer");
+                        }
+                        if (id == active) Require(Installation.VerifiedPriorPointer(dir, original, null),
+                            "bf356f2 requires its archived pointer");
+                    }
+                    finally { File.Delete(path); Directory.Delete(dir); }
+                }
+            }
+            finally { Directory.Delete(root); }
+            Console.WriteLine("PASS bf356f2 archived pointer, eleven retained bridge pairs and rejection cases");
+        }
+
         static void ManagedUpgrade(string dir, string data)
         {
             string old = Installation.PrepareManagedFixture();
@@ -331,6 +371,7 @@ namespace ZapIME
                     !Installation.ApprovedS7HotPointer(old + "\n" + next) &&
                     !Installation.ApprovedS7HotPointer(next + "\n" + old + "\n") &&
                     !Installation.ApprovedS7HotPointer(next + "\n" + new string('a', 64)), "known hot-service pointer only");
+                CheckHandoffPointers();
                 FeedTests.Run(Path.GetTempPath());
                 Console.WriteLine("PASS W7 RSA-3072, download integrity and negative cases");
                 int progress = 0;

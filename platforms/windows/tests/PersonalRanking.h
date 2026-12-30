@@ -67,5 +67,54 @@ inline void testPersonalRanking(){
     projected.applyLookup(state,lookup({row("隐形",true,false,8)}));
     require(projected.rankablePrefix()==0&&state["candidates"][0]=="银杏",
             "missing exact metadata cannot enable learned promotion or model ranking");
+
+    const Json mixed={{"code","banb"},{"mixed",true},{"candidates",{"版本","颁布","斑斑","半边"}},
+                      {"complete",{true,true,true,true}},{"exact",{false,false,false,false}},
+                      {"readings",{{"版本","ban ben"},{"半边","ban bian"}}}};
+    for(int n:{1,2,3}){
+        state=mixed;
+        projected.initialize(state);
+        auto memory=row("半边",true,false,0);
+        memory["code"]="banbian";memory["strength"]=n;
+        auto result=lookup({});
+        result["related"]=Json::array({memory});
+        projected.applyLookup(state,result);
+        const auto &selected=projected.entries.at(3-n);
+        require(selected.text=="半边"&&selected.source==3&&selected.reading=="ban bian"&&
+                !selected.exact&&projected.rankablePrefix()==0,"W10 incremental mixed preference");
+        require(projected.change("delete",3-n).at("id")=="fixture","W10 canonical deletion");
+    }
+    state=engine;
+    projected.initialize(state);
+    projected.applyLookup(state,lookup({row("隐形",true,false,3)}));
+    require(projected.rankablePrefix(true)==2,"W10 allow context on compatible learned words");
+    state=engine;
+    projected.initialize(state);
+    projected.applyLookup(state,lookup({row("隐形",true,true,3)}));
+    require(!projected.rankablePrefix(true),"W10 never overrule a pinned word");
+    state=engine;
+    projected.initialize(state);
+    projected.adaptive=false;
+    projected.applyLookup(state,lookup({row("隐形",true,false,3)}));
+    require(projected.entries[0].text=="银杏","W10 opt-out excludes adaptive ordering");
+    state=mixed;
+    state["code"]="shoujibanb";
+    state["candidates"]={"手机"};
+    state["complete"]={false};
+    state["readings"]={{"手机","shou ji"}};
+    projected.initialize(state);
+    projected.applyLookup(state,lookup({}));
+    zaplib::SelectionChain chain;
+    chain.append(projected,projected.entries.front(),{{"commit","手机"},{"code","banb"}},5);
+    state=mixed;
+    projected.initialize(state);
+    projected.applyLookup(state,lookup({}));
+    require(chain.continues(projected,5)&&!chain.continues(projected,6),"W10 same composition and settings");
+    Json ack={{"_profile","fixture.sqlite3"},{"text","版本"},{"code","ban ben"},{"whole",true}};
+    require(!chain.combine(ack,"其他版本")&&!chain.combine(ack,""),"W10 no fabricated joint use");
+    require(chain.combine(ack,"确认手机版本")&&ack.at("code")=="shou ji ban ben"&&ack.at("text")=="手机版本",
+            "W10 acknowledged composition learns the full phrase");
+    projected.profile=L"other.sqlite3";
+    require(!chain.continues(projected,5),"W10 account boundary");
 }
 }

@@ -127,6 +127,7 @@ class Host {
     PopupQueue ui;
     zaplib::LibraryWorker library; // joins before the UI thread
     zaplib::PersonalRows rows;
+    zaplib::SelectionChain pieces;
     Json view,config,proposed=nullptr;
     uint64_t editorEpoch=0;
     zaprank::Worker ranking;
@@ -151,15 +152,19 @@ class Host {
     }
     Json process(Json op,bool personal){
         proposed=nullptr;
+        if(op.at("op")!="select"||!personal||!active.learning||!rows.available||
+           !pieces.continues(rows,active.revision))pieces={};
         // Freeze rendering, decoder and selection mapping for one composition.
         if(op.at("op")=="key"&&!configureIdle())return {{"error","windows_options_failed"}};
         Json chosen=nullptr;
-        bool exact=false;
+        bool exact=false,whole=false;
         std::string previousCode;
         if(op.at("op")=="select"){
             const size_t index=op.at("index").get<size_t>();
-            if(view.at("generation")!=op.at("generation")||index>=rows.entries.size())
+            if(view.at("generation")!=op.at("generation")||index>=rows.entries.size()){
+                pieces={};
                 return {{"error","stale_generation"}};
+            }
             auto &entry=rows.entries[index];
             if(entry.source==SIZE_MAX&&!entry.record.is_null()){
                 if(!personal)return {{"error","private_session"}};
@@ -168,7 +173,8 @@ class Host {
                     return {{"error","stale_record"}};
             }
             if(personal&&active.learning&&rows.available&&entry.customizable()){
-                previousCode=rows.code;
+                whole=!entry.reading.empty();
+                previousCode=whole?entry.reading:rows.code;
                 chosen=entry.text;
                 exact=(entry.exact||entry.single)&&entry.source!=SIZE_MAX;
             }
@@ -180,14 +186,18 @@ class Host {
                 op["index"]=entry.source;
                 view=run(op);
             }
+            if(!view.contains("error")&&personal&&active.learning&&rows.available&&!entry.complete)
+                pieces.append(rows,entry,view,active.revision);
+            else if(!whole||view.contains("error"))pieces={};
         }else view=run(op);
         if(view.contains("error"))return view;
         if(chosen.is_string()&&view.at("commit")==chosen&&view.at("preedit")==""&&!previousCode.empty()&&!rows.profile.empty())
-            proposed={{"op","learn"},{"code",previousCode},{"text",chosen},{"exact",exact},{"_profile",rows.profile.u8string()}};
-        rows.project(view,personal,library);
+            proposed={{"op","learn"},{"code",previousCode},{"text",chosen},{"exact",exact},
+                      {"whole",whole},{"_profile",rows.profile.u8string()}};
+        rows.project(view,personal,library,active.learning&&settings.snapshot().learning);
         view.erase("complete");
         if(!proposed.is_null()&&settings.snapshot().learning)view["predict"]=true;
-        if(personal&&active.learning&&settings.snapshot().learning&&rows.available&&rows.rankablePrefix()>=2&&
+        if(personal&&active.learning&&settings.snapshot().learning&&rows.available&&rows.rankablePrefix(true)>=2&&
            view.value("caret",SIZE_MAX)==view.value("code","").size())
             // The composition already supplies sentence context. Do not ask
             // the editor for surrounding text on this path.
@@ -280,6 +290,8 @@ public:
         if(action=="learn"){
             if(proposed.is_null()||in.at("generation")!=view.at("generation"))return false;
             auto ack=std::move(proposed);proposed=nullptr;
+            if(pieces.settings==active.revision)pieces.combine(ack,in.value("context",""));
+            pieces={};
             if(view.value("predict",false))predict(in,true);
             return library.post([ack,revision=active.revision]{zapset::learn(ack,revision);});
         }
@@ -342,7 +354,10 @@ public:
                             view.value("caret",SIZE_MAX)==view.value("code","").size();
         const bool eligible=mode.empty()&&view.value(sentence?"sentence_rank":"rank",false)&&settings.snapshot().learning&&
                             (sentence||(in.contains("context")&&in.at("context").is_string()));
-        size_t count=eligible||sentence?std::min<size_t>(8,rows.rankablePrefix()):0;
+        const bool contextual=eligible&&(sentence||!in.at("context").get_ref<const std::string&>().empty());
+        size_t count=eligible||sentence?std::min<size_t>(8,rows.rankablePrefix(contextual)):0;
+        const bool learned=count&&rows.entries.front().evidence>0;
+        if(learned&&!contextual)count=0;
         size_t initial=0;
         std::vector<std::wstring> tails;
         std::wstring prefix;
@@ -350,11 +365,11 @@ public:
             try{
                 if(sentence){
                     if(!zaprank::sentenceTails(words,count,tails,prefix))count=0;
-                    else initial=zaprank::firstFrame(tails,count,prefix);
+                    else initial=zaprank::firstFrame(tails,count,prefix,learned);
                 }else if(rows.entries.front().single){
                     if(prior)initial=prior->pick(window,settings.snapshot().revision,
                         in.at("context").get_ref<const std::string&>(),words,count);
-                }else initial=zaprank::firstFrame(words,count,widen(in.at("context").get_ref<const std::string&>()));
+                }else initial=zaprank::firstFrame(words,count,widen(in.at("context").get_ref<const std::string&>()),learned);
             }catch(...){initial=0;count=0;}
         }
         if(mode.empty())queuedFrame=std::make_shared<std::atomic<bool>>(true);

@@ -449,6 +449,43 @@ impl InputSession {
             // Mark the engine rows before personal projection. A full answer
             // can still be a completion, a correction or a different split.
             let raw = snapshot.editing_text.as_str();
+            if let Some(windows) = &self.windows_candidates {
+                // This stays inside the host. Only a whole, confirmed choice is
+                // allowed to reach the library, never an editor's surrounding text.
+                let mut readings = serde_json::Map::new();
+                for (text, index) in &candidates {
+                    let reading = match *index {
+                        Some(i) => {
+                            let row = &snapshot.candidates[i];
+                            let typed = if snapshot.candidate_answers_key.get(i) == Some(&true) {
+                                raw
+                            } else {
+                                let n = row.pinyin.bytes().filter(|&b| b != b'\'').count();
+                                let Some(part) = raw.get(..n) else { continue };
+                                if n >= raw.len()
+                                    || !row
+                                        .canonical_pinyin
+                                        .bytes()
+                                        .filter(|&b| b != b'\'')
+                                        .eq(part.bytes())
+                                {
+                                    continue;
+                                }
+                                part
+                            };
+                            windows_candidates::reading(row, typed)
+                        }
+                        None => windows.joined_reading(text, raw).map(str::to_owned),
+                    };
+                    if let Some(reading) = reading {
+                        readings.insert(text.clone(), Value::String(reading));
+                    }
+                }
+                if !readings.is_empty() {
+                    value["readings"] = Value::Object(readings);
+                }
+                value["mixed"] = json!(windows.options.mixed);
+            }
             if (1..=6).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_lowercase()) {
                 let mut singles = serde_json::Map::new();
                 for (text, index) in &candidates {

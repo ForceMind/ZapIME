@@ -457,6 +457,124 @@ fn list(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Valu
     }))
 }
 
+fn valid_reading(spelling: &str, text: &str) -> bool {
+    spelling.contains(' ')
+        && spelling.len() <= 128
+        && spelling.split(' ').count() == text.chars().count()
+        && spelling
+            .split(' ')
+            .all(|s| (1..=6).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+// A confirmed word has exactly one reusable record. Allow each syllable
+// to be written in full or as an initial, and a prefix on the last one.
+fn matches_reading(code: &str, spelling: &str) -> bool {
+    if code.len() < 2 || spelling.split(' ').count() > code.len() {
+        return false;
+    }
+    let mut offsets = vec![0];
+    let mut syllables = spelling.split(' ').peekable();
+    while let Some(syllable) = syllables.next() {
+        let mut next = Vec::new();
+        for start in offsets {
+            let tail = &code[start..];
+            if syllables.peek().is_none() {
+                if !tail.is_empty() && syllable.starts_with(tail) {
+                    return true;
+                }
+                continue;
+            }
+            if tail.starts_with(syllable) {
+                next.push(start + syllable.len());
+            }
+            if tail.bytes().next() == syllable.bytes().next() {
+                next.push(start + 1);
+            }
+            if ["zh", "ch", "sh"]
+                .iter()
+                .any(|onset| syllable.starts_with(onset) && tail.starts_with(onset))
+            {
+                next.push(start + 2);
+            }
+        }
+        if next.is_empty() {
+            return false;
+        }
+        next.sort_unstable();
+        next.dedup();
+        offsets = next;
+    }
+    false
+}
+
+fn related_words(db: &Connection, request: &Value, code: &str, now: i64) -> Result<Vec<Value>> {
+    let Some(readings) = request["readings"].as_object().filter(|m| m.len() <= 40) else {
+        return Ok(Vec::new());
+    };
+    if request["mixed"] != true || code.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut result = Vec::new();
+    // Indexed probes only for the actual, complete words in this generation.
+    let mut by_word=db.prepare_cached(&format!(
+        "SELECT {FIELDS} FROM library_records r WHERE kind='word' AND code=?1 AND text=?2 AND learned=1"
+    )).storage()?;
+    for (word, reading) in readings {
+        let Some(spelling) = reading.as_str() else {
+            continue;
+        };
+        if !valid_reading(spelling, word) {
+            continue;
+        }
+        let canonical = spelling.replace(' ', "");
+        if code == canonical || !matches_reading(code, spelling) {
+            continue;
+        }
+        let Some(record) = by_word
+            .query_row(params![canonical, word], Record::read)
+            .optional()
+            .storage()?
+        else {
+            continue;
+        };
+        let score = record.exact_confirmations(now);
+        if score > 0 {
+            let mut row = record.json(String::new());
+            row["strength"] = json!(score);
+            result.push(row);
+        }
+    }
+    // An initials query may not contain a learned combination in the decoder's
+    // top 40 at all. Read only a bounded slice of the existing recency index.
+    let mut recent=db.prepare_cached(&format!(
+        "SELECT {FIELDS} FROM library_records r WHERE kind='word' AND used>0 ORDER BY used DESC,id LIMIT 64"
+    )).storage()?;
+    let mut records = recent.query([]).storage()?;
+    while let Some(row) = records.next().storage()? {
+        let record = Record::read(row).storage()?;
+        if !record.learned
+            || record.code == code
+            || readings.contains_key(&record.text)
+            || !valid_reading(&record.spelling, &record.text)
+            || record.code != record.spelling.replace(' ', "")
+        {
+            continue;
+        }
+        let score = record.exact_confirmations(now);
+        if score < CONFIRMATION_THRESHOLD || !matches_reading(code, &record.spelling) {
+            continue;
+        }
+        let mut related = record.json(String::new());
+        related["strength"] = json!(score);
+        related["recalled"] = json!(true);
+        result.push(related);
+        if result.len() >= 40 {
+            break;
+        }
+    }
+    Ok(result)
+}
+
 fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Value> {
     let (code, _) = pinyin(string(request, "code")?)?;
     let sql = format!(
@@ -481,6 +599,14 @@ fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Va
                     scores.insert(text.to_owned(), json!(score));
                 }
             }
+            row["strength"] = json!(score);
+            row["recalled"] = json!(
+                score >= CONFIRMATION_THRESHOLD
+                    && valid_reading(
+                        row["spelling"].as_str().unwrap_or_default(),
+                        row["text"].as_str().unwrap_or_default()
+                    )
+            );
             row["learning_priority"] = json!(if score >= CONFIRMATION_THRESHOLD {
                 score
             } else {
@@ -550,7 +676,8 @@ fn lookup(db: &Connection, request: &Value, now: i64, version: i64) -> Result<Va
             }
         }
     }
-    Ok(json!({"rows":matching,"version":version,"single_scores":scores}))
+    let related = related_words(db, request, &code, now)?;
+    Ok(json!({"rows":matching,"version":version,"single_scores":scores,"related":related}))
 }
 
 struct Change {
@@ -751,18 +878,25 @@ fn edit(db: &Connection, request: &Value, mut record: Record, rev: i64) -> Resul
 fn learn(db: &Connection, request: &Value, now: i64, rev: i64) -> Result<Change> {
     let text = word(string(request, "text")?)?;
     let (code, spelling) = pinyin(string(request, "code")?)?;
+    let whole = request["whole"] == true;
+    if whole && !valid_reading(&spelling, text) {
+        return Err("invalid");
+    }
     let mut record = if let Some(existing) = word_record(db, &code, text)? {
         existing
     } else {
         word_capacity(db)?;
         let mut record = Record::new("word", text, rev, now);
         record.code = code;
-        record.spelling = spelling;
+        record.spelling = spelling.clone();
         record.learned = true;
         record
     };
     record.used = now;
-    if record.learned && request["exact"].as_bool() == Some(true) {
+    if record.learned && whole {
+        record.spelling = spelling;
+    }
+    if record.learned && (whole || request["exact"].as_bool() == Some(true)) {
         record.confirmations = (record.exact_confirmations(now) + 1).min(CONFIRMATION_LIMIT);
         record.confirmed = record.confirmed.max(now);
     }
@@ -1174,6 +1308,77 @@ mod tests {
                 n
             );
         }
+    }
+
+    #[test]
+    fn confirmed_phrases_transfer_without_copying_or_reviving_rows() {
+        let _guard = CASE.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite3");
+        let mut library = Library::open(&path).unwrap();
+        let choose = json!({"op":"learn","text":"手机版本","code":"shou ji ban ben","whole":true,"exact":false});
+        let partial = json!({"op":"lookup","code":"shoujibanb","mixed":true,
+            "readings":{"手机版本":"shou ji ban ben"}});
+        let initials = json!({"op":"lookup","code":"sjbb","mixed":true,"readings":{}});
+        let spelled = json!({"op":"lookup","code":"shoujibanben","mixed":true,"readings":{}});
+        for n in 1..=3 {
+            run(&mut library, choose.clone(), NOW + n);
+            let mixed = run(&mut library, partial.clone(), NOW + n);
+            assert_eq!(mixed["related"][0]["strength"], n);
+            assert_eq!(mixed["rows"], json!([]));
+            let short = run(&mut library, initials.clone(), NOW + n);
+            assert_eq!(
+                short["related"].as_array().unwrap().len(),
+                usize::from(n == 3)
+            );
+        }
+        drop(library);
+        let mut library = Library::open(&path).unwrap();
+        let full = run(&mut library, spelled.clone(), NOW + 4);
+        let short = run(&mut library, initials.clone(), NOW + 4);
+        let record = &full["rows"][0];
+        assert_eq!(record["strength"], 3);
+        assert_eq!(record["id"], short["related"][0]["id"]);
+        assert_eq!(short["related"][0]["recalled"], true);
+        for code in ["sjbanb", "shoujibb", "shoujibanbe", "shjbb"] {
+            let mut request = initials.clone();
+            request["code"] = json!(code);
+            assert_eq!(
+                run(&mut library, request, NOW + 4)["related"][0]["id"],
+                record["id"]
+            );
+        }
+        for code in ["s", "sjb", "sjjb", "sjbbb", "shoujibanx"] {
+            let mut request = initials.clone();
+            request["code"] = json!(code);
+            assert_eq!(run(&mut library, request, NOW + 4)["related"], json!([]));
+        }
+        let mut disabled = partial.clone();
+        disabled["mixed"] = json!(false);
+        assert_eq!(run(&mut library, disabled, NOW + 4)["related"], json!([]));
+        assert_eq!(
+            run(
+                &mut library,
+                initials.clone(),
+                NOW + 4 + CONFIRMATION_DECAY_MS
+            )["related"],
+            json!([])
+        );
+        assert_eq!(
+            library.run(
+                &json!({"op":"learn","code":"shou ji","text":"手机版本","whole":true}),
+                NOW + 5
+            ),
+            Err("invalid")
+        );
+        run(
+            &mut library,
+            json!({"op":"delete","id":record["id"],"rev":record["rev"]}),
+            NOW + 6,
+        );
+        assert_eq!(run(&mut library, initials, NOW + 7)["related"], json!([]));
+        assert_eq!(run(&mut library, partial, NOW + 7)["related"], json!([]));
+        assert_eq!(run(&mut library, spelled, NOW + 7)["rows"], json!([]));
     }
 
     #[test]
