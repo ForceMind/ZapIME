@@ -17,6 +17,7 @@ const CONFIRMATION_LIMIT: i64 = 8;
 const CONFIRMATION_THRESHOLD: i64 = 3;
 const CONFIRMATION_DECAY_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const TRIAL_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+const DATABASE_WAIT: Duration = Duration::from_millis(30);
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -1175,8 +1176,8 @@ fn record_change(db: &Connection, request: &Value, op: &str, now: i64, rev: i64)
 
 impl Library {
     fn open(path: &Path) -> Result<Self> {
-        let mut db = zapime_data::windows::open_library(path, Duration::from_millis(30))
-            .map_err(|_| "storage")?;
+        let mut db =
+            zapime_data::windows::open_library(path, DATABASE_WAIT).map_err(|_| "storage")?;
         let ready: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view' AND name='library_local_clips')
@@ -1210,21 +1211,34 @@ impl Library {
             }
         }
         let op = string(request, "op")?;
+        if op == "list" && request["kind"] == "clip" {
+            // The background listener can be committing this exact copy.
+            // Only list workers wait for the writer. Restore the normal
+            // budget even when the read fails; never replay a write.
+            self.db.busy_timeout(Duration::from_millis(400)).storage()?;
+            let result = self.read(request, op, now);
+            self.db.busy_timeout(DATABASE_WAIT).storage()?;
+            return result;
+        }
         if matches!(op, "list" | "get" | "lookup") {
-            let tx = self.db.transaction().storage()?;
-            let version = library_version(&tx)?;
-            let result = match op {
-                "list" => list(&tx, request, now, version),
-                "lookup" => lookup(&tx, request, now, version),
-                _ => {
-                    let row = current(&tx, request, now)?;
-                    Ok(json!({"row":row.json(favorite_id(&tx, &row.id)?)}))
-                }
-            }?;
-            tx.commit().storage()?;
-            return Ok(result);
+            return self.read(request, op, now);
         }
         self.write(request, op, now)
+    }
+
+    fn read(&mut self, request: &Value, op: &str, now: i64) -> Result<Value> {
+        let tx = self.db.transaction().storage()?;
+        let version = library_version(&tx)?;
+        let result = match op {
+            "list" => list(&tx, request, now, version),
+            "lookup" => lookup(&tx, request, now, version),
+            _ => {
+                let row = current(&tx, request, now)?;
+                Ok(json!({"row":row.json(favorite_id(&tx, &row.id)?)}))
+            }
+        }?;
+        tx.commit().storage()?;
+        Ok(result)
     }
 
     fn write(&mut self, request: &Value, op: &str, now: i64) -> Result<Value> {
@@ -1424,6 +1438,38 @@ mod tests {
             run(&mut library, json!({"op":"list","kind":"snippet"}), NOW + 1)["count"],
             0
         );
+    }
+
+    #[test]
+    fn clipboard_list_during_a_commit_restores_the_normal_busy_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("concurrent.sqlite3");
+        let mut lib = Library::open(&path).unwrap();
+        let request = json!({"op":"list","kind":"clip"});
+        assert_eq!(run(&mut lib, request.clone(), NOW)["count"], 0);
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        history_add(&other, &json!({"text":"合成剪贴板样例"}), NOW, 1).unwrap();
+        let commit = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(320));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        let result = run(&mut lib, request, NOW);
+        commit.join().unwrap();
+        assert_eq!(result["count"], 1);
+        assert_eq!(result["rows"][0]["text"], "合成剪贴板样例");
+        let timeout = |lib: &Library| {
+            lib.db
+                .query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(timeout(&lib), DATABASE_WAIT.as_millis() as i64);
+        assert_eq!(
+            lib.run(&json!({"op":"list","kind":"clip","limit":0}), NOW)
+                .unwrap_err(),
+            "invalid"
+        );
+        assert_eq!(timeout(&lib), DATABASE_WAIT.as_millis() as i64);
     }
 
     #[test]
