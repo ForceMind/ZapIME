@@ -382,6 +382,14 @@ static int editorTest(bool personal){
     bool active=false,restore=false,passed=false,clean=true;
     try{
         require(lib&&layout,"editor_dependencies");
+        if(!personal){
+            // Seed before activation so fixture setup cannot contend with the
+            // new service's asynchronous learning transaction after selection.
+            require(zaplib::root().parent_path().filename()==L"isolated","quick_scope");
+            auto saved=exercise::db({{"op","history_add"},{"text","切换回归"}});
+            require(!saved.value("duplicate",false)&&!saved.at("id").get<std::string>().empty(),
+                    "quick_history_seed");
+        }
         verifyGeometry();
         checked("editor_threads",CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&threads)));
         TfClientId client=TF_CLIENTID_NULL;checked("editor_thread_activate",threads->Activate(&client));active=true;
@@ -862,7 +870,6 @@ static int editorTest(bool personal){
                 require(zapquick::legacyForeground()&&!binding.accepts(queued)&&
                         binding.update(chord)&&!binding.code(),"quick_yield_to_active_legacy");
                 require(zaplib::root().parent_path().filename()==L"isolated","quick_scope");
-                exercise::db({{"op","history_add"},{"text","切换回归"}});
                 auto before=body();
                 auto sequence=GetClipboardSequenceNumber();
                 verifyFocus();
