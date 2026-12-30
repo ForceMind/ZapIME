@@ -77,12 +77,19 @@ internal sealed partial class Surface
         };
         // The native handoff probe waits for real XAML layout, including the
         // destination content, rather than just for a successful state update.
-        Root.LayoutUpdated+=(_,_)=>{
-            if(arrangedNav==nav||nav<0||journalLoading||modelsLoading||!Root.IsLoaded||side.ActualWidth<=0)return;
+        void ReportLayout(){
+            if(updating||arrangedNav==nav||nav<0||journalLoading||modelsLoading||!Root.IsLoaded||side.ActualWidth<=0)return;
             if(main.Content is not FrameworkElement { IsLoaded:true, ActualWidth:>0, ActualHeight:>0 })return;
             arrangedNav=nav;
             Send(-nav);
-        };
+        }
+        Root.LayoutUpdated+=(_,_)=>ReportLayout();
+        // The final layout pass may precede Loaded, especially when a new
+        // destination has the same bounds. Check the current page at both.
+        main.RegisterPropertyChangedCallback(ContentControl.ContentProperty,(_,_)=>{
+            if(main.Content is FrameworkElement page)
+                page.Loaded+=(_,_)=>{if(ReferenceEquals(main.Content,page))ReportLayout();};
+        });
         Root.KeyDown+=(_,e)=>{
             if(nav==545&&e.Key==VirtualKey.Escape&&!e.Handled){e.Handled=ModelEscape();return;}
             if(nav is not (101 or 102 or 308))return;

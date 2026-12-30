@@ -41,7 +41,10 @@ static int probe(zaplib::fluent::Publish render){
             MSG m{};
             while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
         }
-        if(loaded!=id){result=12;break;}
+        if(loaded!=id){
+            std::cerr<<"WinUI layout timeout destination="<<id<<" last="<<loaded<<std::endl;
+            result=12;break;
+        }
         std::cout<<"PASS WinUI synthetic layout "<<id<<std::endl;
     }
     render(nullptr,0,0,nullptr);
