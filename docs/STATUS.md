@@ -10,7 +10,11 @@
 3. [输入统计](design/windows-history-statistics/03-stats.png) 以合成数据展示输入量、平均速度和首选命中率。七天合计 18,642 字，5,000 次选词中 4,369 次选中首选，显示 87.4%。
 4. [隐私设置](design/windows-history-statistics/04-privacy.png) 展示首次使用。历史和统计默认关闭，独立开启。历史只存本机，图中保留 24 小时为建议值。统计只保留汇总。两者跳过排除的应用、密码及私密输入。
 
-### 交互已确认 · 实现中
+### 交互已确认 · Windows 隔离验收通过
+
+源码 [49f913a](https://github.com/ForceMind/ZapIME/commit/49f913a4941c09ae871de8bd7f6a98177e539e56) 的 [Windows Actions](https://github.com/ForceMind/ZapIME/actions/runs/52742092147/job/163237593206) 已通过。PR 合成构建 `a67eb80`，基线 `cc99cf0`。[操作说明](WINDOWS_NATIVE.md#local-input) · [开发包归档](https://github.com/ForceMind/ZapIME/actions/runs/52742092147/artifacts/18237267340)。核对 895 个安装文件，内层 `ZapIME-S7-a67eb80-windows-x64.zip` SHA256 为 `D27570AE70C92EF5B23B7255D8986D6BFA589A315E362D6A8ACC41453CE4A97D`。
+
+尚未合并、发布或安装。此归档只代表隔离开发验收。未把个人电脑的开发版 `c31047d` 加入本批专用迁移校验，不能据此声明可以就地升级。后续如需在个人电脑实测，先核对当时实际安装、补齐对应升级校验。这一版包含新的 TSF 回执，旧进程只切换 Host 无法补出该能力。
 
 [23 页可点击线稿](design/windows-history-statistics/interaction/Windows-W11-W12-Interaction.pdf) · [目录](design/windows-history-statistics/interaction/01.png) · [四步找回](design/windows-history-statistics/interaction/10.png)。用户确认的交互基线为 `11dfc20`。
 
@@ -22,10 +26,16 @@
 
 线稿已核对 23 个书签和 1,035 个内部跳转。实施顺序如下，验收使用合成输入，不改个人电脑的安装及记录状态。
 
-1. 已接入本机分段历史和按日统计，TSF 与 Host 通过本机 MSVC 语法检查。`ZapIMEJournalTests` 在隔离目录用合成数据通过四种开关组合、字素、分组、过期、清空与迟到写入检查。真实编辑器上屏另验。
-2. 找回浮窗、独立热键、按段选择与 TSF 原位置插入已接入。新增隔离 RichEdit 验收，已检查 MSVC 语法，待 Actions 实跑。
-3. 已接入 WinUI 的历史、统计、隐私范围和快捷键页面。用现有开发版的 .NET 与 WinUI 引用进行 Roslyn 静态编译检查，8 份源文件没有错误。四个新路由已加入独立 WinUI 合成布局测试，尚未据此认定真实窗口操作通过。
-4. 进行中。[PR #155](https://github.com/ForceMind/ZapIME/pull/155) 的 [首次 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52734377907) 在 `1c7bf11` 通过四个新增 WinUI 合成布局和独立历史测试。独立测试创建的空父目录触发 `refuse_existing_zapime_data`，未进入系统编辑器验收。将该测试移到空环境门禁及清理之后，要求原生编辑器输出独立的上屏与找回成功标记。没有放宽空目录检查，没有安装或开启个人记录。
+1. 本机 MSVC 语法检查及隔离 `ZapIMEJournalTests` 通过。覆盖四种开关组合、字素、分组、检索、按序合并、目标不符、过期、清空、迟到写入、保存中断和重试。
+2. Windows Actions 实际在独立 RichEdit 上屏，检查原始记录和当天字数。向当前输入法端点发出找回指令，初始无勾选，空格勾选、回车只插入一次，核对正文、系统剪贴板序号不变、历史和汇总不重复。另验热键注册冲突与释放。未做真实崩溃、断电或个人电脑系统热键实测。
+3. Roslyn 检查 8 个 WinUI 源文件未报错。历史、统计、隐私范围和找回快捷键四个新页面均通过托管 Windows 上的合成布局检查。未逐项手动操作新页面。Chrome 和 Edge 通过常规组字、切换、上屏、取消和退出，未据此认定网页内找回通过。
+4. 安装、升级、回退、默认保留资料、明确清除、临时用户环境清理及通用开发包校验通过。跟踪分支见 [PR #155](https://github.com/ForceMind/ZapIME/pull/155)。
+
+同一提交的[共享核心](https://github.com/ForceMind/ZapIME/actions/runs/52742092206)、[同步服务](https://github.com/ForceMind/ZapIME/actions/runs/52742092130)、[离线语音](https://github.com/ForceMind/ZapIME/actions/runs/52742092133)通过。[Android API 35 作业](https://github.com/ForceMind/ZapIME/actions/runs/52742092287/job/163241847446) 在启动时未找到 `probe-normal`，不能将该提交记为所有平台通过。上个提交的 [Android 验收](https://github.com/ForceMind/ZapIME/actions/runs/52739383213) 通过，两次之间只改了 Windows 浏览器测试和本页记录。本轮未改 Android 产品或测试。
+
+### 此前的验收记录
+
+[首次 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52734377907) 在 `1c7bf11` 通过四个新增 WinUI 合成布局和独立历史测试。独立测试创建的空父目录触发 `refuse_existing_zapime_data`，未进入系统编辑器验收。将该测试移到空环境门禁及清理之后，要求原生编辑器输出独立的上屏与找回成功标记。没有放宽空目录检查，没有安装或开启个人记录。
 
 `758f600` 的 [第一次](https://github.com/ForceMind/ZapIME/actions/runs/52735821011/job/163216585257) 和 [第二次](https://github.com/ForceMind/ZapIME/actions/runs/52735821011/job/163221923998) 均通过独立 RichEdit 确认上屏、初始不选、空格勾选、回车插入一次、系统剪贴板未变、历史和统计不重计。第一次 Edge 初始候选未出现，第二次 Chrome 与 Edge 均通过，首次原因未确定。第二次 W7 夹具在改写剪贴板开关时遇到文件占用。已用合成文件复现，并验证临时文件替换、短暂占用有界重试和读回。安装器和 W7 测试编译通过。卸载仅在勾选并确认清除本机资料后才移除历史、统计及配置，加入默认保留和显式清除断言。
 

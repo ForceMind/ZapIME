@@ -11,7 +11,7 @@ S3/S4 内置账号和同步进度见 [STATUS](STATUS.md)，S1–S6 总计划在�
 
 ### W9–W14 · 2026-12-30
 
-W9 和 W10 已在 Windows 开发版 `c31047d` 验收，[查看记录](STATUS.md#windows-typing-memory)。W11 和 W12 已确认[四页高保真效果图](design/windows-history-statistics/Windows-W11-W12.pdf)和[23 页交互线稿](design/windows-history-statistics/interaction/Windows-W11-W12-Interaction.pdf)。先看第 10 页的[四步找回](design/windows-history-statistics/interaction/10.png)。[实现与验收进度](STATUS.md#windows-history-statistics)。
+W9 和 W10 已在 Windows 开发版 `c31047d` 验收，[查看记录](STATUS.md#windows-typing-memory)。W11 和 W12 按[四页高保真效果图](design/windows-history-statistics/Windows-W11-W12.pdf)和[23 页交互线稿](design/windows-history-statistics/interaction/Windows-W11-W12-Interaction.pdf)实现，已通过 [Windows 隔离验收](STATUS.md#windows-history-statistics)，未安装到个人电脑。[四步找回](design/windows-history-statistics/interaction/10.png) · [操作与限制](WINDOWS_NATIVE.md#local-input)。
 
 | 步骤 | 用户可见行为 | 验收 |
 | --- | --- | --- |
