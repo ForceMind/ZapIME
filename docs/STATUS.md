@@ -27,6 +27,8 @@
 3. 已接入 WinUI 的历史、统计、隐私范围和快捷键页面。用现有开发版的 .NET 与 WinUI 引用进行 Roslyn 静态编译检查，8 份源文件没有错误。四个新路由已加入独立 WinUI 合成布局测试，尚未据此认定真实窗口操作通过。
 4. 进行中。[PR #155](https://github.com/ForceMind/ZapIME/pull/155) 的 [首次 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52734377907) 在 `1c7bf11` 通过四个新增 WinUI 合成布局和独立历史测试。独立测试创建的空父目录触发 `refuse_existing_zapime_data`，未进入系统编辑器验收。将该测试移到空环境门禁及清理之后，要求原生编辑器输出独立的上屏与找回成功标记。没有放宽空目录检查，没有安装或开启个人记录。
 
+`758f600` 的 [第一次](https://github.com/ForceMind/ZapIME/actions/runs/52735821011/job/163216585257) 和 [第二次](https://github.com/ForceMind/ZapIME/actions/runs/52735821011/job/163221923998) 均通过独立 RichEdit 确认上屏、初始不选、空格勾选、回车插入一次、系统剪贴板未变、历史和统计不重计。第一次 Edge 初始候选未出现，第二次 Chrome 与 Edge 均通过，首次原因未确定。第二次 W7 夹具在改写剪贴板开关时遇到文件占用。已用合成文件复现，并验证临时文件替换、短暂占用有界重试和读回。安装器和 W7 测试编译通过。卸载仅在勾选并确认清除本机资料后才移除历史、统计及配置，加入默认保留和显式清除断言。
+
 <a id="windows-typing-memory"></a>
 ## Windows 混拼与选词记忆 · 2026-12-30 UTC
 
