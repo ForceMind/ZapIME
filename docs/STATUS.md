@@ -1,5 +1,15 @@
 # ZapIME 项目执行状态
 
+<a id="windows-model-management"></a>
+## Windows W13.1 模型管理 · 2026-12-30 UTC
+
+**待确认视觉方向** · 基于 W12.1 `eb7537c` 的静态设计。沿用蓝色设置中心和 [Lucide 线性图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)，蓝色用于主要操作和选中项，绿色表示测试通过，灰色为说明。插图、用户、渠道、模型及测试结果均为示例。
+
+1. [模型管理](design/windows-model-management/01-models.png) 将当前渠道、连接状态和默认模型放在上方。对话、纠错润色、长文、日记和记忆可分别选择模型或跟随默认值。仅配置模型不会开启这些功能或授权发送历史。
+2. [添加渠道](design/windows-model-management/02-connect.png) 展示兼容的云端 API 与本机模型服务。可手动填写或显式导入，测试前提示可能产生费用，使用合成消息，成功后选择默认模型并保存。配置密钥只供绑定的目标使用。
+
+两张图均未实现为产品页面。未读取真实输入、导入个人配置或调用模型。下一步在视觉确认后画交互线稿，包括首次设置、测试与取消、切换地址、模型列表为空或失效、换用及移除渠道。交互确认后再进入代码实现。
+
 <a id="windows-typing-recall"></a>
 ## Windows W12.1 混拼、组词与历史版升级 · 2026-12-30 UTC
 
@@ -12,6 +22,9 @@
 5. 本机工作区 Rust 测试、格式与 Clippy 通过。另用已验证的四份权重运行 `pinned_weights`，固定六例中键盘阶段命中 4 例，桌面阶段命中 6 例，不能据此推断真实输入准确率。隔离原生用例通过真实词典选字和临时 SQLite 库反复重开，核对首两次「重掷」第 2、第三次第 1、缺失上下文拒绝、禁学。Rust 另验到期、旧回执、清除、撤销和置顶。
 6. [草稿 #156](https://github.com/ForceMind/ZapIME/pull/156) 的源码 `8af90b7` 已推送。[Windows Actions 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52773248397/job/163343123582) 通过 W12.1 原生用例和 RichEdit 历史找回，Chrome 首键停在 `browser_new_candidate_frame`。激活后一直为 stage 14，窗口有焦点、测试页 ready、代次为 0，未观察到按键处理阶段。清理通过，原因未定。
 7. [同提交复验](https://github.com/ForceMind/ZapIME/actions/runs/52773248397/job/163349649900) 的 Chrome 和 Edge 通过。剪贴板监听首次保存期间，轮询列表返回 `storage`，没有底层错误码。合成库中并发独占 350 毫秒可复现同一错误，尚不能断定线上失败原因。仅对剪贴板列表读取使用独立的 SQLite 忙等待设置，退出时恢复。未放宽测试断言或更改候选查询、写入与工作流。实测同一用例读到 1 条，持续占用仍返回错误，工作区测试与静态检查通过。未安装，未开启历史或 AI 服务。
+8. 源码 `eb7537c`，[Windows Actions](https://github.com/ForceMind/ZapIME/actions/runs/52777477335/job/163357588780) 的合并构建 `db7de90` 通过。包括两个 W12.1 原生用例、两组旧版指针正反例、隔离 RichEdit 选词和找回、剪贴板监听、Chrome 与 Edge 连续候选/上屏/退出、W7 管理升级和回退。试记的端到端证据覆盖真实解码器和临时词库，未据此声称在个人应用中实际选过「重掷」。
+9. [Windows x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52777477335/artifacts/18252937466) 含 895 项。内层 `ZapIME-S7-db7de90-windows-x64.zip` 的 SHA-256 为 `44ebc79fd5f29e3e66e63d26891e270fa2fe56ecad4697aa4da9f4f74d8b6f92`。本机已按 Actions 核对外层及内层包、清单内 893 项和两个服务文件。尚未安装，未替用户重启应用。接续时需回读注册和原资料状态，安装与历史、统计开关分别按用户选择处理。
+10. 同提交的 [Android](https://github.com/ForceMind/ZapIME/actions/runs/52777477315)、[同步服务](https://github.com/ForceMind/ZapIME/actions/runs/52777477283)、[语音](https://github.com/ForceMind/ZapIME/actions/runs/52777477296) 通过。[共享核心](https://github.com/ForceMind/ZapIME/actions/runs/52777477524) 中 Windows 和 Linux 通过。macOS 共享核心与 Apple 宿主两次排队后均被取消，GitHub 的作业注释显示 macOS arm64 容量不足，未分配托管运行机。该工作流整体失败，未得出该提交的 macOS 测试结果。保留原平台和断言，待运行机可用后补验。
 
 <a id="windows-history-statistics"></a>
 ## Windows W11、W12 输入历史与统计 · 2026-12-30 UTC
