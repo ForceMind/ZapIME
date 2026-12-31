@@ -1,5 +1,13 @@
 # ZapIME 项目执行状态
 
+## 2026-12-31 Android 优先
+
+17:49 UTC · [PR #159](https://github.com/ForceMind/ZapIME/pull/159) 源码 `1ffbd39`，dev.3 个人 ARM64 包完成本机固定开发签名与内容回读。API 28/35/36 模拟器输入、语音、账号及同签升级结果、首次试用与签名边界见[本轮记录](ANDROID_ROADMAP.md#执行记录)。尚无该版本的手机马达、自然语音、固定签名连续两版实装及真实 Windows ↔ Android 同步结论。
+
+以 [A0–A10 路线图的执行记录](ANDROID_ROADMAP.md#执行记录) 为当前进度。真实设备、模拟器与单端联通分开判定。
+
+<a id="android-registration-verified"></a>
+
 ## 2026-12-21 Android 注册体验（基线 fe2b1e2，设计 d7e2e59）
 
 已实现原生注册和登录、用户名及密码即时反馈、可选邮箱、重复与超时处理、注册成功转登录及首次同步确认。沿用 S7 用户选择的服务器。开发版 0.1.0-dev.2，构建脚本沿用通用产物文件名。交付 28ee33d 的 ARM64 开发包，[构建与原生输入 50977186335](https://github.com/ForceMind/ZapIME/actions/runs/50977186335) 六项通过，下载归档摘要、包结构及 ABI 已核验。APK SHA-256 为 51e6ba2546209db91814393d21421537e36a499f4ce424baf47568717bff112f。与上一开发包证书不同，无法直接覆盖安装，须先保全原数据。

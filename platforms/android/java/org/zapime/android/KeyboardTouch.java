@@ -16,8 +16,18 @@ final class KeyboardTouch {
     private void feedback(View view) {
         boolean haptic=context.getSharedPreferences("keyboard",Context.MODE_PRIVATE).getBoolean("haptic",true);
         view.setHapticFeedbackEnabled(haptic);
-        if(haptic)
-            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        if(haptic){
+            // Never override the system policy. Some devices do not implement a keyboard tick.
+            if(!view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_PRESS)){
+                // Android 14+ has a keyboard-specific preference. Keep the fallback
+                // in the keyboard category, so a disabled keyboard stays silent.
+                if(android.os.Build.VERSION.SDK_INT>=34)
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_RELEASE);
+                else if(android.provider.Settings.System.getInt(context.getContentResolver(),
+                        android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED,1)==1)
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            }
+        }
         if(context.getSharedPreferences("keyboard",Context.MODE_PRIVATE).getBoolean("sound",false)) {
             view.setSoundEffectsEnabled(true);view.playSoundEffect(SoundEffectConstants.CLICK);view.setSoundEffectsEnabled(false);
         }
@@ -59,8 +69,10 @@ final class KeyboardTouch {
             case MotionEvent.ACTION_CANCEL:cancel();return repeat;
             case MotionEvent.ACTION_UP:
                 if(repeat){cancel();return true;}
-                // The framework performs the click after this listener returns.
-                handler.post(()->{touch=false;if(active==this)active=null;});break;
+                // The framework may post performClick after ACTION_UP. Do not replay
+                // touch feedback for the same key when that message is processed.
+                boolean handled=button.onTouchEvent(event);
+                handler.post(()->{touch=false;if(active==this)active=null;});return handled;
             default:break;
             }return repeat;
         }

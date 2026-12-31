@@ -220,8 +220,13 @@ def main(configuration_restart=False):
         stage = "prepare_fresh_synthetic_packages"
         run("install", "-r", "-t", str(root / "target/android-tests/ZapIME-tests.apk"), timeout=90)
         installed_host = True
-        if METHOD not in registered:
-            raise RuntimeError("Installed product IME is not registered")
+        # The initial snapshot predates the host installation and can race
+        # PackageManager's service notification. Require a fresh registration.
+        deadline = time.monotonic() + 20
+        while METHOD not in text("shell", "ime", "list", "-a", "-s").splitlines():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Installed product IME is not registered")
+            time.sleep(.5)
         for package in (PRODUCT, HOST):
             clear(package, "initial_data_clear")
         # Restricted above to a numeric-run disposable CI emulator. The earlier

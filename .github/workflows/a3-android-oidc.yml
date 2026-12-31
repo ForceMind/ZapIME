@@ -1,7 +1,7 @@
 name: Android isolated OIDC login and key recovery
 on:
   pull_request:
-    branches: [main, sync-w8-account-device, builtin-accounts]
+    branches: [main, sync-w8-account-device, builtin-accounts, android-registration]
     paths:
       - '.github/workflows/a3-android-oidc.yml'
       - 'platforms/android/oidc-probe/**'
@@ -112,6 +112,14 @@ jobs:
           cp third_party/licenses/* "$assets/licenses/"
           cp third_party/NOTICE.txt "$assets/NOTICE.txt"
           python3 scripts/collect_rust_notices.py x86_64-linux-android "$assets/rust-licenses"
+      - name: Retrieve previous Android host for the isolated API28 account upgrade
+        if: matrix.api == 28
+        uses: actions/checkout@v4
+        with:
+          ref: 28ee33df1d202048ce31190ef0ef27ce8647f7a7
+          path: target/previous-host
+          sparse-checkout: platforms/android
+          persist-credentials: false
       - name: Build the opt-in main app source for isolated API28
         if: matrix.api == 28
         run: |
@@ -124,6 +132,9 @@ jobs:
           mkdir -p "$output/../native-source"
           cp -r "$output/assets" "$output/../native-source/assets"
           bash scripts/build_android_a3_source_fixture.sh "$output/../native-source" -
+          mkdir -p "$output/../previous-source"
+          cp -r "$output/assets" "$output/../previous-source/assets"
+          bash scripts/build_android_a3_source_fixture.sh "$output/../previous-source" - --previous-host
           bash scripts/test_android_sync_http.sh
           bash scripts/test_android_sync_round.sh
       - name: Build signed test-only App Link probe
@@ -151,6 +162,11 @@ jobs:
           sign_fixture "$output/aligned.apk" "$output/probe.apk"
           sign_fixture "$output/main-source/aligned.apk" "$output/main-source/fixture.apk"
           sign_fixture "$output/native-source/aligned.apk" "$output/native-source/fixture.apk"
+          sign_fixture "$output/previous-source/aligned.apk" "$output/native-source/previous.apk"
+          keytool -genkeypair -keystore "$output/other-test.jks" -storepass:env ZAPIME_A3_TEST_SIGNING_PASS -keypass:env ZAPIME_A3_TEST_SIGNING_PASS -alias other -dname 'CN=ZapIME incompatible test' -keyalg RSA -keysize 2048 -validity 2
+          "$tools/apksigner" sign --ks "$output/other-test.jks" --ks-pass env:ZAPIME_A3_TEST_SIGNING_PASS \
+            --key-pass env:ZAPIME_A3_TEST_SIGNING_PASS --out "$output/native-source/incompatible.apk" "$output/native-source/aligned.apk"
+          "$tools/apksigner" verify "$output/native-source/incompatible.apk"
       - name: Prepare locked Node issuer and Go verifier
         run: |
           set -euo pipefail
