@@ -183,7 +183,7 @@ jobs:
           from check_apk import check_contents
           # The download also carries API28 evidence. Keep that immutable in its
           # original artifact; modern gates must create fresh per-device output.
-          for directory in ('device-smoke', 'device-smoke-evidence', 'voice-android'):
+          for directory in ('device-smoke', 'device-smoke-evidence', 'voice-android', 'upgrade-evidence'):
               path=Path('target')/directory
               if path.exists():
                   shutil.rmtree(path)

@@ -327,7 +327,8 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         verify(adb, api)
         try:
             stage("register_a")
-            adb.run("install", "-t", str(package), timeout=60)
+            initial = Path(package).with_name("previous.apk") if api == 28 else package
+            adb.run("install", "-t", str(initial), timeout=60)
             home("账号与同步")
             connect(a)
             register(count_a)
@@ -341,6 +342,27 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
             click("保存到本机")
             visible("已保存 1 条")
             wait_for(lambda: count_a("operations WHERE kind=3"), lambda n: n == 1, 65, "upload_a")
+            if api == 28:
+                stage("reject_wrong_signer")
+                verify(adb, api)
+                wrong = Path(package).with_name("incompatible.apk")
+                rejected = adb.run("install", "-r", "-t", str(wrong), timeout=60, check=False)
+                require(rejected.returncode != 0 and
+                        "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in rejected.stdout + rejected.stderr,
+                        "wrong_signer_not_rejected")
+                require("versionCode=2 " in adb.shell("dumpsys", "package", MAIN_PACKAGE), "previous_version")
+                stage("upgrade_signed_in")
+                adb.run("install", "-r", "-t", str(package), timeout=60)
+                require("versionCode=3 " in adb.shell("dumpsys", "package", MAIN_PACKAGE), "new_version")
+                home("账号与同步")
+                visible("已登录")
+                visible(a)
+                visible("本轮同步已检查")
+                home("个人资料 · 离线管理与备份")
+                visible("已保存 1 条")
+                require(count_a("automatic_devices") == 1 and count_a("operations") == 1,
+                        "upgrade_duplicate_registration_or_upload")
+                report["signed_in_upgrade"] = "PASS"
             stage("rejected_b")
             home("账号与同步")
             connect(b, True)
