@@ -19,6 +19,7 @@
 #include <nlohmann/json.hpp>
 #include "Identity.h"
 #include "Session.h"
+#include "AssistantRange.h"
 #include "Settings.h"
 #include "InputReceipt.h"
 #include "ChineseMarks.h"
@@ -209,6 +210,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     static LRESULT CALLBACK signalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         auto s=shiftOwner;
+        if(s&&s->signalWindow==hwnd&&(message==zapassistant::capture||message==zapassistant::transfer||
+                                      message==zapassistant::release)){
+            s->AddRef();LRESULT result=0;
+            try{result=s->assistantMessage(message,w,l);}catch(...){s->assistant.reset();}
+            s->Release();return result;
+        }
         if(s&&s->signalWindow==hwnd&&(message==zapipc::quickShortcut||message==manageMessage||message==changedMessage||message==pasteMessage||message==tapMessage||message==caretMessage||message==zapipc::picked||message==WM_APP+88)){
             s->AddRef();
             try{
@@ -225,6 +232,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         }
         return DefWindowProcW(hwnd,message,w,l);
     }
+#include "AssistantEdit.inc"
     void globalQuick(HWND editor,int code){
         if(!manager||!editor||editor!=GetFocus()||GetAncestor(editor,GA_ROOT)!=GetForegroundWindow())return;
         syncRouting();
@@ -769,6 +777,7 @@ public:
         }catch(...){Deactivate();return E_FAIL;}
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
+        assistant.reset();
         candidateAnchor.clear();
         detachQuick();unwatchEditor();pendingTerm.clear();personalComposition=false;menu=false;
         stopMouse();stopShiftObserver();english=false;
@@ -943,6 +952,8 @@ public:
         return S_OK;
     }
     HRESULT apply(TfEditCookie cookie,ITfContext *context,const Json &op) {
+        if(op.at("op")=="assistantCapture"||op.at("op")=="assistantTransfer")
+            return assistantEdit(cookie,context,op);
         if(op.at("op")=="predict"){
             auto editor=reinterpret_cast<HWND>(op.at("editor").get<uintptr_t>());
             if(op.at("epoch")!=epoch||context!=activeContext.Get()||!canPredict(editor))return E_ABORT;

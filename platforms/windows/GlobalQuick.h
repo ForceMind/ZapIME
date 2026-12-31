@@ -2,6 +2,7 @@
 #pragma once
 #include "QuickRouting.h"
 #include "ManagerInstance.h"
+#include "AssistantBridge.h"
 // Runs in the verified user-session host. No clipboard listener, keyboard hook,
 // simulated keystrokes or text on a command line.
 namespace zapquick {
@@ -130,9 +131,24 @@ struct AssistantKey {
             PostMessageW(field,zapset::recordedAssistant,binding.code(),0);
             return;
         }
+        // Reopen the same conversation without capturing a new selection.
+        if(auto current=FindWindowW(zapassistant::windowClass,nullptr)){
+            Handle owner;
+            if(zaplib::instance::peer(current,owner,0)){
+                AllowSetForegroundWindow(GetProcessId(owner.h));
+                SetForegroundWindow(current);
+                PostMessageW(current,zapassistant::wake,0,0);return;
+            }
+        }
+        DWORD_PTR stamp=0;
+        if(field&&GetAncestor(field,GA_ROOT)==front){
+            auto sink=endpoint(GetWindowThreadProcessId(field,nullptr));
+            if(sink&&!SendMessageTimeoutW(sink,zapassistant::capture,reinterpret_cast<WPARAM>(field),0,
+                           SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,350,&stamp))stamp=0;
+        }
         // No selected text, query, credentials or document title in argv.
         auto cmd=L"\""+image.wstring()+L"\" --assistant "+std::to_wstring(reinterpret_cast<uintptr_t>(front))+
-            L" "+std::to_wstring(reinterpret_cast<uintptr_t>(field));
+            L" "+std::to_wstring(reinterpret_cast<uintptr_t>(field))+L" "+std::to_wstring(stamp);
         STARTUPINFOW si{sizeof(si)};PROCESS_INFORMATION process{};
         if(CreateProcessW(image.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
                 image.parent_path().c_str(),&si,&process)){

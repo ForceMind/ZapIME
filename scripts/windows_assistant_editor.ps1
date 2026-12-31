@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Dot-sourced only from the guarded Windows model fixture. The caller owns
+# a fresh process-local TSF profile, a RichEdit and a random isolated scope.
+function Test-AssistantEditor {
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:GITHUB_RUN_ID -cnotmatch '^[0-9]+$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[0-9]+$' -or
+        $env:ZAPIME_EMPTY_ZH_FIXTURE -cne $env:GITHUB_RUN_ID -or
+        $env:ZAPIME_TEST_LIBRARY_ID -cnotmatch '^[a-f0-9]{32}$' -or
+        $Owner -le 0 -or (Get-Process -Id $Owner).Path -ne (Join-Path $stage 'ZapIMEWindowsProfileProbe.exe')) {
+        throw 'Dedicated assistant editor fixture required'
+    }
+    foreach($handle in $Frame,$Sink,$Editor) {
+        $actual=0
+        [void][ModelWindow]::GetWindowThreadProcessId([IntPtr]$handle,[ref]$actual)
+        if($actual -ne $Owner){throw 'Unexpected editor process'}
+    }
+    if([ModelWindow]::GetProp([IntPtr]$Frame,'ZapIME.Test.RestoreFocus').ToInt64() -ne $Editor -or
+       [ModelWindow]::GetProp([IntPtr]$Sink,'ZapIME.QuickEndpoint.1') -eq 0){throw 'Unmarked editor'}
+    Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
+    $directory=Join-Path $env:LOCALAPPDATA "ZapIME/isolated/$($env:ZAPIME_TEST_LIBRARY_ID)/windows"
+    $file=Join-Path $directory 'models.dat'
+    $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    $listener.Start()
+    $created=$false
+    try {
+        $id=[guid]::NewGuid()
+        $book=@{Revision=[guid]::NewGuid();Active=$id;Channels=@(@{
+            Id=$id;Name='Synthetic';Local=$true;Address="http://127.0.0.1:$($listener.LocalEndpoint.Port)/v1"
+            SealedKey='';Models=@('synthetic');Default='synthetic';Overrides=@($null,$null,$null,$null,$null)
+        })}
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($book|ConvertTo-Json -Compress -Depth 6))
+        $salt=[Text.Encoding]::UTF8.GetBytes('ZapIME.Windows.ModelCatalog.v1')
+        $protected=[Security.Cryptography.ProtectedData]::Protect($bytes,$salt,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [void][IO.Directory]::CreateDirectory($directory)
+        $out=[IO.File]::Open($file,[IO.FileMode]::CreateNew)
+        $created=$true
+        try { $out.Write($protected,0,$protected.Length) } finally { $out.Dispose() }
+        foreach($mode in 'moved','after','here') {
+            Write-Output "W13.2 testing RichEdit $mode"
+            if([ModelWindow]::GetForegroundWindow().ToInt64() -ne $Frame){throw 'Fixture lost foreground'}
+            $selected=$mode -ne 'here'
+            $end=if($selected){7}else{1}
+            [void][ModelWindow]::SendMessageW([IntPtr]$Editor,0xB1,1,$end)
+            Start-Sleep -Milliseconds 90
+            $stamp=[ModelWindow]::SendMessageW([IntPtr]$Sink,$CaptureMessage,[IntPtr]$Editor,0).ToInt64()
+            if($stamp -le 1 -or [bool]($stamp -band 1) -ne $selected){throw "Unexpected TSF capture $stamp"}
+            $launch=[Diagnostics.ProcessStartInfo]::new($image,"--assistant $Frame $Editor $stamp")
+            $launch.WorkingDirectory=$stage
+            $launch.UseShellExecute=$false
+            $proc=[Diagnostics.Process]::Start($launch)
+            try {
+                [void][ModelWindow]::AllowSetForegroundWindow($proc.Id)
+                Wait-ModelWindow { [ModelWindow]::FindWindow('ZapIME.Assistant','闪电助手') -ne 0 } 'assistant window'
+                $h=[ModelWindow]::FindWindow('ZapIME.Assistant','闪电助手')
+                $actual=0
+                [void][ModelWindow]::GetWindowThreadProcessId($h,[ref]$actual)
+                if($proc.Id -ne $actual){throw 'Assistant window belonged to another process'}
+                $view=[Windows.Automation.AutomationElement]::FromHandle($h)
+                Wait-ModelWindow { [ModelWindow]::GetForegroundWindow() -eq $h -and (Find-ModelElement 'ChatQuestion') } 'active question'
+                Set-ModelValue 'ChatQuestion' 'synthetic question'
+                Wait-ModelWindow { (Find-ModelElement 'ChatSend').Current.IsEnabled } 'local channel'
+                if($listener.Pending() -or (Find-ModelElement 'ChatRemove') -or
+                    [bool](Find-ModelElement 'ChatAttach') -ne $selected){throw 'Unexpected initial state'}
+                $want='synthetic question'
+                if($selected){
+                    Invoke-ModelButton 'ChatAttach'
+                    Wait-ModelWindow { (Find-ModelElement 'ChatRemove') -ne $null } 'selection preview'
+                    if($mode -eq 'moved'){
+                        Invoke-ModelButton 'ChatRemove'
+                        Wait-ModelWindow { (Find-ModelElement 'ChatAttach') -ne $null } 'removed selection'
+                    }else{
+                        $want+="`n`n选中文字：`nSOURCE"
+                    }
+                }
+                if($listener.Pending()){throw 'Request sent before review'}
+                Invoke-ModelButton 'ChatSend'
+                $chunk="data: {""choices"":[{""delta"":{""content"":""$mode""},""finish_reason"":""stop""}]}`r`n`r`ndata: [DONE]`r`n`r`n"
+                Send-ModelFixture 'POST /v1/chat/completions' $chunk -Conversation -Expected $want
+                Wait-ModelWindow { (Find-ModelElement 'ChatInsert').Current.IsEnabled } 'insert available'
+                if($mode -eq 'moved'){
+                    [void][ModelWindow]::SendMessageW([IntPtr]$Editor,0xB1,0,0)
+                    Start-Sleep -Milliseconds 80
+                }
+                Invoke-ModelButton 'ChatInsert'
+                if($mode -eq 'moved'){
+                    Wait-ModelWindow {
+                        $b=Find-ModelElement 'ChatInsert'
+                        $b -and !$b.Current.IsEnabled -and (Find-ModelElement 'ChatCopy').Current.IsEnabled
+                    } 'moved selection rejected'
+                    Invoke-ModelButton 'ChatClose'
+                }
+                if(!$proc.WaitForExit(5200) -or $proc.ExitCode -ne 0 -or $listener.Pending()){
+                    throw "Close or replay in $mode"
+                }
+            } finally {
+                if(!$proc.HasExited){
+                    [void]$proc.CloseMainWindow()
+                    if(!$proc.WaitForExit(1000)){$proc.Kill();[void]$proc.WaitForExit(2000)}
+                }
+                $proc.Dispose()
+            }
+        }
+    } finally {
+        $listener.Stop()
+        if($created){[IO.File]::Delete($file)}
+    }
+}

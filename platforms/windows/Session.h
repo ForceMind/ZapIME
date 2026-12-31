@@ -115,6 +115,14 @@ public:
         // Closing the private kill-on-close job also covers a hung worker.
     }
     bool alive() const{return process&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT;}
+    bool assistantPeer(HANDLE peer)const{
+        if(!peer||!alive())return false;
+        wchar_t path[32768]{};
+        DWORD n=32768,session=0,self=0;
+        return ProcessIdToSessionId(GetProcessId(peer),&session)&&
+            ProcessIdToSessionId(GetCurrentProcessId(),&self)&&session==self&&
+            QueryFullProcessImageNameW(peer,0,path,&n)&&!_wcsicmp(path,verifiedImage.c_str());
+    }
     LONG64 keyboard()const{
         return map.p?InterlockedCompareExchange64(&map.p->routing,0,0):0;
     }

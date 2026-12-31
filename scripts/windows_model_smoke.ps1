@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+param([long]$Editor,[long]$Frame,[long]$Sink,[int]$CaptureMessage,[int]$Owner)
 # Only use UI Automation on a newly launched isolated settings process in CI.
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -13,6 +14,9 @@ public static class ModelWindow {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
     [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h,out int id);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr h,string key);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int id);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h,int msg,IntPtr w,IntPtr l);
 }
 "@
 $stage=(Resolve-Path -LiteralPath "$PSScriptRoot/../target/windows-native/Release").Path
@@ -47,7 +51,7 @@ function Set-ModelValue([string]$id,[string]$value) {
     Wait-ModelWindow { (Find-ModelElement $id) -ne $null } $id
     (Find-ModelElement $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
 }
-function Send-ModelFixture([string]$request,[string]$json,[switch]$Conversation) {
+function Send-ModelFixture([string]$request,[string]$json,[switch]$Conversation,[string]$Expected='synthetic question') {
     Wait-ModelWindow { $listener.Pending() } $request
     $client=$listener.AcceptTcpClient()
     try {
@@ -66,7 +70,7 @@ function Send-ModelFixture([string]$request,[string]$json,[switch]$Conversation)
             if ($r.ReadBlock($buffer,0,$length) -ne $length) {throw 'Incomplete sample'}
             $msg=ConvertFrom-Json -InputObject (-join $buffer)
             if ($msg.model -ne 'synthetic' -or $msg.messages.Count -ne 1) {throw 'Unexpected model'}
-            if ($Conversation -and (!$msg.stream -or $msg.messages[0].content -cne 'synthetic question')) {throw 'Unexpected assistant payload'}
+            if ($Conversation -and (!$msg.stream -or $msg.messages[0].content -cne $Expected)) {throw 'Unexpected assistant payload'}
         }
         $bytes=[Text.Encoding]::UTF8.GetBytes($json)
         $type=if($Conversation){'text/event-stream'}else{'application/json'}
@@ -164,6 +168,11 @@ function Test-ModelOverview {
         if (!(Find-ModelElement "ModelTask$i")) {throw "Missing model task $i"}
     }
     Wait-ModelSelection 1 'saved default selected'
+}
+if ($Editor) {
+    . "$PSScriptRoot/windows_assistant_editor.ps1"
+    Test-AssistantEditor
+    return
 }
 if ((Find-ModelWindow) -ne 0) {throw 'Settings already open'}
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)

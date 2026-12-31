@@ -19,7 +19,7 @@
 #include <atomic>
 #include <imm.h>
 #include "GlobalQuick.h"
-namespace zapassistant { int run(HWND root,HWND editor); }
+namespace zapassistant { int run(HWND root,HWND editor,ULONG_PTR ticket); }
 #pragma comment(lib,"imm32.lib")
 using namespace zapipc;
 namespace fs=std::filesystem;
@@ -471,9 +471,10 @@ public:
 int wmain(int argc,wchar_t **argv){
     try{
         const std::wstring mode=argc>1?argv[1]:L"";
-        if(argc==4&&mode==L"--assistant"){
+        if((argc==4||argc==5)&&mode==L"--assistant"){
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            return zapassistant::run(reinterpret_cast<HWND>(std::stoull(argv[2])),reinterpret_cast<HWND>(std::stoull(argv[3])));
+            return zapassistant::run(reinterpret_cast<HWND>(std::stoull(argv[2])),
+                reinterpret_cast<HWND>(std::stoull(argv[3])),argc==5?std::stoull(argv[4]):0);
         }
         if(argc==2&&mode==L"--models"){
             if(routeManager(false))return 0;

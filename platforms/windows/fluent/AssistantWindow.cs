@@ -140,6 +140,13 @@ internal sealed class AssistantWindow : IDisposable
         Root.DispatcherQueue.TryEnqueue(()=>{
             if(closed)return;
             if(signal==1){Close();return;}
+            if(signal==3&&!lost&&!blocked&&!consumed){
+                lost=true;
+                if(!chat.Running&&note.Length==0)
+                    note="原输入位置已变化，回答仍可复制。";
+                if(Root.IsLoaded)Draw();
+                return;
+            }
             if(signal==2&&!blocked&&Root.IsLoaded){CheckModels(true);Focus();}
         });
     }
@@ -238,7 +245,7 @@ internal sealed class AssistantWindow : IDisposable
             }else{
                 panel.Children.Add(Text("有什么想问的？",22,Ink,true));
                 panel.Children.Add(Text(selected&&!lost?"直接输入问题，或选择附上原来选中的文字。":
-                    target.Length>0?"直接提问，回答可以复制或插入原光标处。":"可以直接提问和复制回答。当前输入位置无法核实，已停用插入。",15,Gray));
+                    !lost&&target.Length>0?"直接提问，回答可以复制或插入原光标处。":"可以直接提问和复制回答。当前输入位置无法核实，已停用插入。",15,Gray));
             }
         }else{
             foreach(var item in chat.History)Turn(item.Prompt,item.Answer,false);

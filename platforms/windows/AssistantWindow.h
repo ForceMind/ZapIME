@@ -5,6 +5,9 @@
 #include "ManagerRoute.h"
 #include "ClipboardHistory.h"
 #include "Settings.h"
+#include "AssistantBridge.h"
+#include "QuickRouting.h"
+#include <utility>
 #include <dwmapi.h>
 #pragma comment(lib,"dwmapi.lib")
 
@@ -13,10 +16,14 @@
 namespace zapassistant {
 using zapipc::Handle;
 using zapipc::Json;
-constexpr wchar_t windowClass[]=L"ZapIME.Assistant";
-constexpr UINT finish=WM_APP+212, resize=WM_APP+213, wake=WM_APP+214;
+constexpr UINT finish=WM_APP+212, resize=WM_APP+213;
 inline HWND window=nullptr;
 inline HWND origin=nullptr,field=nullptr;
+inline HWND sink=nullptr;
+inline DWORD pid=0,thread=0;
+inline ULONG_PTR ticket=0;
+inline bool transferring=false,invalid=false;
+inline std::string target;
 inline bool blocked=false,initialized=false,expanded=false;
 inline int theme=0;
 inline bool focused(){
@@ -24,17 +31,82 @@ inline bool focused(){
     return origin&&field&&GetForegroundWindow()==origin&&GetAncestor(field,GA_ROOT)==origin&&
         GetGUIThreadInfo(0,&gui)&&gui.hwndFocus==field&&!gui.hwndCapture&&!gui.hwndMenuOwner;
 }
+inline void drop(){
+    auto stamp=std::exchange(ticket,0);
+    if(stamp>denied&&sink)PostMessageW(sink,release,0,static_cast<LPARAM>(stamp));
+}
 inline void inspect(){
-    if(!focused())return;
-    blocked=GetPropW(field,L"ZapIME.PrivateEdit")!=nullptr;
+    if(!focused()){drop();return;}
+    blocked=ticket==denied||GetPropW(field,L"ZapIME.PrivateEdit")!=nullptr;
     wchar_t type[80]{};
-    if(!GetClassNameW(field,type,80))return;
+    if(!GetClassNameW(field,type,80)){drop();return;}
     if(!_wcsicmp(type,L"Edit")||!_wcsnicmp(type,L"RichEdit",8)||!_wcsnicmp(type,L"WindowsForms10.EDIT.",20)){
         DWORD_PTR mask=0;
         if((GetWindowLongPtrW(field,GWL_STYLE)&ES_PASSWORD)||
            !SendMessageTimeoutW(field,EM_GETPASSWORDCHAR,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,150,&mask)||mask)
             blocked=true;
     }
+    if(blocked||ticket<=denied){drop();return;}
+    thread=GetWindowThreadProcessId(field,&pid);
+    sink=zapquick::endpoint(thread);
+    Handle app(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
+    if(!sink||!app){drop();return;}
+    try{
+        auto name=std::filesystem::path(zaplib::instance::image(app.h)).stem().wstring();
+        if(name.empty()||name.size()>96){drop();return;}
+        target=zaplib::utf8(name);
+    }catch(...){drop();}
+}
+inline Json transact(bool reading,const wchar_t *value){
+    if(blocked||invalid||!ticket||transferring||!sink||GetForegroundWindow()!=window||
+       !zaplib::history::availableDesktop())return false;
+    Shared shared;
+    shared.memory.reset(CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Frame),nullptr));
+    if(!shared.map())return false;
+    auto frame=shared.frame;
+    if(!reading){
+        size_t n=value?wcslen(value):0;
+        if(!n||n>maxAnswer)return false;
+        memcpy(frame->text,value,n*sizeof(WCHAR));
+        frame->size=static_cast<ULONG>(n);
+    }
+    DWORD owner=0;
+    if(GetWindowThreadProcessId(field,&owner)!=thread||owner!=pid||zapquick::endpoint(thread)!=sink||
+       !IsWindowVisible(field)||!IsWindowEnabled(field)||GetAncestor(field,GA_ROOT)!=origin)return false;
+    transferring=true;
+    struct Guard{
+        ~Guard(){
+            RemovePropW(window,channelName);
+            if(GetForegroundWindow()==origin)SetForegroundWindow(window);
+            transferring=false;
+        }
+    } guard;
+    if(!SetForegroundWindow(origin))return false;
+    auto until=GetTickCount64()+300;
+    while(!focused()&&GetTickCount64()<until){
+        HWND front=GetForegroundWindow();
+        if(front&&front!=origin&&front!=window)return false;
+        Sleep(5);
+    }
+    if(!focused()||!SetPropW(window,channelName,shared.memory.h))return false;
+    InterlockedExchange(&frame->state,reading?zapassistant::read:zapassistant::insert);
+    DWORD_PTR reply=0;
+    auto done=SendMessageTimeoutW(sink,transfer,reinterpret_cast<WPARAM>(window),static_cast<LPARAM>(ticket),
+        SMTO_BLOCK|SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,900,&reply);
+    LONG result=InterlockedExchange(&frame->state,idle);
+    if(!done||!reply){
+        drop();return reading?Json(false):Json(nullptr);
+    }
+    if(!reading){
+        drop();
+        if(result==ok){origin=nullptr;return true;}
+        return result==uncertain?Json(nullptr):Json(false);
+    }
+    if(result==tooLarge){drop();return 1;}
+    if(result!=ok||!frame->size||frame->size>maxSelection||!focused()){drop();return false;}
+    auto content=zaplib::utf8(std::wstring(frame->text,frame->size));
+    SecureZeroMemory(frame->text,sizeof(frame->text));
+    return content;
 }
 inline void fit(bool first){
     RECT from{};GetWindowRect(first?origin:window,&from);
@@ -68,12 +140,16 @@ inline LRESULT CALLBACK proc(HWND h,UINT message,WPARAM w,LPARAM l){
     }
     case WM_ACTIVATE:
         if(LOWORD(w)!=WA_INACTIVE)PostMessageW(h,wake,0,0);
+        else if(!transferring&&ticket>denied&&GetAncestor(reinterpret_cast<HWND>(l),GA_ROOTOWNER)!=window){
+            invalid=true;drop();
+            zaplib::fluent::publish(h,-2,3,nullptr);
+        }
         break;
     case wake:zaplib::fluent::publish(h,-2,2,nullptr);return 0;
     case resize:if(expanded!=(w!=0)){expanded=w!=0;fit(false);}return 0;
     case finish:{
-        initialized=false;
-        bool restore=w&&origin&&IsWindow(origin)&&GetForegroundWindow()==window;
+        initialized=false;drop();
+        bool restore=w&&!invalid&&origin&&IsWindow(origin)&&GetForegroundWindow()==window;
         zaplib::fluent::publish(nullptr,0,0,nullptr);
         if(restore)SetForegroundWindow(origin);
         DestroyWindow(h);return 0;
@@ -98,7 +174,7 @@ inline int loop(zaplib::fluent::Publish){
     while((ok=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     return ok<0?1:0;
 }
-int run(HWND root,HWND editor){
+int run(HWND root,HWND editor,ULONG_PTR stamp){
     if(zapipc::routeManager(false)||!zaplib::history::availableDesktop())return 2;
     Handle gate(CreateMutexW(nullptr,FALSE,L"Local\\ZapIME.Assistant.Window.v1"));
     if(!gate)return 2;
@@ -118,17 +194,18 @@ int run(HWND root,HWND editor){
     }
     if(FAILED(OleInitialize(nullptr)))return 1;
     struct End{~End(){OleUninitialize();}} cleanup;
-    origin=root;field=editor;
+    origin=root;field=editor;ticket=stamp;
     if((root||editor)&&root!=GetForegroundWindow())return 2;
     auto prefs=zapset::load();
     if(!prefs.contains("error"))theme=prefs.value("theme",0);
     inspect();
-    return zaplib::fluent::launch(loop);
+    auto result=zaplib::fluent::launch(loop);
+    drop();return result;
 }
 inline Json action(int id,const wchar_t *value){
     switch(id){
     case 0:return {{"theme",theme},{"key",zaplib::utf8(zapset::keyName(zapset::assistantKey()))},
-                   {"blocked",blocked},{"target",""},{"selection",false}};
+                   {"blocked",blocked},{"target",target},{"selection",ticket>denied&&(ticket&1)!=0}};
     case 1:PostMessageW(window,finish,1,0);return true;
     case 2:PostMessageW(window,resize,value&&*value,0);return true;
     case 3:{
@@ -142,6 +219,8 @@ inline Json action(int id,const wchar_t *value){
     case 4:
         if(value&&!blocked&&zaplib::history::availableDesktop())return zaplib::history::copyAnswer(window,value);
         return false;
+    case 5:return transact(true,nullptr);
+    case 6:return transact(false,value);
     default:return false;
     }
 }

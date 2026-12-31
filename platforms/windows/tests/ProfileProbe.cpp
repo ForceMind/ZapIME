@@ -19,6 +19,7 @@
 #include "../Identity.h"
 #include "../Session.h"
 #include "../QuickRouting.h"
+#include "../AssistantBridge.h"
 #include "../TypingJournal.h"
 #include "LibraryExercise.h"
 #include "../ClipboardHistory.h"
@@ -68,9 +69,16 @@ struct OwnedFocusWindow {
     HWND focusWindow=nullptr,focusEdit=nullptr,priorForeground=nullptr;
     bool windowClassRegistered=false;
     static constexpr const wchar_t *focusClass=L"ZapIMEIsolatedProfileProbe";
+    static LRESULT CALLBACK frame(HWND h,UINT msg,WPARAM w,LPARAM l){
+        if(msg==WM_SETFOCUS){
+            auto field=static_cast<HWND>(GetPropW(h,L"ZapIME.Test.RestoreFocus"));
+            if(field&&IsChild(h,field)){SetFocus(field);return 0;}
+        }
+        return DefWindowProcW(h,msg,w,l);
+    }
     void createFocusWindow(bool rich=false){
         priorForeground=GetForegroundWindow();
-        WNDCLASSW windowClass{};windowClass.lpfnWndProc=DefWindowProcW;windowClass.hInstance=GetModuleHandleW(nullptr);windowClass.lpszClassName=focusClass;
+        WNDCLASSW windowClass{};windowClass.lpfnWndProc=frame;windowClass.hInstance=GetModuleHandleW(nullptr);windowClass.lpszClassName=focusClass;
         require(RegisterClassW(&windowClass)!=0,"register_owned_focus_class");windowClassRegistered=true;
         focusWindow=CreateWindowExW(0,focusClass,L"ZapIME isolated profile probe",WS_OVERLAPPEDWINDOW|WS_VISIBLE,CW_USEDEFAULT,CW_USEDEFAULT,600,260,nullptr,nullptr,windowClass.hInstance,nullptr);
         require(focusWindow!=nullptr,"create_owned_focus_window");
@@ -374,7 +382,49 @@ static void historyTest(HWND edit){
     require(list()["rows"].empty(),"history_cleanup");
     std::cout<<"PASS hosted clipboard opt-in, no backfill, local capture, no echo and opt-out\n";
 }
-static int editorTest(bool personal){
+static void assistantTest(const OwnedFocusWindow &window){
+    auto field=window.focusEdit,root=window.focusWindow;
+    auto sink=zapquick::endpoint(GetCurrentThreadId());
+    require(sink&&SetPropW(root,L"ZapIME.Test.RestoreFocus",field),"assistant_endpoint");
+    require(SetPropW(field,L"ZapIME.PrivateEdit",reinterpret_cast<HANDLE>(1))!=FALSE,"assistant_private");
+    auto denied=SendMessageW(sink,zapassistant::capture,reinterpret_cast<WPARAM>(field),0);
+    RemovePropW(field,L"ZapIME.PrivateEdit");
+    require(denied==zapassistant::denied,"assistant_deny_private");
+    require(SetWindowTextW(field,L"ASOURCEZ")!=FALSE,"assistant_fixture_text");
+    pumpFor(80);
+    wchar_t exe[MAX_PATH]{};
+    DWORD length=GetModuleFileNameW(nullptr,exe,MAX_PATH);
+    require(length&&length<MAX_PATH,"assistant_probe_path");
+    auto script=fs::path(exe).parent_path().parent_path().parent_path().parent_path()/L"scripts/windows_model_smoke.ps1";
+    require(fs::is_regular_file(script),"assistant_test_driver");
+    auto num=[](HWND h){return std::to_wstring(reinterpret_cast<uintptr_t>(h));};
+    std::wstring cmd=L"pwsh.exe -NoLogo -NoProfile -NonInteractive -File \""+script.wstring()+
+        L"\" -Editor "+num(field)+L" -Frame "+num(root)+L" -Sink "+num(sink)+
+        L" -CaptureMessage "+std::to_wstring(zapassistant::capture)+L" -Owner "+std::to_wstring(GetCurrentProcessId());
+    STARTUPINFOW info{sizeof(info)};
+    info.dwFlags=STARTF_USESTDHANDLES;
+    info.hStdInput=GetStdHandle(STD_INPUT_HANDLE);info.hStdOutput=GetStdHandle(STD_OUTPUT_HANDLE);
+    info.hStdError=GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION process{};
+    require(CreateProcessW(nullptr,cmd.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&info,&process)!=FALSE,
+            "assistant_test_launch");
+    CloseHandle(process.hThread);
+    zapipc::Handle child(process.hProcess);
+    AllowSetForegroundWindow(process.dwProcessId);
+    auto until=GetTickCount64()+38000;
+    while(WaitForSingleObject(child.h,0)==WAIT_TIMEOUT&&GetTickCount64()<until)pumpFor(15);
+    DWORD code=1;
+    require(GetExitCodeProcess(child.h,&code)&&code==0,"assistant_ui_driver");
+    pumpFor(100);
+    DWORD start=0,end=0;
+    SendMessageW(field,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
+    wchar_t actual[128]{};
+    GetWindowTextW(field,actual,128);
+    require(!wcscmp(actual,L"AhereSOURCEafterZ")&&start==5&&end==5,"assistant_body_and_caret");
+    RemovePropW(root,L"ZapIME.Test.RestoreFocus");
+    std::cout<<"PASS W13.2 RichEdit private exclusion, selected span, moved target, append once and caret insert\n";
+}
+static int editorTest(bool personal,bool assistant){
     exercise::isolate();
     HRESULT init=OleInitialize(nullptr);if(FAILED(init))return 1;
     HMODULE lib=LoadLibraryExW(L"msftedit.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -383,7 +433,7 @@ static int editorTest(bool personal){
     bool active=false,restore=false,passed=false,clean=true;
     try{
         require(lib&&layout,"editor_dependencies");
-        if(!personal){
+        if(!personal&&!assistant){
             // Seed before activation so fixture setup cannot contend with the
             // new service's asynchronous learning transaction after selection.
             require(zaplib::root().parent_path().filename()==L"isolated","quick_scope");
@@ -444,7 +494,9 @@ static int editorTest(bool personal){
         std::cout<<"profile_probe loaded="<<(GetModuleHandleW(L"ZapIMETsf.dll")!=nullptr)
                  <<" stage="<<probeStage(L"ZapIME.Stage")
                  <<" launch="<<exercise::prop(window.focusEdit,L"ZapIME.ActivationProbe")<<"\n";
-        if(personal){
+        if(assistant){
+            assistantTest(window);verifyFocus();
+        }else if(personal){
             historyTest(window.focusEdit);
             exercise::run(window.focusEdit,key,pumpFor,body,popup,[&]{return seedClipboard(window.focusEdit);});
         }else{
@@ -976,7 +1028,8 @@ static bool queryFreshProcess(const wchar_t *mode=L"--query-runtime"){
     BOOL created=CreateProcessW(executable,command.data(),nullptr,nullptr,TRUE,0,nullptr,nullptr,&start,&child);
     std::cout<<"profile_probe child_started="<<(created?1:0)<<" error="<<(created?0:GetLastError())<<"\n";if(!created)return false;
     CloseHandle(child.hThread);DWORD exitCode=1;bool finished=false,quit=false;
-    ULONGLONG deadline=GetTickCount64()+((!wcscmp(mode,L"--editor")||!wcscmp(mode,L"--personal-editor")||!wcscmp(mode,L"--browser"))?45000:15000);
+    ULONGLONG deadline=GetTickCount64()+((!wcscmp(mode,L"--editor")||!wcscmp(mode,L"--personal-editor")||
+        !wcscmp(mode,L"--assistant-editor")||!wcscmp(mode,L"--browser"))?45000:15000);
     while(GetTickCount64()<deadline){
         ULONGLONG now=GetTickCount64();if(now>=deadline)break;
         DWORD remaining=static_cast<DWORD>(deadline-now);if(remaining>250)remaining=250;
@@ -1062,14 +1115,15 @@ int main(int argc,char **argv){
         bool verify=browser||(argc==2&&std::string(argv[1])=="--verify");
         bool removed=argc==2&&std::string(argv[1])=="--removed";
         bool personal=argc==2&&std::string(argv[1])=="--personal-editor";
-        bool editor=personal||(argc==2&&std::string(argv[1])=="--editor");
+        bool assistant=argc==2&&std::string(argv[1])=="--assistant-editor";
+        bool editor=personal||assistant||(argc==2&&std::string(argv[1])=="--editor");
         require(argc==1||verify||removed||editor||(argc==2&&(std::string(argv[1])=="--query-only"||std::string(argv[1])=="--query-runtime"||std::string(argv[1])=="--control")),"invalid_probe_arguments");
         environmentSummary();
         if(argc==2&&!verify&&!removed&&!editor&&std::string(argv[1])!="--control")return queryOnly(std::string(argv[1])!="--query-only");
         require(env(L"ZAPIME_EMPTY_ZH_FIXTURE")==env(L"GITHUB_RUN_ID"),"dedicated_empty_zh_fixture_required");
         if(browser)exercise::isolate();
         if(argc==2&&std::string(argv[1])=="--control")return queryOnly(true,true);
-        if(editor)return editorTest(personal);
+        if(editor)return editorTest(personal,assistant);
         HRESULT comHr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);probe.com=SUCCEEDED(comHr);checked("com_init",comHr);
         checked("profiles",CoCreateInstance(CLSID_TF_InputProcessorProfiles,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&probe.profiles)));
         ComPtr<ITfInputProcessorProfiles> parentLanguages;
@@ -1125,10 +1179,12 @@ int main(int argc,char **argv){
             require(queryFreshProcess(L"--verify"),"fresh_process_activation");
             // Exercise the packaged pointer before the upgrade fixture mutates it.
             const bool libraryPassed=queryFreshProcess(L"--personal-editor");
+            const bool assistantPassed=queryFreshProcess(L"--assistant-editor");
             const bool typingPassed=queryFreshProcess(L"--editor");
             const bool browserPassed=queryFreshProcess(L"--browser");
             require(typingPassed,"independent_editor_typing");
             require(libraryPassed,"independent_personal_library");
+            require(assistantPassed,"independent_assistant_editor");
             require(browserPassed,"independent_browser_typing");
         }else{
             probe.beforeLayout=GetKeyboardLayout(0);require(probe.beforeLayout!=nullptr,"verify_layout");

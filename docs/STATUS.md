@@ -3,7 +3,7 @@
 <a id="windows-assistant-chat"></a>
 ## Windows W13.2 对话浮窗 · 2026-12-31 UTC
 
-**直接提问与追问已通过 Windows 隔离验收。选文和插入尚未开放。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163849246796) · [开发包](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/artifacts/18311834581)。未替换本机 W13.1，未验收从 `b2beb3a` 升级，未使用真实账号、密钥或文稿调用模型。
+**直接提问与追问已通过 Windows 隔离验收，选文与插入已接入，待 Windows 验收。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [直接问答验收](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163849246796) · [直接问答开发包](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/artifacts/18311834581)。未替换本机 W13.1，未验收从 `b2beb3a` 升级，未使用真实账号、密钥或文稿调用模型。
 
 **三张高保真效果图已确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。以下为已确认的设计目标。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。
 
@@ -23,7 +23,8 @@
 
 6. `dc81cd5` [首次运行](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163845927941) 在既有个人词库 `lookup` 返回 `storage`，后续报 `own_service_window` 和 `browser_autofocus`。同一提交[重跑通过](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163849246796)，未放宽门禁，首轮故障原因未确定。2026-12-31 07:37 UTC 复核该提交全部五组 Actions 成功。Windows 实测覆盖原生全局组合键、未激活闪电时打开、返回原焦点、正文和剪贴板未变，另有 WinUI 复用窗口、合成回环对话、追问确认前零请求、流式显示及停止后仅保留复制入口。原有 Chrome、Edge、模型管理、输入历史、升级与回退均通过。开发包外层 SHA-256 为 `9eba43be9c115cecb5eacb5544787ea9d7018ef6af36cedf6f3bf7e5b13861f1`。
 7. 本机临时独立浮窗编译时先缺失运行资源和 XAML 元数据，补齐后在随机隔离目录用合成模型验证了提问、追问前核对、流式片段、停止与正常退出。没有替换安装文件或写入剪贴板。未实测真实密钥、拼音组字中的回车、手动复制落地或全部模态对话框。
-8. 接续从 `platforms/windows/ZapIMETsf.cpp` 的 `quickEdit` 看起。原入口只允许折叠光标，没有给独立浮窗提供原文范围及隐私证明。待确认是否调整接入层，当前不读取选中文字，插入始终禁用。后续应核验受保护输入、原选区、焦点变更、只写一次和不确定结果，不以剪贴板或模拟按键替代。
+8. 已获准补齐 Windows 接入层。以 `fe23785` 为起点，唤起时只绑定可核验选区，点击附件后才读选中文字，插入前复核并只消费一次。旧应用仍然可提问和复制，不模拟按键、不借用剪贴板。验收包含普通光标、原选区、敏感输入、目标变化和重复插入保护。
+9. 接入层、宿主与 WinUI 已接通，MSVC 对宿主、接入层和测试编辑器语法检查通过，WinUI 引用编译及 PowerShell、Python 解析通过。现有 Windows 验收增加独立 RichEdit 进程，以临时合成模型核对附件预览、移除、实际请求范围、移位拒绝、原文保留和光标。尚未在本机替换接入层。
 
 | 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |
