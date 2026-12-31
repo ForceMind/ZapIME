@@ -33,6 +33,7 @@ internal static class Program
     private static readonly RenderCallback Render = Update;
     private static DesktopWindowXamlSource? source;
     private static Surface? surface;
+    private static AssistantWindow? assistant;
     internal static nint MainWindow { get; private set; }
     internal static void Trace(string stage, Exception? ex=null)
     {
@@ -49,20 +50,27 @@ internal static class Program
         try
         {
             if(window==0){
+                assistant?.Dispose();assistant=null;
                 surface?.StopModels();surface?.StopJournal();source?.Dispose(); source=null; surface=null;MainWindow=0;return 1;
             }
+            if(width==-2){assistant?.Signal(height);return 1;}
             if(state==0 && width==-1)return surface?.CanLeaveModels(height==0)==false?0:1;
             MainWindow=window;
             if(source==null){
                 Trace("initialize");
                 source=new DesktopWindowXamlSource();
                 source.Initialize(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(window));
-                surface=new Surface(Export<ActionCallback>("ZapFluentAction"));
-                source.Content=surface.Root;
-                surface.Root.Loaded+=(_,_)=>Trace("loaded");
+                if(state==1){
+                    assistant=new AssistantWindow(Export<AssistantWindow.Command>("ZapAssistant"));
+                    source.Content=assistant.Root;
+                }else{
+                    surface=new Surface(Export<ActionCallback>("ZapFluentAction"));
+                    source.Content=surface.Root;
+                    surface.Root.Loaded+=(_,_)=>Trace("loaded");
+                }
             }
             if(width<=0 || height<=0){source.SiteBridge.Hide();return 1;}
-            surface!.Update(Marshal.PtrToStringUTF8(state)!);
+            if(assistant==null)surface!.Update(Marshal.PtrToStringUTF8(state)!);
             source.SiteBridge.MoveAndResize(new RectInt32(0,0,width,height));
             source.SiteBridge.Show();
             return 1;

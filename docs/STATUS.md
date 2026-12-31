@@ -9,7 +9,12 @@
 2. [深色模式下的生成过程](design/windows-assistant-chat/02-stream.png)。原稿保持可见，回答逐步出现，可停止生成。
 3. [核对并插入结果](design/windows-assistant-chat/03-answer.png)。显示原目标，提供复制、继续提问或确认后插到选文后方。目标变化时不写入，不自动替换或发送。
 
-**[25 页可点击交互线稿](design/windows-assistant-chat/interaction/Windows-W13.2-Interaction.pdf) · 交互待确认**。在 PDF 中点按钮、序号、分组或右栏说明查看对应场景。[目录](design/windows-assistant-chat/interaction/01.png)与下方 PNG 为静态预览。示例采用分支跳转，并非真实客户端或可填写的表单。
+**[25 页可点击交互线稿](design/windows-assistant-chat/interaction/Windows-W13.2-Interaction.pdf) · 交互已确认**。在 PDF 中点按钮、序号、分组或右栏说明查看对应场景。[目录](design/windows-assistant-chat/interaction/01.png)与下方 PNG 为静态预览。示例采用分支跳转，并非真实客户端或可填写的表单。
+
+实施基线 `8debbe0`，沿用 [PR #158](https://github.com/ForceMind/ZapIME/pull/158)。先验收本轮发送范围、流式回复、停止和渠道隔离，再接入快捷键、浮窗、选文与结果操作，最后用合成服务和现有 Windows Actions 验收。分阶段记录见下文。
+
+1. .NET 8 本机隔离测试已通过。合成回环服务核对发送内容、指定对话模型、流式回复、上下文、取消和迟到结果、断流保留、切换阻断、响应上限、跳转及错误不重试。原 Windows 加密存储测试通过。未使用真实密钥或个人输入。
+2. 已接入独立 WinUI 浮窗、快捷键与冲突处理、主动发送、范围核对、追问、取消、复制和关闭保护。本机通过 .NET 8 WinUI 引用编译、MSVC 语法检查和 PowerShell 解析。已加入隔离 WinUI 实测脚本。未核验来源时仅提问和复制。选区及原位插入尚待接入，未安装新版。
 
 | 页码 | 场景 | 操作与边界 |
 | --- | --- | --- |

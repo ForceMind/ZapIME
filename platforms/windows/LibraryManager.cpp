@@ -1683,7 +1683,10 @@ class Manager {
         beginSettings(Task::settingsSave,[draft,old=settings.clip,marks=settings.marks]{
             if(draft.clip!=old||draft.marks!=marks){
                 auto reserved=zapjournal::readPolicy().key;
-                if(draft.clip==reserved||draft.marks==reserved)return Json{{"error","occupied"}};
+                auto assistant=zapset::assistantKey();
+                if(draft.clip==reserved||draft.marks==reserved||
+                   (draft.clip!=old&&draft.clip==assistant)||(draft.marks!=marks&&draft.marks==assistant))
+                    return Json{{"error","occupied"}};
             }
             if(draft.clip!=old&&!zapset::available(draft.clip))return Json{{"error","occupied"}};
             return zapset::save(draft);
@@ -3101,6 +3104,10 @@ class Manager {
         if(busy||(settingsPage==accountPage&&((accountBusy&&!accountPassive)||candidateWorking())))return;
         auto request=std::move(pendingEntry);
         SetForegroundWindow(window);
+        if(request->models){
+            if(activeNav!=545)openSettingsPage(3,545);
+            return;
+        }
         if(request->general){
             if(settingsPage!=0)openSettingsPage(0);
             SetFocus(child(window,settingsNav));
@@ -3300,6 +3307,7 @@ public:
         page().query=query.substr(0,256);
         if(session.value("general",false))settingsPage=0;
         if(session.value("history",false)){journalNav=541;settingsPage=3;}
+        if(session.value("models",false)){journalNav=545;settingsPage=3;}
     }
     static inline Manager *owner=nullptr;
     int start(){
@@ -3372,7 +3380,7 @@ int runManager(bool clipboard,const std::wstring &query,const Json &session,HAND
     struct Ole { ~Ole(){OleUninitialize();} } ole;
     try{
         instance::Gate gate;
-        const int result=gate.enter(managerClass,handoff);
+        const int result=gate.enter(managerClass,handoff,session.value("models",false));
         if(result<=0)return result==0?0:1;
         return Manager(clipboard,query,session).start();
     }catch(...){return 1;}

@@ -493,6 +493,18 @@ Json save(DWORD sequence,const fs::path &profile) {
     }catch(...){return {{"error","storage"}};}
 }
 
+// Explicitly copying an answer is a new ordinary clipboard write. Unlike a
+// history replay, it must respect the user's normal recording preference.
+bool copyAnswer(HWND owner,const std::wstring &text){
+    DWORD pid=0;
+    if(!owner||!GetWindowThreadProcessId(owner,&pid)||pid!=GetCurrentProcessId()||
+       text.empty()||text.find(L'\0')!=text.npos||text.size()>32768)return false;
+    GlobalMemory value(text.c_str(),(text.size()+1)*sizeof(wchar_t));
+    if(!value.handle)return false;
+    ClipboardLock lock(owner);
+    return lock.opened&&EmptyClipboard()&&value.transfer(CF_UNICODETEXT);
+}
+
 Json copy(HWND owner,const std::wstring &text) {
     DWORD pid=0;
     if(!owner||!GetWindowThreadProcessId(owner,&pid)||pid!=GetCurrentProcessId()||

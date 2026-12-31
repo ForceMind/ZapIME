@@ -56,7 +56,7 @@ struct Request {
     Json info;
     Handle source;
     std::wstring query;
-    bool clipboard=false,general=false;
+    bool clipboard=false,general=false,models=false;
 };
 // The signal contains only the launcher's short-lived window. Copy the
 // original private mapping and restricted source handle while it waits.
@@ -66,6 +66,10 @@ inline std::unique_ptr<Request> receive(HWND sender){
     auto handle=GetPropW(sender,parcel);
     if(!handle)return {};
     auto request=std::make_unique<Request>();
+    if(handle==reinterpret_cast<HANDLE>(2)){
+        request->models=true;
+        return request;
+    }
     if(handle==reinterpret_cast<HANDLE>(1)){
         request->general=true;
         request->info={{"general",true},{"source",0}};
@@ -98,7 +102,7 @@ class Gate {
 public:
     ~Gate(){if(owner)ReleaseMutex(mutex.h);}
     // 1 creates the UI, 0 handed off, -1 failed without opening a duplicate.
-    int enter(const wchar_t *name,HANDLE handoff){
+    int enter(const wchar_t *name,HANDLE handoff,bool models=false){
         mutex.reset(CreateMutexW(nullptr,FALSE,key().c_str()));
         if(!mutex)return -1;
         const auto end=GetTickCount64()+8000;
@@ -112,7 +116,7 @@ public:
                 HWND sender=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
                 if(!sender)return -1;
                 DWORD_PTR ack=0;
-                if(SetPropW(sender,parcel,handoff?handoff:reinterpret_cast<HANDLE>(1))){
+                if(SetPropW(sender,parcel,handoff?handoff:reinterpret_cast<HANDLE>(models?2ull:1ull))){
                     AllowSetForegroundWindow(GetProcessId(process.h));
                     SendMessageTimeoutW(h,activate,reinterpret_cast<WPARAM>(sender),0,
                                         SMTO_BLOCK|SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,3000,&ack);

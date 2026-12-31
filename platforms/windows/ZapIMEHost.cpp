@@ -19,6 +19,7 @@
 #include <atomic>
 #include <imm.h>
 #include "GlobalQuick.h"
+#include "AssistantWindow.h"
 #pragma comment(lib,"imm32.lib")
 using namespace zapipc;
 namespace fs=std::filesystem;
@@ -470,6 +471,15 @@ public:
 int wmain(int argc,wchar_t **argv){
     try{
         const std::wstring mode=argc>1?argv[1]:L"";
+        if(argc==4&&mode==L"--assistant"){
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            return zapassistant::run(reinterpret_cast<HWND>(std::stoull(argv[2])),reinterpret_cast<HWND>(std::stoull(argv[3])));
+        }
+        if(argc==2&&mode==L"--models"){
+            if(routeManager(false))return 0;
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            return zaplib::runManager(false,L"",{{"models",true},{"source",0}});
+        }
         if(argc==2&&mode==L"--quick-key"){
             if(routeManager(true))return 2;
             ImmDisableIME(static_cast<DWORD>(-1));

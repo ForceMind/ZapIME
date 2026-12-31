@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "FluentHost.h"
+#include "ManagerInstance.h"
+#include "ClipboardHistory.h"
+#include "Settings.h"
+#include <dwmapi.h>
+#pragma comment(lib,"dwmapi.lib")
+
+// A short-lived, single-instance WinUI island in its own verified host.
+// Neither the resident hotkey worker nor a TSF client loads the model vault.
+namespace zapassistant {
+using zapipc::Handle;
+using zapipc::Json;
+constexpr wchar_t windowClass[]=L"ZapIME.Assistant";
+constexpr UINT finish=WM_APP+212, resize=WM_APP+213, wake=WM_APP+214;
+inline HWND window=nullptr;
+inline HWND origin=nullptr,field=nullptr;
+inline bool blocked=false,initialized=false,expanded=false;
+inline int theme=0;
+inline bool focused(){
+    GUITHREADINFO gui{sizeof(gui)};
+    return origin&&field&&GetForegroundWindow()==origin&&GetAncestor(field,GA_ROOT)==origin&&
+        GetGUIThreadInfo(0,&gui)&&gui.hwndFocus==field&&!gui.hwndCapture&&!gui.hwndMenuOwner;
+}
+inline void inspect(){
+    if(!focused())return;
+    blocked=GetPropW(field,L"ZapIME.PrivateEdit")!=nullptr;
+    wchar_t type[80]{};
+    if(!GetClassNameW(field,type,80))return;
+    if(!_wcsicmp(type,L"Edit")||!_wcsnicmp(type,L"RichEdit",8)||!_wcsnicmp(type,L"WindowsForms10.EDIT.",20)){
+        DWORD_PTR mask=0;
+        if((GetWindowLongPtrW(field,GWL_STYLE)&ES_PASSWORD)||
+           !SendMessageTimeoutW(field,EM_GETPASSWORDCHAR,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,150,&mask)||mask)
+            blocked=true;
+    }
+}
+inline void fit(bool first){
+    RECT from{};GetWindowRect(first?origin:window,&from);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromWindow(first?origin:window,MONITOR_DEFAULTTONEAREST),&mi);
+    auto work=mi.rcWork;
+    auto dpi=GetDpiForWindow(window);
+    auto px=[dpi](int value){return MulDiv(value,dpi,96);};
+    int width=std::min<int>(work.right-work.left,px(664));
+    int height=std::min<int>(work.bottom-work.top,px(expanded?590:452));
+    auto x=first?work.right-width-px(48):from.left;
+    auto y=first?work.top+(work.bottom-work.top-height)/2:from.top+(from.bottom-from.top-height)/2;
+    SetWindowPos(window,nullptr,std::clamp<LONG>(x,work.left,work.right-width),
+        std::clamp<LONG>(y,work.top,work.bottom-height),width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+}
+inline void render(){
+    RECT bounds{};GetClientRect(window,&bounds);
+    if(!zaplib::fluent::publish(window,bounds.right,bounds.bottom,reinterpret_cast<const char*>(1)))
+        PostMessageW(window,finish,0,0);
+}
+inline LRESULT CALLBACK proc(HWND h,UINT message,WPARAM w,LPARAM l){
+    if(message==WM_DESTROY){PostQuitMessage(0);return 0;}
+    if(!initialized)return DefWindowProcW(h,message,w,l);
+    switch(message){
+    case WM_CLOSE:zaplib::fluent::publish(h,-2,1,nullptr);return 0;
+    case WM_SIZE:render();return 0;
+    case WM_DPICHANGED:{
+        auto pos=reinterpret_cast<RECT*>(l);
+        SetWindowPos(h,nullptr,pos->left,pos->top,pos->right-pos->left,pos->bottom-pos->top,SWP_NOZORDER|SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_ACTIVATE:
+        if(LOWORD(w)!=WA_INACTIVE)PostMessageW(h,wake,0,0);
+        break;
+    case wake:zaplib::fluent::publish(h,-2,2,nullptr);return 0;
+    case resize:if(expanded!=(w!=0)){expanded=w!=0;fit(false);}return 0;
+    case finish:{
+        initialized=false;
+        bool restore=w&&origin&&IsWindow(origin)&&GetForegroundWindow()==window;
+        zaplib::fluent::publish(nullptr,0,0,nullptr);
+        if(restore)SetForegroundWindow(origin);
+        DestroyWindow(h);return 0;
+    }
+    }
+    return DefWindowProcW(h,message,w,l);
+}
+inline int loop(zaplib::fluent::Publish){
+    WNDCLASSW c{};c.hInstance=GetModuleHandleW(nullptr);c.lpfnWndProc=proc;c.lpszClassName=windowClass;
+    c.hIcon=LoadIconW(c.hInstance,MAKEINTRESOURCEW(101));c.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    if(!RegisterClassW(&c))return 1;
+    RECT start{};GetWindowRect(origin,&start);
+    window=CreateWindowExW(WS_EX_CONTROLPARENT|WS_EX_TOOLWINDOW,windowClass,L"闪电助手",
+        WS_POPUP|WS_CLIPCHILDREN,start.left,start.top,1,1,nullptr,nullptr,c.hInstance,nullptr);
+    if(!window)return 1;
+    // Also excludes assistant prompts from the input journal and learning.
+    if(!SetPropW(window,zaplib::instance::ready,reinterpret_cast<HANDLE>(1)))return 1;
+    int round=2;DwmSetWindowAttribute(window,DWMWA_WINDOW_CORNER_PREFERENCE,&round,sizeof(round));
+    fit(true);render();initialized=true;
+    ShowWindow(window,SW_SHOWNORMAL);SetForegroundWindow(window);
+    MSG msg{};BOOL ok;
+    while((ok=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
+    return ok<0?1:0;
+}
+inline int run(HWND root,HWND editor){
+    if(zapipc::routeManager(false)||!zaplib::history::availableDesktop())return 2;
+    Handle gate(CreateMutexW(nullptr,FALSE,L"Local\\ZapIME.Assistant.Window.v1"));
+    if(!gate)return 2;
+    auto until=GetTickCount64()+5000;
+    for(;;){
+        auto state=WaitForSingleObject(gate.h,0);
+        if(state==WAIT_OBJECT_0||state==WAIT_ABANDONED)break;
+        if(state!=WAIT_TIMEOUT||GetTickCount64()>=until)return 2;
+        HWND other=FindWindowW(windowClass,nullptr);
+        Handle process;
+        if(other&&zaplib::instance::peer(other,process,0)){
+            AllowSetForegroundWindow(GetProcessId(process.h));
+            SetForegroundWindow(other);PostMessageW(other,wake,0,0);
+            return 0;
+        }
+        Sleep(30);
+    }
+    if(FAILED(OleInitialize(nullptr)))return 1;
+    struct End{~End(){OleUninitialize();}} cleanup;
+    origin=root;field=editor;
+    if((root||editor)&&root!=GetForegroundWindow())return 2;
+    auto prefs=zapset::load();
+    if(!prefs.contains("error"))theme=prefs.value("theme",0);
+    inspect();
+    return zaplib::fluent::launch(loop);
+}
+inline Json action(int id,const wchar_t *value){
+    switch(id){
+    case 0:return {{"theme",theme},{"key",zaplib::utf8(zapset::keyName(zapset::assistantKey()))},
+                   {"blocked",blocked},{"target",""},{"selection",false}};
+    case 1:PostMessageW(window,finish,1,0);return true;
+    case 2:PostMessageW(window,resize,value&&*value,0);return true;
+    case 3:{
+        auto image=zaplib::instance::image(GetCurrentProcess());
+        auto cmd=L"\""+image+L"\" --models";
+        STARTUPINFOW info{sizeof(info)};PROCESS_INFORMATION p{};
+        if(!CreateProcessW(image.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
+            std::filesystem::path(image).parent_path().c_str(),&info,&p))return false;
+        AllowSetForegroundWindow(p.dwProcessId);CloseHandle(p.hThread);CloseHandle(p.hProcess);return true;
+    }
+    case 4:
+        if(value&&!blocked&&zaplib::history::availableDesktop())return zaplib::history::copyAnswer(window,value);
+        return false;
+    default:return false;
+    }
+}
+}
+extern "C" __declspec(dllexport) char* __cdecl ZapAssistant(int id,const wchar_t *value){
+    try{
+        auto bytes=zapassistant::action(id,value).dump();
+        auto buf=static_cast<char*>(CoTaskMemAlloc(bytes.size()+1));
+        if(buf)memcpy(buf,bytes.c_str(),bytes.size()+1);
+        return buf;
+    }catch(...){return nullptr;}
+}

@@ -287,7 +287,8 @@ Json perform(Store &s,const Json &in,const std::string &op,Tick at){
         require(next.rev==p.rev,"changed");
         if(next.key!=p.key||(!p.history&&next.history)){
             auto prefs=zapset::load();
-            require(!prefs.contains("error")&&prefs.at("clip")!=next.key&&prefs.at("marks")!=next.key,"conflict");
+            require(!prefs.contains("error")&&prefs.at("clip")!=next.key&&prefs.at("marks")!=next.key&&
+                    (next.key==p.key||next.key!=zapset::assistantKey()),"conflict");
             if(next.history&&next.key!=p.key)require(zapset::available(next.key),"conflict");
         }
         if(next.hours<p.hours){

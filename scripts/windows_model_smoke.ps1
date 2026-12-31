@@ -47,7 +47,7 @@ function Set-ModelValue([string]$id,[string]$value) {
     Wait-ModelWindow { (Find-ModelElement $id) -ne $null } $id
     (Find-ModelElement $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($value)
 }
-function Send-ModelFixture([string]$request,[string]$json) {
+function Send-ModelFixture([string]$request,[string]$json,[switch]$Conversation) {
     Wait-ModelWindow { $listener.Pending() } $request
     $client=$listener.AcceptTcpClient()
     try {
@@ -66,14 +66,86 @@ function Send-ModelFixture([string]$request,[string]$json) {
             if ($r.ReadBlock($buffer,0,$length) -ne $length) {throw 'Incomplete sample'}
             $msg=ConvertFrom-Json -InputObject (-join $buffer)
             if ($msg.model -ne 'synthetic' -or $msg.messages.Count -ne 1) {throw 'Unexpected model'}
+            if ($Conversation -and (!$msg.stream -or $msg.messages[0].content -cne 'synthetic question')) {throw 'Unexpected assistant payload'}
         }
         $bytes=[Text.Encoding]::UTF8.GetBytes($json)
+        $type=if($Conversation){'text/event-stream'}else{'application/json'}
         $header=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK" + [Environment]::NewLine +
-            "Connection: close" + [Environment]::NewLine + "Content-Type: application/json" + [Environment]::NewLine +
+            "Connection: close" + [Environment]::NewLine + "Content-Type: $type" + [Environment]::NewLine +
             "Content-Length: " + $bytes.Length + [Environment]::NewLine + [Environment]::NewLine)
         $stream.Write($header,0,$header.Length)
         $stream.Write($bytes,0,$bytes.Length)
     } finally { $client.Dispose() }
+}
+function Test-AssistantWindow {
+    $launch=[Diagnostics.ProcessStartInfo]::new($image,'--assistant 0 0')
+    $launch.WorkingDirectory=$stage
+    $launch.UseShellExecute=$false
+    $launch.Environment['ZAPIME_TEST_LIBRARY_ID']=$label
+    $proc=[Diagnostics.Process]::Start($launch)
+    $peer=$null
+    try {
+        Wait-ModelWindow { [ModelWindow]::FindWindow('ZapIME.Assistant','闪电助手') -ne 0 } 'assistant launch'
+        $h=[ModelWindow]::FindWindow('ZapIME.Assistant','闪电助手')
+        $pidOfAssistant=0
+        [void][ModelWindow]::GetWindowThreadProcessId($h,[ref]$pidOfAssistant)
+        if($pidOfAssistant -ne $proc.Id){throw 'Unexpected assistant owner'}
+        $view=[Windows.Automation.AutomationElement]::FromHandle($h)
+        Wait-ModelWindow { (Find-ModelElement 'ChatScope') -and (Find-ModelElement 'ChatQuestion') } 'assistant composer'
+        if($listener.Pending() -or (Find-ModelElement 'ChatAttach') -or (Find-ModelElement 'ChatSend').Current.IsEnabled){
+            throw 'Unexpected request, attachment or submit at launch'
+        }
+        Set-ModelValue 'ChatQuestion' 'synthetic question'
+        Wait-ModelWindow { (Find-ModelElement 'ChatSend').Current.IsEnabled } 'ready to send'
+        $repeat=[Diagnostics.Process]::Start($launch)
+        if(!$repeat.WaitForExit(7000) -or $repeat.ExitCode -ne 0 -or $listener.Pending()){
+            throw 'Repeated launch must only wake the current assistant'
+        }
+        Invoke-ModelButton 'ChatSend'
+        Send-ModelFixture 'POST /v1/chat/completions' "data: {""choices"":[{""delta"":{""content"":""synthetic answer""},""finish_reason"":""stop""}]}`r`n`r`ndata: [DONE]`r`n`r`n" -Conversation
+        Wait-ModelWindow { (Find-ModelElement 'ChatCopy') -and (Find-ModelElement 'ChatInsert') } 'answer actions'
+        if((Find-ModelElement 'ChatInsert').Current.IsEnabled -or $listener.Pending()){throw 'Unverified insert or replay'}
+        Set-ModelValue 'ChatQuestion' 'follow up'
+        Invoke-ModelButton 'ChatSend'
+        Wait-ModelWindow { (Find-ModelElement 'ChatReview') -ne $null } 'follow up preview'
+        if($listener.Pending()){throw 'Follow up sent before confirmation'}
+        $confirm=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'发送追问')
+        $buttons=[Windows.Automation.AndCondition]::new($confirm,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button))
+        $review=Find-ModelElement 'ChatReview'
+        $review.FindFirst([Windows.Automation.TreeScope]::Descendants,$buttons).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Wait-ModelWindow { $listener.Pending() } 'follow up received'
+        $peer=$listener.AcceptTcpClient()
+        $peer.ReceiveTimeout=4000
+        $io=$peer.GetStream()
+        $reader=[IO.StreamReader]::new($io,[Text.Encoding]::ASCII)
+        if($reader.ReadLine() -cne 'POST /v1/chat/completions HTTP/1.1'){throw 'Unexpected follow up path'}
+        $len=0
+        while($line=$reader.ReadLine()){
+            if($line -match '^Content-Length: (\d+)$'){$len=[int]$Matches[1]}
+            if($line -match '^Authorization:'){throw 'Unexpected credential'}
+        }
+        if($len -le 0 -or $len -gt 2048){throw 'Invalid follow up length'}
+        $payload=[char[]]::new($len)
+        if($reader.ReadBlock($payload,0,$len) -ne $len){throw 'Missing follow up body'}
+        $request=ConvertFrom-Json -InputObject (-join $payload)
+        if(!$request.stream -or $request.messages.Count -ne 3 -or $request.messages[2].content -cne 'follow up' -or
+            $request.messages[0].content -cne 'synthetic question' -or $request.messages[1].content -cne 'synthetic answer'){
+            throw 'Wrong follow up scope'
+        }
+        $chunk=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: text/event-stream`r`nConnection: close`r`n`r`ndata: {""choices"":[{""delta"":{""content"":""partial""}}]}`r`n`r`n")
+        $io.Write($chunk,0,$chunk.Length)
+        Wait-ModelWindow { (Find-ModelElement 'ChatLive').Current.Name -eq 'partial' } 'live partial text'
+        Invoke-ModelButton 'ChatStop'
+        Wait-ModelWindow { (Find-ModelElement 'ChatEdit') -ne $null } 'stopped'
+        if((Find-ModelElement 'ChatInsert') -or !(Find-ModelElement 'ChatCopy') -or $listener.Pending()){throw 'Unexpected partial actions'}
+        Invoke-ModelButton 'ChatClose'
+        if(!$proc.WaitForExit(7000) -or $proc.ExitCode -ne 0){throw 'Assistant shutdown'}
+        Write-Output 'PASS W13.2 WinUI single assistant, explicit send, follow-up preview, live stream, stop, partial copy only and close'
+    } finally {
+        if($peer){$peer.Dispose()}
+        if(!$proc.HasExited){[void]$proc.CloseMainWindow()}
+    }
 }
 function Wait-ModelSelection([int]$expected,[string]$step) {
     Wait-ModelWindow {
@@ -125,6 +197,7 @@ try {
     Invoke-ModelButton 'ModelSave'
     Test-ModelOverview
     if (!(Test-Path -LiteralPath "$scope/windows/models.dat")) {throw 'Missing isolated encrypted channel'}
+    Test-AssistantWindow
     Invoke-ModelButton 'zap301'
     Wait-ModelWindow { [ModelWindow]::GetProp($window,'ZapIME.FluentReady') -eq 301 } 'return to settings'
     Invoke-ModelButton 'zap545'

@@ -9,5 +9,6 @@
     <Compile Include="../../fluent/ModelCatalog.cs" />
     <Compile Include="../../fluent/ModelVault.cs" />
     <Compile Include="../../fluent/ModelConnection.cs" />
+    <Compile Include="../../fluent/AssistantChat.cs" />
   </ItemGroup>
 </Project>
