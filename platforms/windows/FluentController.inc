@@ -57,6 +57,10 @@
         if(settingsPage==2){
             zapipc::Handle conflict(OpenEventW(SYNCHRONIZE,FALSE,zapset::shortcutConflict));
             vm["shortcutConflict"]=conflict&&WaitForSingleObject(conflict.h,0)==WAIT_OBJECT_0;
+            zapipc::Handle assistant(OpenEventW(SYNCHRONIZE,FALSE,zapset::assistantConflict));
+            vm["assistantConflict"]=assistant&&WaitForSingleObject(assistant.h,0)==WAIT_OBJECT_0;
+            vm["assistantKey"]=zapset::assistantKey();
+            vm["historyKey"]=historyKey;
         }
         if(settingsPage<0&&!clip){
             vm["library"]={{"profileEpoch",profileEpoch},{"rows",ready?records:Json::array()},
@@ -89,6 +93,24 @@
             return;
         }
         if(dialog||!IsWindowEnabled(window))return;
+        if(id==547){
+            if(value&&*value)SetPropW(window,L"ZapIME.RecordShortcut",reinterpret_cast<HANDLE>(1));
+            else RemovePropW(window,L"ZapIME.RecordShortcut");
+            return;
+        }
+        if(id==548&&settingsPage==2&&value){
+            auto code=_wtoi(value);
+            DWORD_PTR result=0;
+            auto worker=FindWindowExW(HWND_MESSAGE,nullptr,zapset::assistantWorker,nullptr);
+            zapipc::Handle process;
+            if(!zapset::validChord(code))settingsNotice=L"组合键不可用，请重新录入。";
+            else if(!worker||!instance::peer(worker,process,0)||
+                !SendMessageTimeoutW(worker,zapset::assignAssistant,reinterpret_cast<WPARAM>(window),code,
+                                     SMTO_ABORTIFHUNG|SMTO_BLOCK,1500,&result)||!result)
+                settingsNotice=L"未确认快捷键已保存，请检查快捷键服务。";
+            else settingsNotice=result==1?L"已保存":L"组合键被占用或无法保存，原快捷键已保留。";
+            renderStatus(true);publishLater();return;
+        }
         if(id==546&&activeNav==545){
             PostMessageW(window,WM_CLOSE,0,0);return;
         }

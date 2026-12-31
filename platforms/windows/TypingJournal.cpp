@@ -287,7 +287,8 @@ Json perform(Store &s,const Json &in,const std::string &op,Tick at){
         require(next.rev==p.rev,"changed");
         if(next.key!=p.key||(!p.history&&next.history)){
             auto prefs=zapset::load();
-            require(!prefs.contains("error")&&prefs.at("clip")!=next.key&&prefs.at("marks")!=next.key,"conflict");
+            require(!prefs.contains("error")&&prefs.at("clip")!=next.key&&prefs.at("marks")!=next.key&&
+                    (next.key==p.key||next.key!=zapset::assistantKey()),"conflict");
             if(next.history&&next.key!=p.key)require(zapset::available(next.key),"conflict");
         }
         if(next.hours<p.hours){
@@ -371,6 +372,10 @@ Json request(const Json &in,Tick at) noexcept {
     try{
         const auto name=in.at("op").get<std::string>();
         const bool writing=name!="policy"&&name!="list"&&name!="stats"&&name!="select";
+        // Reject a first-time collision before SQLite creates an empty file.
+        // The transaction below also checks the live binding on every change.
+        if(name=="configure"&&!existsFile(location()/L"journal.db"))
+            require(validated(in.at("policy")).key!=zapset::assistantKey(),"conflict");
         Store db(writing,name=="configure");
         if(!db.db&&writing&&name!="expiry")return {{"error","changed"}};
         if(!db.db&&name=="select")return {{"error","changed"}};

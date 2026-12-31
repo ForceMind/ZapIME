@@ -81,6 +81,18 @@ namespace ZapIME
             CheckPointerSet("c31047d", "e842420a5b87388c9b576a73fb6880af2774e75ce45bbe76f3e84f9abc26ef95",
                 "5e09d674e7edb4855245d3b1aad3c98faac9e21327e80331141faf4750441efa", handoff,
                 "2f77ea5f211cf223ad49f09f95898fac850983598c31975975bfbbd2e82a5e50");
+            CheckPointerSet("db7de90", "44b31d22106e93abd8716f508141ed5f0f60d273038ed8d248c3c3a8bbbb096b",
+                "57c5e0ccff9ba0f3c3c99e3cfba882ff5b2e5c2f4b4088bcf5e8392144391c93",
+                "5e09d674e7edb4855245d3b1aad3c98faac9e21327e80331141faf4750441efa",
+                "61e8a44e67d00004941a3f74dd86d17b87e5f53d8808bbb9f0a9369ec2c08351");
+            CheckPointerSet("b2beb3a", "6dffdb94c9c873633e1c72dd78411ea74e4a2de0710c970e16e79327241580cd",
+                "9b06a928bad0daf5c7bc3a3ada0fc2d32f0a3d11948dd37148ff214ff4fd58ad",
+                "57c5e0ccff9ba0f3c3c99e3cfba882ff5b2e5c2f4b4088bcf5e8392144391c93",
+                "e89f81536aa4b0569fe6589cad4e579bb9e9d08b2f15e747a56ebb24d33d3831");
+            CheckPointerSet("87fe635", "3ff0aa9918da9485058c8515c9f33d46a3b186eac275a8700b3679de9579a512",
+                "32d189b76fe01c5d07801ad1a595ce4fe5e7e79b7e0f5d46a78eb0a209369c25",
+                "9b06a928bad0daf5c7bc3a3ada0fc2d32f0a3d11948dd37148ff214ff4fd58ad",
+                "f21aed6321d1d2b738fcb7968cc5594822fac83e2174f7eac70d5f9d7afbf115");
         }
         static void CheckPointerSet(string active, string original, string primary, string fallback, string packagedFallback)
         {
@@ -90,7 +102,7 @@ namespace ZapIME
             Directory.CreateDirectory(root);
             try
             {
-                foreach (string id in new[] { "c31047d", "bf356f2", "1234567", "8f5ec8e", "e408dd2", "28e488b", "8fca44f",
+                foreach (string id in new[] { "87fe635", "b2beb3a", "db7de90", "c31047d", "bf356f2", "1234567", "8f5ec8e", "e408dd2", "28e488b", "8fca44f",
                                               "83f7078", "d8f40bd", "0d75ef6", "8e6ee92", "365f558", "0449a64", "3d23ff0" })
                 {
                     string dir = Directory.CreateDirectory(Path.Combine(root, id)).FullName;
@@ -98,11 +110,15 @@ namespace ZapIME
                     try
                     {
                         File.WriteAllText(path, pair);
-                        Require(Installation.VerifiedPriorPointer(dir, original, active) ==
-                            (id != active && id != "1234567" && id != "c31047d"), "retained bridge membership " + id);
-                        Require(!Installation.VerifiedPriorPointer(dir, original, null) &&
-                            !Installation.VerifiedPriorPointer(dir, original, active == "c31047d" ? "bf356f2" : "c31047d") &&
-                            !Installation.VerifiedPriorPointer(dir, original, "8f5ec8e"), "wrong bridge owner");
+                        bool retained = id != active && id != "1234567" && id != "87fe635" &&
+                            (id != "b2beb3a" || active == "87fe635") &&
+                            (id != "db7de90" || active == "b2beb3a" || active == "87fe635") &&
+                            (id != "c31047d" || active == "db7de90" || active == "b2beb3a" || active == "87fe635");
+                        Require(Installation.VerifiedPriorPointer(dir, original, active) == retained,
+                            "retained bridge membership " + id);
+                        foreach (string owner in new[] { null, "8f5ec8e", "bf356f2", "c31047d", "db7de90", "b2beb3a", "87fe635" })
+                            if (owner != active)
+                                Require(!Installation.VerifiedPriorPointer(dir, original, owner), "wrong bridge owner");
                         foreach (string bad in new[] { fallback + "\n" + primary, pair + "\n",
                                 primary + "\n" + new string('a', 64), packaged })
                         {
@@ -248,9 +264,14 @@ namespace ZapIME
         [DllImport("user32.dll", CharSet=CharSet.Unicode)]
         static extern IntPtr FindWindow(string cls,string name);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string name);
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessageTimeoutW(IntPtr h,uint message,IntPtr w,IntPtr l,uint flags,uint ms,out UIntPtr result);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
         static extern IntPtr GetProp(IntPtr h,string key);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h,uint message,IntPtr w,IntPtr l);
         [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
         static void Stroke(byte vk,bool up) { keybd_event(vk,0,up?2u:0u,UIntPtr.Zero); }
         static int RecallStage()
@@ -268,6 +289,18 @@ namespace ZapIME
             } while(clock.ElapsedMilliseconds < 6000);
             throw new Exception("global recall " + label + " stage=" + RecallStage());
         }
+        // The login entry launches the hotkey worker independently of history.
+        // History exit does not imply that the hotkey loop is pumping messages.
+        static bool QuickWorkerReady()
+        {
+            IntPtr receiver=FindWindowEx(new IntPtr(-3),IntPtr.Zero,"ZapIME.Assistant.Key",null);
+            UIntPtr result;
+            if(receiver==IntPtr.Zero || SendMessageTimeoutW(receiver,0,IntPtr.Zero,IntPtr.Zero,2,150,out result)==IntPtr.Zero)
+                return false;
+            System.Threading.EventWaitHandle conflict;
+            if(!System.Threading.EventWaitHandle.TryOpenExisting(@"Local\ZapIME.Quick.Conflict.v1",out conflict))return false;
+            using(conflict)return !conflict.WaitOne(0);
+        }
         static void QuickRecall()
         {
             using(var form=new System.Windows.Forms.Form())
@@ -281,7 +314,18 @@ namespace ZapIME
                 form.Activate();
                 box.Focus();
                 box.Select(1,0);
-                PumpUntil(()=>box.Focused && GetForegroundWindow()==form.Handle,"editor focus");
+                PumpUntil(QuickWorkerReady,"hotkey worker ready");
+                var stable=Stopwatch.StartNew();
+                PumpUntil(delegate {
+                    if(!box.Focused || GetForegroundWindow()!=form.Handle || box.Capture ||
+                       box.SelectionStart!=1 || box.SelectionLength!=0 ||
+                       System.Windows.Forms.Control.ModifierKeys!=System.Windows.Forms.Keys.None)
+                    {
+                        stable.Restart();
+                        return false;
+                    }
+                    return stable.ElapsedMilliseconds>=100;
+                },"stable editor focus and caret");
                 Console.WriteLine("global_recall step=synthetic_editor");
                 Action chord=delegate {
                     Require(box.Focused && GetForegroundWindow()==form.Handle,"synthetic editor only");
@@ -316,6 +360,23 @@ namespace ZapIME
                         GetProp(h,"ZapIME.ClipboardRows")==IntPtr.Zero && GetProp(h,"ZapIME.ClipboardPreview")==IntPtr.Zero;
                 },"password field refused before list");
                 Require(System.Windows.Forms.Clipboard.GetText()=="关闭后的合成文字","system clipboard unchanged");
+                box.PasswordChar='\0';
+                box.Select(1,0);
+                string original=box.Text;
+                PumpUntil(()=>box.Focused && GetForegroundWindow()==form.Handle,"assistant editor focus");
+                Stroke(0xA2,false);Stroke(0xA0,false);Stroke(0x4A,false);
+                Stroke(0x4A,true);Stroke(0xA0,true);Stroke(0xA2,true);
+                PumpUntil(delegate {
+                    var h=FindWindow("ZapIME.Assistant","闪电助手");
+                    return h!=IntPtr.Zero && GetForegroundWindow()==h;
+                },"global assistant without TIP");
+                var assistant=FindWindow("ZapIME.Assistant","闪电助手");
+                Require(PostMessageW(assistant,0x10,IntPtr.Zero,IntPtr.Zero),"close blank assistant");
+                PumpUntil(()=>FindWindow("ZapIME.Assistant","闪电助手")==IntPtr.Zero && box.Focused,
+                    "assistant returns to original editor");
+                Require(box.Text==original && System.Windows.Forms.Clipboard.GetText()=="关闭后的合成文字",
+                    "assistant opening did not change text or clipboard");
+                Console.WriteLine("PASS W13.2 global assistant chord without TIP, no mutation and focus return");
                 form.Close();
             }
             Console.WriteLine("PASS global shortcut without TIP or recording, full preview, stale caret, direct insert, unchanged clipboard");

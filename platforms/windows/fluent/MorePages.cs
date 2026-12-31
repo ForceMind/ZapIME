@@ -155,6 +155,11 @@ internal sealed partial class Surface
             "在可验证的输入框中使用，无需开启自动记录")));
         page.Children.Add(PgDerived(()=>Flag(view,"shortcutConflict")?
             "快捷键已被占用。请选择另一组按键，或释放占用后等待重新连接。":"",14,false,PgFailure));
+        page.Children.Add(PgLabel("闪电助手",17,true));
+        page.Children.Add(RowGroup(Pair(PgDerived(()=>Num(view,"assistantKey")==0?"未读取到组合键":
+            ChordName(Num(view,"assistantKey")),16,true),ButtonOf("更改",AssistantShortcut))));
+        page.Children.Add(PgDerived(()=>Flag(view,"assistantConflict")?
+            "闪电助手快捷键被占用，请更改组合键。":"",14,false,PgFailure));
         page.Children.Add(PgLabel("候选操作",17,true));
         page.Children.Add(RowGroup(PgSettingRow("找回输入",ButtonOf("设置快捷键",()=>Send(544)),
             "默认 Ctrl + Shift + H，开启输入防丢后生效")));
@@ -162,6 +167,42 @@ internal sealed partial class Surface
             PgSettingRow("展开与选词",PgLabel("↑ ↓   和   数字键",15,false,PgAccent),"数字跟随高亮行")));
         SaveHint(page);
         return page;
+    }
+    internal Action<int>? RecordedShortcut {get;private set;}
+    private async void AssistantShortcut()
+    {
+        int key=Num(view,"assistantKey");
+        var content=Stack(14);
+        var label=Text(key==0?"请按下组合键":ChordName(key),19,Blue,true);
+        var note=Text("请按下新的组合键，按 Esc 取消。",14,Gray);
+        var dialog=new ContentDialog{Title="更改闪电助手快捷键",Content=content,XamlRoot=Root.XamlRoot,
+            PrimaryButtonText="保存",CloseButtonText="取消",IsPrimaryButtonEnabled=false};
+        void Choose(int code){
+            key=code;label.Text=ChordName(key);
+            bool history=key==Num(view,"historyKey");
+            bool conflict=history||key==Num(PgSettings,"clip")||key==Num(PgSettings,"marks");
+            dialog.IsPrimaryButtonEnabled=!conflict;
+            note.Text=history?"此组合键已用于找回输入。请改用其他组合键。":
+                conflict?"已用于剪贴板或标点切换，请更换组合键。":"保存时检查系统和找回输入快捷键，冲突时保留原设置。";
+        }
+        content.Children.Add(label);content.Children.Add(note);
+        content.Children.Add(ButtonOf("恢复建议组合键",()=>Choose(0x300+'J')));
+        static bool Down(VirtualKey k)=>Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(k)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        dialog.PreviewKeyDown+=(_,e)=>{
+            if(e.Key is VirtualKey.Escape or VirtualKey.Tab or VirtualKey.Enter or VirtualKey.Space)return;
+            e.Handled=true;
+            int k=(int)e.Key;
+            if(k is 16 or 17 or 18 or >=160 and <=165)return;
+            if(k>255||Down(VirtualKey.LeftWindows)||Down(VirtualKey.RightWindows)||Down(VirtualKey.RightMenu)){
+                dialog.IsPrimaryButtonEnabled=false;note.Text="请避开系统保留键。";return;
+            }
+            Choose(k|(Down(VirtualKey.Control)?256:0)|(Down(VirtualKey.Shift)?512:0)|(Down(VirtualKey.Menu)?1024:0));
+        };
+        RecordedShortcut=Choose;Send(547,"record");
+        try{if(await dialog.ShowAsync()==ContentDialogResult.Primary)Send(548,key.ToString());}
+        catch(Exception ex){Program.Trace("assistant shortcut",ex);}
+        finally{RecordedShortcut=null;Send(547);}
     }
 
     private FrameworkElement Privacy()

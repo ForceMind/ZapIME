@@ -56,17 +56,21 @@ public:
     explicit Binding(int range=0):slot(range),base(range){}
     ~Binding(){if(bound)UnregisterHotKey(nullptr,slot);}
     int code()const{return bound;}
-    bool update(int desired){
+    bool update(int desired,bool (*commit)(int)=nullptr){
         if(!desired||(!base&&legacyForeground())){
             if(bound&&!UnregisterHotKey(nullptr,slot))return false;
             bound=0;
             return true;
         }
-        if(!desired||desired==bound)return true;
+        if(desired==bound)return !commit||commit(desired);
         // Rotate the ID also on reacquisition, so a queued WM_HOTKEY from
         // the prior owner cannot be delivered to a newly focused editor.
         const int next=base+(slot-base)%0x3fff+1;
         if(!RegisterHotKey(nullptr,next,zapset::modifiers(desired),desired&255))return false;
+        if(commit&&!commit(desired)){
+            UnregisterHotKey(nullptr,next);
+            return false;
+        }
         if(bound&&!UnregisterHotKey(nullptr,slot)){
             UnregisterHotKey(nullptr,next);
             return false;

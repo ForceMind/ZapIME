@@ -225,7 +225,8 @@ struct Dialog {
         const wchar_t *hint = L"按 Esc 可取消修改。";
         if(check == Check::valid) hint = L"可以保存这组快捷键。";
         if(check == Check::reserved) hint = L"这组按键不能使用，请换一组。";
-        if(check == Check::occupied) hint = L"组合键已被占用，请换一组。原快捷键仍可用。";
+        if(check == Check::occupied) hint = key==assistantKey()?L"已用于「闪电助手」，请换一组。":
+            L"组合键已被占用，请换一组。原快捷键仍可用。";
         if(check == Check::conflict) {
             hint = field == Field::marks ? L"已用于「打开快捷浮窗」，请换一组。"
                                          : L"已用于「切换中英文标点」，请换一组。";
@@ -250,7 +251,7 @@ struct Dialog {
         const int value = chord(key);
         if(!validChord(value)) setRecorderStatus(Check::reserved);
         else if(value == other) setRecorderStatus(Check::conflict,value);
-        else if(field==Field::clip && value!=original && !zapset::available(value))
+        else if(value!=original&&(value==assistantKey()||(field==Field::clip&&!zapset::available(value))))
             setRecorderStatus(Check::occupied,value);
         else setRecorderStatus(Check::valid,value);
     }
@@ -259,6 +260,10 @@ struct Dialog {
                                         UINT_PTR,DWORD_PTR data) {
         auto &dialog = *reinterpret_cast<Dialog *>(data);
         switch(msg) {
+        case zapset::recordedAssistant:
+            if(child==GetFocus()&&key==static_cast<WPARAM>(assistantKey()))
+                dialog.setRecorderStatus(Check::occupied,static_cast<int>(key));
+            return 0;
         case WM_GETDLGCODE:
             // Keep Tab available for ordinary focus traversal.
             if(key == VK_TAB && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0)

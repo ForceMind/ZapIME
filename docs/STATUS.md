@@ -1,9 +1,91 @@
 # ZapIME 项目执行状态
 
-<a id="windows-model-management"></a>
-## Windows W13.1 模型管理 · 2026-12-30 UTC
+<a id="windows-assistant-chat"></a>
+## Windows W13.2 对话浮窗 · 2026-12-31 UTC
 
-**视觉与交互已确认，开发中** · 交互稿基线 `fdd341f`。沿用蓝色设置中心和 [Lucide 线性图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)，蓝色用于主要操作和选中项，绿色表示测试通过，灰色为说明。插图、用户、渠道、模型及测试结果均为示例。
+**本机 W13.2 未签名开发版 `8645fa5`，Chrome 与 Edge 合成选文和追加通过。Codex 局部选文追加通过，Ctrl + A 全选后追加仍失败。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [草稿 PR #158](https://github.com/ForceMind/ZapIME/pull/158) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/job/163917302425) · [x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/artifacts/18322620003)。问答仅使用隔离的合成回环服务。没有用真实账号、密钥或文稿调用外部模型。
+
+**三张高保真效果图已确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。以下为已确认的设计目标。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。
+
+1. [提问前核对选文](design/windows-assistant-chat/01-ask.png)。拟用 `Ctrl + Shift + J` 唤起，可直接提问。主动附加选文后可核对来源、预览内容、移除选文并查看接收地址。按下发送前不提交。
+2. [深色模式下的生成过程](design/windows-assistant-chat/02-stream.png)。原稿保持可见，回答逐步出现，可停止生成。
+3. [核对并插入结果](design/windows-assistant-chat/03-answer.png)。显示原目标，提供复制、继续提问或确认后插到选文后方。目标变化时不写入，不自动替换或发送。
+
+**[25 页可点击交互线稿](design/windows-assistant-chat/interaction/Windows-W13.2-Interaction.pdf) · 交互已确认**。在 PDF 中点按钮、序号、分组或右栏说明查看对应场景。[目录](design/windows-assistant-chat/interaction/01.png)与下方 PNG 为静态预览。示例采用分支跳转，并非真实客户端或可填写的表单。
+
+实施基线 `8debbe0`，沿用 [PR #158](https://github.com/ForceMind/ZapIME/pull/158)。先验收本轮发送范围、流式回复、停止和渠道隔离，再接入快捷键、浮窗、选文与结果操作，最后用合成服务和现有 Windows Actions 验收。分阶段记录见下文。
+
+1. .NET 8 本机隔离测试已通过。合成回环服务核对发送内容、指定对话模型、流式回复、上下文、取消和迟到结果、断流保留、切换阻断、响应上限、跳转及错误不重试。原 Windows 加密存储测试通过。未使用真实密钥或个人输入。
+2. 已接入独立 WinUI 浮窗、快捷键与冲突处理、主动发送、范围核对、追问、取消、复制和关闭保护。本机通过 .NET 8 WinUI 引用编译、MSVC 语法检查和 PowerShell 解析。已加入隔离 WinUI 实测脚本。未核验来源时仅提问和复制。选区及原位插入尚待接入，未安装新版。
+3. [首轮实现 e48382e](https://github.com/ForceMind/ZapIME/commit/e48382e05836c0f1ac016c8cfb3c12f5f6a85f98) 后补充了全局组合键与冲突检查。原生合成验收发现，首次配置找回键和助手键冲突时事务回滚留空库，后续读取失败。将首次冲突检查提前到创建数据库之前，保留事务内校验。MSVC 隔离回归已通过，覆盖无库和既有库冲突、原键保留、重开、历史与统计功能。
+4. [Windows 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52919830635/job/163837041966) 链接时报告 `LNK2005`。两个编译单元同时包含 WinUI 导出函数，已将助手窗口实现移到设置中心所在的编译单元，保留独立的运行进程。尚未走到实际窗口操作。
+5. [7cce748 第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52920955930/job/163840654097) 完成链接。原剪贴板改绑测试使用了已分配给助手的 Ctrl + Shift + J，保存后 `clip match=0`，未走到重置，后续旧版浮窗、浏览器检查也报错。录入时显示助手冲突，并验证 J 被占用、U 可改绑、再恢复原组合。保留原有加载旧配置 J 和切换回归。
+
+6. `dc81cd5` [首次运行](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163845927941) 在既有个人词库 `lookup` 返回 `storage`，后续报 `own_service_window` 和 `browser_autofocus`。同一提交[重跑通过](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163849246796)，未放宽门禁，首轮故障原因未确定。2026-12-31 07:37 UTC 复核该提交全部五组 Actions 成功。Windows 实测覆盖原生全局组合键、未激活闪电时打开、返回原焦点、正文和剪贴板未变，另有 WinUI 复用窗口、合成回环对话、追问确认前零请求、流式显示及停止后仅保留复制入口。原有 Chrome、Edge、模型管理、输入历史、升级与回退均通过。开发包外层 SHA-256 为 `9eba43be9c115cecb5eacb5544787ea9d7018ef6af36cedf6f3bf7e5b13861f1`。
+7. 本机临时独立浮窗编译时先缺失运行资源和 XAML 元数据，补齐后在随机隔离目录用合成模型验证了提问、追问前核对、流式片段、停止与正常退出。没有替换安装文件或写入剪贴板。未实测真实密钥、拼音组字中的回车、手动复制落地或全部模态对话框。
+8. 已获准补齐 Windows 接入层。以 `fe23785` 为起点，唤起时只绑定可核验选区，点击附件后才读选中文字，插入前复核并只消费一次。旧应用仍然可提问和复制，不模拟按键、不借用剪贴板。验收包含普通光标、原选区、敏感输入、目标变化和重复插入保护。
+9. 接入层、宿主与 WinUI 已接通，MSVC 对宿主、接入层和测试编辑器语法检查通过，WinUI 引用编译及 PowerShell、Python 解析通过。现有 Windows 验收增加独立 RichEdit 进程，以临时合成模型核对附件预览、移除、实际请求范围、移位拒绝、原文保留和光标。尚未在本机替换接入层。
+10. 2026-12-31 08:03 UTC 核对 [1ac11f0](https://github.com/ForceMind/ZapIME/commit/1ac11f00bb37fef2e8de8356db87029169f9e379) 的 Windows 作业成功。实际 RichEdit 和 WinUI 验证了隐私标记拒绝、主动附加、移除后只发送问题、仅发送选中片段、移动选区后拒绝写入并保留复制、选文后追加及原光标插入。末尾文本保留，最终正文与光标精确匹配。独立验证了无接入层时的问答和插入禁用。Chrome 和 Edge 通过原有候选、上屏及退出回归，未在浏览器或 Codex 聊天框验证助手插入。开发包外层 SHA-256 为 `fb10178f9c5be048ebc8cf633e2f5bdbf4c2a866ccaa746a71af89deb3a8b11d`。本机若升级，先补齐当前安装版本的严格迁移校验。保持已打开应用，不自动重启。
+
+首轮选文实现的五组 Actions 均已通过，包括 Windows、共享核心和 Apple 主机、Android、同步服务及离线语音探针。助手功能的运行验收范围限于 Windows。
+
+11. 已获准补齐从 `b2beb3a` 的严格升级校验，Windows Actions 通过后更新本机，实测浏览器与 Codex 的助手。核对前次 Actions 原包、安装器、清单、TSF、原始版本指针和 14 组保留指针一致。安装前后核验登录、词库、设置和 15 个原入口。测试仅用合成文字及本机回环，不向聊天框发消息，不自动重启已有应用。
+12. 已固定 `b2beb3a` 的安装器、清单和 14 个保留目录的版本对，沿用逐项验证、维护入口检查及失败回退。本机 .NET Framework 编译安装和测试程序集成功，四代隔离指针测试全部通过，包括未知目录、错误所属版本、调换顺序、修改内容及多余换行拒绝。等待 Actions 后再安装。
+13. [6aa0211 首轮 Windows](https://github.com/ForceMind/ZapIME/actions/runs/52929565966/job/163868943665) 编译通过，临时 TSF 注册阶段 RichEdit 的选文后追加报 `Close or replay in after`（不能区分未按时退出、退出码异常和额外请求），另有 `quick_legacy_preview_new_host` 和 Chrome `browser_autofocus` 失败。原版同一套助手测试曾通过，三处均涉及窗口时序，未确认原因。按相同条件复验，未跳过断言或安装。
+14. [复验](https://github.com/ForceMind/ZapIME/actions/runs/52929565966/job/163873854693) Chrome、Edge 和剪贴板通过，助手追加仍报同一合并错误。独立 Android API 35 作业未找到离线语音节点，未修改移动端。已增加焦点队列同步、核对助手进程后回交前台权限、预览后前台断言及数字阶段诊断，分开报告退出超时、异常退出和额外请求。未重试写入或降低选区要求。只读运行正式校验函数，实际 `b2beb3a` 及 14 个保留目录归档内容通过。
+15. [c7c38dc 的首轮 Windows](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163878436784) 通过助手合成选文、移位拒绝、追加及原光标插入，Chrome 原有拼音用例首键前后均为 stage 14、generation 0，未通过 `browser_new_candidate_frame`。W12.1 曾有同样记录，清理通过。保持全部断言复验。
+16. [第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163882909134) 通过助手、Chrome、Edge、四代版本指针和取消安装。随后空白环境安装进程未在 30 秒内结束，报 `W7 setup timed out`。此次版本匹配代码仅在已有旧版时执行，首次安装路径无更改，未确认超时原因。保留原时限与断言复验。此提交其余四组 Actions 已通过。
+17. [第三轮](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163887972054) 空白安装、重复安装、全局助手和剪贴板通过，升级夹具在 `ManagerProbe.cpp` 的 `old session startup` 失败，未完成新旧交接。此前 `a04153a`、`00f4c06` 记录过相同现象。未改接入层的启动时限或回退规则，继续同提交复验。
+18. [第四轮 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163892196811) 完整通过，`c7c38dc` 五组 Actions 均成功。合成构建 `87fe635` 在同一次运行中通过真实 RichEdit 选文与光标、WinUI 和回环请求、Chrome 和 Edge 常规输入、四代版本指针、安装、回退和旧会话。[x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/artifacts/18318980554) 有 895 项，外层 SHA-256 为 `6fa9c90673adbb8685f6c4bf19115bee683a295ca17d55238a8c2a89a3db2820`，内包为 `3e58fc2e48249be648d5ae1ba465a85e7fb84f2c3cf70f11284f6f11d17bb064`。
+19. 2026-12-31 09:35 UTC 已从 `b2beb3a` 升级到未签名开发版 `87fe635`。两层归档、安装器、893 项载荷和安装后文件通过核对。原账户路由、加密登录文件、密钥材料、词库和试记词、输入与剪贴板设置摘要一致，SQLite 快检通过。确认当前用户注册、开始菜单、维护和登录启动命令、更新偏好、15 个原目录的版本对与回退。剪贴板、全局热键各一进程。真实 WinUI 账户页仍有已登录控件，模型页未配置渠道，测试窗口正常退出。
+20. 已装版在本机独立 Chrome 离线测试页激活后，Ctrl + Shift + J 打开助手，空光标提问、回环回答和单次插入成功，剪贴板未变。非空选区时 Chrome 文本框、富文本框及 Edge 全选有附件入口，读取失败。Chrome 选文后不带附件直接提问时也拒绝追加。诊断阶段 42，未通过写入前范围核对，未写入。Codex 已开进程使用旧接入层，未通过空白检查，未输入。下一步在原验收中加入 Chromium 实际选区，核对固定位置及写入，不放宽隐私或目标变化拒绝。
+21. 已在提供 ACP 的编辑器保留选区绝对起点和长度，原 TSF 上下文、窗口、编辑变更及隐私检查继续生效。Chrome 夹具增加选区、原文、提交内容、单次写入和光标断言。已补齐从 `87fe635` 升级的校验，MSVC 语法、测试脚本解析和五组安装指针本地验证通过，待 Actions。Codex 由用户保存草稿，验证通过并安装后再提示手动重开。
+22. [6968698 的 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/52941729052/job/163909354101) 通过 RichEdit，Chrome 预览阶段 54 拒绝了不同位置的选区。本机合成页关闭助手后，网页与 Windows 自动化接口仍确认原选择，TSF 在 2 至 451 毫秒内均报空选区。已验证仅在合成页将光标移到原选择末尾。修复在助手中保留原编辑器和无文本的选区引用，附加时交叉核对，追加时先核实目标，再核实已到末尾的光标，最后只写一次。仍需通过 Chrome 实际正文断言。
+23. 2026-12-31 10:11 UTC [54e0fe4 的 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/job/163917302425) 通过。Chrome 实测选文、仅发送选中的片段和合成提问、单次追加、保留两侧正文和最终光标。RichEdit 隐私、移位拒绝、追加和原光标插入，WinUI 浮窗与热键、`87fe635` 的旧指针和升级回退均有 PASS。[开发包 8645fa5](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/artifacts/18322620003) 外层 SHA-256 为 `b6224303dc81ac24ee8671867f2dbc3f14443a956d680b2e8fe3f23a19186149`，内层为 `9aad91f8ca474361efa7421bb9e92e8b632b0c44da802bdd367c080100ce7f52`，共 895 项。下一步核验安装包、本机资料及真实应用。
+24. 2026-12-31 10:29 UTC `54e0fe4` 五组 Actions 全部通过。Android API 35 [首次在恢复组字时缺失 UI 节点](https://github.com/ForceMind/ZapIME/actions/runs/52944093511/job/163921391157)，本轮未改移动端，同提交[复验通过](https://github.com/ForceMind/ZapIME/actions/runs/52944093511/job/163924846125)，未确定首次原因。本机已由 `87fe635` 升为 `8645fa5`，核对两层归档、安装器、安装前后 893 项载荷、登录及账户材料、词库和试记词、原设置与 SQLite 快检。16 个旧入口保留原版回退，开始菜单、维护、登录启动和两个独立后台进程指向新版。实际设置页确认仍登录，模型渠道未配置。未关闭用户应用，下一步用合成文本实测。
+
+25. 2026-12-31 10:32 UTC 本机 `8645fa5` 的 Chrome 离线输入框用 Ctrl + Shift + J 打开实际浮窗，附加、移除、退出及保留原选区通过。另以重新选中的合成片段核验回环问答和精确追加。富文本页首次附加阶段 30 未通过，未写入，已正常关闭本次空白测试浮窗。确认独立选区仍有效后，在键鼠空闲时复验成功，未确定首次失败原因。Edge 全选同样通过，成功的各轮剪贴板序号均未变化。当前 Codex 进程仍使用 `bf356f2`，未写入。待用户手动重开后核对接入层、焦点和空白，再测助手并清空合成数字，不发送聊天消息。
+
+26. 2026-12-31 10:59 UTC 用户重开 Codex 后核对实际进程已加载 `8645fa5`（源码 `54e0fe4`）。在空白聊天框键入六位合成数字，选中中间四位后用 Ctrl + Shift + J 唤起助手，验证附加、移除、关闭与选区保留。重新选择后独立调用同版助手和隔离回环，核实请求只含测试问题及选中片段，回答仅追加一次，首尾保留，焦点返回、剪贴板序号未变化。Shift + Home 选中整行同样通过。未向 Codex 发消息。每轮结束清除匹配的合成文字，最终复查输入框为空，助手已退出，临时标记已移除。
+27. Codex 仍有一项本机缺陷。初次 Ctrl + A 后快捷浮窗未显示附件入口，随后独立测试可附加全部数字，但追加失败。两轮带阶段码的复现均到达助手 32、接入层 62，键鼠无干扰，原选区核验通过，未确认光标收至末尾，未执行写入。最后一轮确认原选区保持且未折叠。与 Shift + Home 对照时，两者的 UI Automation 选区末尾都未报告为文档终点。具体原因未确定，未改产品代码。接续可对照 `AssistantWindow.h` 中 `BrowserSelection::collapse` 的选区折叠和回读。
+
+28. 已获准修复 Codex 全选追加。先核对全选和末尾光标的表示，再修复浮窗并在 Chrome 按真实 Ctrl + A 验证。相关 Actions 通过后，使用现有开发宿主热更新，核对原接入层、登录、词库和设置，实测原进程选文和追加。仅用合成数据，保留一次写入与目标变化拒绝。
+
+29. 2026-12-31 11:06 UTC 本机全选合成数字的 UI Automation 末尾与按字符定位的末尾不相等，两者之间无文字。仅调整宿主的末尾定位与回读，保留选区原样匹配、键鼠干扰检查和接入层的精确末尾校验。新增 Chrome 富文本真实 Ctrl + A，核对合成请求、仅一次正文编辑及末尾光标。没有改变 TSF、接口、安装器或工作流。MSVC 宿主和验收程序语法检查通过，待 Actions。
+
+30. [3a5eedc 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52953494681/job/163948828392) 原生与普通 Chrome 输入框通过，富文本 Ctrl + A 的请求和助手退出通过，最终页面 `browser_rich_single_append_and_caret` 未通过。补充 DOM 定时回读及独立的合成状态标记，要求 200 毫秒后正文、单次编辑、终点与前台仍正确。未安装。
+
+31. [61e4ceb 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52954847251/job/163953135955) 在符号候选及普通输入框附件检查失败。原样[重跑](https://github.com/ForceMind/ZapIME/actions/runs/52954847251/job/163957010003)两项均通过，富文本前台、原文及一次追加后的正文匹配，光标折叠，但收到两次 input 通知。回归改为在 beforeinput、input 及 DOM 变动回调核对正文，要求有输入事件、正文只变化一次、稳定停在精确末尾。产品代码仍为 3a5eedc。
+
+32. [acb762e 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52957392490/job/163961615753) Chrome 窗口未就绪。[第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52957392490/job/163966373586) 原生、Chrome 普通和富文本 Ctrl + A 全部通过，之后 W7 全局剪贴板首次预览失败（stage=0）。原测试等独立记录进程退出，未核对快捷键进程响应和前台光标稳定。增加快捷键接收窗口响应、冲突信号及合成编辑框准备检查，不补发按键，保留预览、移位拒绝、单次插入和隐私断言。失败根因尚未确定，未更新本机。
+
+33. 2026-12-31 12:13 UTC，`b1fdae5` 的 W7 测试程序通过本地编译。[Windows Actions 52960437821](https://github.com/ForceMind/ZapIME/actions/runs/52960437821/job/163971716593) 构建 `e2bc5ad` 通过，包括 RichEdit 移位拒绝和原位插入、Chrome 普通及富文本全选保留原文仅追加一次和末尾光标、全局快捷键、独立剪贴板、升级回退及 895 项清单。开发包外层 SHA-256 为 `fd0514c74213b632c9b4004cec6e3b2c669c14c2bae3182b12c9e5dea4540ffc`，内包为 `147b7d567563444fbe3a8ccd8932e14b931801d5898619d04e86a55e6ed8fb8d`。下一步校验下载后仅热更新开发宿主。
+
+34. 2026-12-31 12:33 UTC，`b1fdae5` 五组 Actions 通过（macOS 首轮无运行机，重排后通过）。本机核对两层下载摘要、895 项结构和宿主哈希后，用现有服务更新脚本仅切换到 `e2bc5ad` 的宿主 `de5f6be2c38f017427d82b93b5e22bbef94f410eae45dfcea690060a86264336`，保留 `8645fa5` 目录、TSF 与原宿主。登录文件密文变化触发本地检查失败，回退替换未完成。重新核对现用指针 SHA-256 `3accb32f43b7debc957bcb59354f736aed1f5726d3ff2581b4501fc3a84884d4`、原指针备份与宿主文件后恢复新版两项后台，快捷键单实例、剪贴板独立监听均正常。没有覆盖账号数据。账户页确认已登录，路由、密钥材料、词库（含试记）、设置等摘要一致，数据库检查正常。账号同步可重写密文，未确认这次变化的确切触发原因。待原进程全选复测。
+
+35. 原 Codex 进程已切到新宿主，接入层未换。首次快捷键打开后附加未成功，另一次合成回环精确收到全部选文，但仍停在宿主 32、接入层 62，保持原文，结束清空。用同一 BrowserSelection 代码独立对照，保持焦点时可折叠，经过两次浮窗往返立即操作或延后 120 毫秒仍可保留原选区，延后 320 毫秒能折叠。增加写入前的选区稳定检查及 Chrome 延后恢复全选模拟。只有浮窗等待，输入线程不等待；焦点、选区或键鼠变化立即放弃，保留唯一一次光标定位与写入。
+
+36. 2026-12-31 13:01 UTC，新稳定检查经相同的本机焦点往返及合成选区折叠验证，MSVC 宿主和探针语法检查通过。[df7c8df Windows Actions](https://github.com/ForceMind/ZapIME/actions/runs/52967020721/job/163993516375) 通过，构建 `13ca5d8`，覆盖延迟恢复全选、唯一追加与末尾光标、原生和普通输入框、隐私、快捷键、剪贴板及升级回退。外层 SHA-256 `b3c60ac09e192dcea4859e419f7f2e125891179622045b0897fd98c14f3615f3`，内包 `d70abcf7b88823afe8f23ff2e43975887f2974fac7113f9de3d3e34b25b08763`。同提交 Android API 36 启动时未找到「返回键盘」，Android 源码及脚本与上轮通过的 b1fdae5 相同，单独重跑。
+
+37. 2026-12-31 13:15 UTC，`df7c8df` 五组 Actions 最终均通过。[Android API 36](https://github.com/ForceMind/ZapIME/actions/runs/52967020716/job/164003743918) 首轮未产出工具页截图，第二轮在已有工具页截图后仍找不到「返回键盘」，第三轮通过。保留间歇故障，未修改 Android，不能推断真机正常。
+
+38. 两层下载摘要、895 项结构及镜像哈希核对通过。安装基线与 TSF 保持 `8645fa5`，开发宿主热更新到 `13ca5d8`（SHA-256 `eaaf341db91473760a0f43bc93eef38797f9948a5a026a3e344c31accb9bf188`），后备为 `e2bc5ad`，现用 current.txt SHA-256 为 `3a8ba5a2d201c726ff47b3cd888a45f37d75677cb165956675e79a71504b4604`。第二次更新前后路由、加密登录、密钥材料、词库及试记、设置和剪贴板偏好摘要一致，SQLite 检查、实际账户页已登录、快捷键与剪贴板独立监听正常。
+
+39. 保持同一 Codex 进程，切出再切回闪电后确认新版宿主已连接，原接入层未换。真实空白聊天框键入合成数字，Ctrl + A 全选，使用同版助手及独立本机回环，确认收到精确选文，原文保留且仅追加一次，接入层到达 49，焦点返回。另测 Ctrl + Shift + J 唤起已安装助手，附加、移除、关闭、原选区恢复均通过。两轮均已清空测试文字，剪贴板序号未变，复查编辑框为空、助手关闭、测试标记移除。未向 Codex 发送消息，未调用外部模型；未验证所有第三方编辑器。
+
+| 页码 | 设计场景 | 目标操作与边界 |
+| --- | --- | --- |
+| 02–07 | [空白提问](design/windows-assistant-chat/interaction/03.png)、[带选文提问](design/windows-assistant-chat/interaction/06.png) | 拟用 Ctrl + Shift + J。唤起不自动附加正文，可移除选文保留问题，拼音组字回车不误发 |
+| 08–13 | [发送范围](design/windows-assistant-chat/interaction/08.png)、[流式生成](design/windows-assistant-chat/interaction/10.png)、[回答](design/windows-assistant-chat/interaction/12.png)、[追问](design/windows-assistant-chat/interaction/13.png) | 发送前看清接收服务与本轮上下文。生成中 Esc 只停止本轮，不完整的结果只能复制 |
+| 14–19 | [保留原文并插入](design/windows-assistant-chat/interaction/15.png)、[目标变化](design/windows-assistant-chat/interaction/16.png)、关闭与快捷键冲突 | 插入只写一次，不代发。原位置无法确认时保留回答供复制 |
+| 20–25 | 模型下架、渠道改变、敏感输入、[超时中断](design/windows-assistant-chat/interaction/24.png)、写入未确认 | 新渠道从空白对话开始。拒绝自动补发或重复写入 |
+
+已用 Poppler 渲染并检查 25 页，校验 25 个书签、1,181 个文档内链接及主要路径。当前用户安装基线见 [W13.1 模型管理](#windows-model-management)。
+
+<a id="windows-model-management"></a>
+## Windows W13.1 模型管理 · 2026-12-31 UTC
+
+**已通过 Windows 隔离验收并完成本机升级 `db7de90 → b2beb3a`** · [操作与导入格式](WINDOWS_NATIVE.md#model-management) · [模型管理源码](https://github.com/ForceMind/ZapIME/pull/157) · [升级校验](https://github.com/ForceMind/ZapIME/commit/fce7577088d11de7b19edbbcc991931ba7db65a2) · 交互稿基线 `fdd341f`。沿用蓝色设置中心和 [Lucide 线性图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)，蓝色用于主要操作和选中项，绿色表示测试通过，灰色为说明。插图、用户、渠道、模型及测试结果均为示例。
 
 1. [模型管理](design/windows-model-management/01-models.png) 将当前渠道、连接状态和默认模型放在上方。对话、纠错润色、长文、日记和记忆可分别选择模型或跟随默认值。仅配置模型不会开启这些功能或授权发送历史。
 2. [添加渠道](design/windows-model-management/02-connect.png) 展示兼容的云端 API 与本机模型服务。可手动填写或显式导入，测试前提示可能产生费用，使用合成消息，成功后选择默认模型并保存。配置密钥只供绑定的目标使用。
@@ -16,13 +98,20 @@
 | 09–15 选择模型 | [五项任务](design/windows-model-management/interaction/09.png)、更改默认、单独指定、影响对照、[模型失效](design/windows-model-management/interaction/13.png)、[确认新地址](design/windows-model-management/interaction/15.png) | 新默认值只影响跟随项。失效项等待重新指定。选择另一渠道时核对目标，原密钥、消息不转移 |
 | 16–22 维护渠道 | 本机渠道、[编辑地址](design/windows-model-management/interaction/17.png)、移除、放弃草稿、校验和故障恢复 | 换址清除原密钥引用并重新测试。删除当前渠道后不自动改用别处。配置保存失败时保留原配置 |
 
-已用 Poppler 渲染并逐页检查，校验 22 个书签、949 个内部跳转的目标和边界，检查云端、本机、导入、测试、切换、修改与删除的主要路径。已装的 W12.1 开发包不含此界面。
+已用 Poppler 渲染并逐页检查，校验 22 个书签、949 个内部跳转的目标和边界，检查云端、本机、导入、测试、切换、修改与删除的主要路径。此前 W12.1 开发包不含此界面。
 
 1. 本机 .NET 8 隔离验收通过。合成 HTTP 回环服务核对只取列表、实际示例请求和回复、取消、跳转拒绝、错误与空回复。随机目录和 Windows 当前用户 DPAPI 验证了保存重开、换址拒绝复用、任务分配、失效处理、切换与删除、过期快照和损坏拒写。未连接第三方服务。
 2. 已接入 WinUI 3 的「AI 助手 → 模型管理」。首次配置、按用途分配、模型失效、切换、编辑、移除与离开时的草稿保护均已写入。本机使用现有 WinUI 引用和 .NET 8 通过 C# 编译检查。
 3. [e206d35 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52824716979/job/163519052913) 编译通过。合成 WinUI 页面已布局 545 模型页和后续 304、306、305，最后 307 账户页 5 秒内没有就绪回报，退出码 12。未到窗口操作或打包。补充内容 Loaded 时检查当前页，保留已加载、有效尺寸、异步数据就绪和原时限要求，输出超时页码。尚未确认当时的具体事件顺序。
 4. [04ce6a9 第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52825522608/job/163521795867) 已通过所有合成页布局、独立进程的账户页、原生输入、受保护存储和模拟服务边界用例。隔离 WinUI 实际添加、测试、保存并重开模型页，刷新返回的列表移除了默认模型。脚本读取选择时使用了不存在的 UI Automation 方法，尚未验明下架后的显示。查询本机程序集后改用 `SelectionPattern.Current.GetSelection()`，并同时核对下架前有一个选项、下架后没有选项。
-5. 待验收 · 现有 Windows 开发构建、隔离界面与安装包检查。不改用户当前安装，不导入个人密钥，不连接实际付费服务。
+5. 2026-12-30 20:00 UTC 复核 [c689cde 的 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52827383684/job/163528103201)，PR 合并构建 `6b5809d` 全部步骤通过。隔离 WinUI 设置窗口从空配置开始，核对遮挡的密钥框、主动测试前不请求、获取列表和示例回复、加密保存、五个任务入口、切走再重开、刷新前后默认选择从 1 变为 0 且无额外推理请求。按用途分配、移除、切换、导入和错误处理另有 .NET 合成用例，未逐一操作所有弹窗。原有 RichEdit、Chrome、Edge、剪贴板独立监听和升级回退检查通过。
+6. [通用 x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52827383684/artifacts/18274105090) 已由 Actions 生成。未合并或正式发布，未将 `db7de90` 加入安装器的已知旧版，尚不支持从该开发版直接升级。未改个人安装、导入实际密钥或调用第三方模型。这里只配置模型及测试连接，对话、写作、日记和记忆另行确认与实现。
+7. 已获准在 Windows Actions 通过后升级本机。核对 `db7de90` 安装器、清单、TSF 和原始指针与上次验收包一致，13 个保留目录使用同一 `db7de90 / c31047d` 指针对。升级前后核对登录保护文件、词库、设置、14 个原入口及当前注册，禁止放宽未知版本或篡改拒绝条件。
+8. 本机 .NET Framework 编译安装器和测试程序集通过。针对 `bf356f2`、`c31047d`、`db7de90` 的三组隔离用例验证原始指针、保留入口集合和所属版本，拒绝错配、调换顺序、内容改变、额外换行。等待 Windows Actions 通过再安装。
+9. 2026-12-31 UTC，[fce7577 第一次运行](https://github.com/ForceMind/ZapIME/actions/runs/52894508359/job/163754310794) 在 Chrome 的 `browser_active_zapime` 未通过。焦点和页面就绪，语言在 2052 和 1033 间切换，激活返回 0。已完成清理，未进入安装包验收。此前有过同类间歇性失败，触发同提交失败作业复验，不改变输入法、工作流或断言。
+10. [同提交复验](https://github.com/ForceMind/ZapIME/actions/runs/52894508359/job/163757897359) 全部通过。合并构建 `b2beb3a`，Chrome 与 Edge 的组字、上屏和退出，三组指针正反例、旧入口、W7 升级回退、独立剪贴板、加密存储、合成服务和真实 WinUI 模型页均通过。未确定首轮 Chrome 未激活的根因。同期共享检查、Android、语音和同步服务通过。[x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52894508359/artifacts/18301718199) 含 895 个文件，内层 ZIP 的 SHA-256 为 `b2e56ddb4694ef70727df94f648837168ad0141a4cb18db545d30523a1d53753`。
+11. 2026-12-31 04:12 UTC，已按授权安装未签名开发版 `b2beb3a`。两层归档摘要、安装器、清单、893 项载荷及安装后文件一致。当前用户 TSF 注册、开始菜单、维护入口、登录启动和更新偏好核对通过。14 个原目录均已指向新版并保留原主程序作为回退。未重启电脑或用户应用，未逐一在打开的应用内试打。
+12. 安装前后账户路由、加密登录文件、密钥材料、词条及试记词、输入与剪贴板设置摘要一致，SQLite 快检通过。打开设置后加密登录文件摘要变化，其他项目一致。账户工作进程刷新会话时会重写此文件，未解密对比。实际设置页复核已登录控件可见。升级前后各有一个剪贴板监听进程和一个快捷键进程，系统报告监听活动。首次检查未取得设置进程退出码，保留进程句柄复核为 0。实际 WinUI 已核对常规 → 账户与同步 → 模型管理，以及「添加渠道」「导入配置」可用，测试窗口正常退出。没有配置个人渠道或访问真实模型。
 
 <a id="windows-typing-recall"></a>
 ## Windows W12.1 混拼、组词与历史版升级 · 2026-12-30 UTC

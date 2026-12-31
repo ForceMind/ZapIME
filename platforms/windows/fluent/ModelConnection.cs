@@ -46,7 +46,7 @@ internal sealed record ModelResult(string[]? Models, string Selected, bool Succe
 
 internal static class ModelConnection
 {
-    private static HttpClient CreateClient(bool local)
+    internal static HttpClient CreateClient(bool local)
     {
         var handler = new SocketsHttpHandler
         {

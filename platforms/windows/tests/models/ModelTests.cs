@@ -43,7 +43,7 @@ internal static class ModelTests
     }
 
     private static async Task Respond(TcpListener listener, int status,string body,bool post=false,
-        CancellationTokenSource? stop=null)
+        CancellationTokenSource? stop=null,ChatRequest? chat=null)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8));
         using var peer=await listener.AcceptTcpClientAsync(timeout.Token);
@@ -63,14 +63,17 @@ internal static class ModelTests
             var chars=new char[length];
             Check(await reader.ReadBlockAsync(chars.AsMemory(),timeout.Token)==length,"complete test body");
             var root=JsonSerializer.Deserialize<JsonElement>(new string(chars));
-            Check(root.EnumerateObject().Count()==3 && root.GetProperty("model").GetString()=="first" &&
+            if (chat != null)
+                Check(new string(chars)==Encoding.UTF8.GetString(chat.Payload()),"frozen chat scope");
+            else Check(root.EnumerateObject().Count()==3 && root.GetProperty("model").GetString()=="first" &&
                 !root.GetProperty("stream").GetBoolean() && root.GetProperty("messages").GetArrayLength()==1 &&
                 root.GetProperty("messages")[0].GetProperty("content").GetString()=="请只回复一个好字。","synthetic payload only");
         }
         if(stop!=null){stop.Cancel();return;}
         var bytes=Encoding.UTF8.GetBytes(body);
         string extra=status==302?"Location: /not-allowed\r\n":"";
-        var header=$"HTTP/1.1 {status} Response\r\n{extra}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {bytes.Length}\r\n\r\n";
+        var media=chat==null?"application/json":"text/event-stream";
+        var header=$"HTTP/1.1 {status} Response\r\n{extra}Content-Type: {media}\r\nConnection: close\r\nContent-Length: {bytes.Length}\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(header),timeout.Token);
         await stream.WriteAsync(bytes,timeout.Token);
     }
@@ -125,10 +128,70 @@ internal static class ModelTests
         return draft.Freeze();
     }
 
+    private static async Task Conversation(ModelChannel channel,TcpListener listener)
+    {
+        var none=CancellationToken.None;
+        var first=ModelVault.Write(ModelCatalog.Empty.Save(channel.Choose(0,"second")),none);
+        var where=ChatDestination.Resolve(first);
+        var state=new ChatSession();
+        ChatRequest Ask(string q,string s="")=>new(where,state.History,new(q,s));
+        var ask=Ask("起标题","夏夜书市");
+        var initial=JsonSerializer.Deserialize<JsonElement>(ask.Payload());
+        Check(initial.GetProperty("model").GetString()=="second" && initial.GetProperty("stream").GetBoolean() &&
+            initial.GetProperty("messages").GetArrayLength()==1 &&
+            initial.GetProperty("messages")[0].GetProperty("content").GetString()=="起标题\n\n选中文字：\n夏夜书市","explicit selection");
+        Reject<ModelProblem>(()=>Ask(" "));
+        Reject<ModelProblem>(()=>Ask("test",new string('a',ChatRequest.MaxSelection+1)));
+        Check(!listener.Pending()&&state.Begin(ask)&&!state.Begin(Ask("duplicate")),"open inert, single dispatch");
+        const string a="data: {\"choices\":[{\"delta\":{\"content\":\"夜\"}}]}\r\n\r\n";
+        const string b="data: {\"choices\":[{\"delta\":{\"content\":\"读\"},\"finish_reason\":\"stop\"}]}\n\n";
+        var parts=0;
+        var task=ChatConnection.Run(ask,s=>{parts++;state.Append(ask,s);},none);
+        await Respond(listener,200,": comment\n\n"+a+b+"data: [DONE]\n\n",true,chat:ask);
+        Check(await task==null && parts==2 && state.End(ask,true) && state.Complete && state.Answer=="夜读","stream and complete");
+        var follow=Ask("再简短一些");
+        var rows=JsonSerializer.Deserialize<JsonElement>(follow.Payload()).GetProperty("messages");
+        Check(rows.GetArrayLength()==3 && rows[0].GetProperty("content").GetString()==ask.Prompt.Content &&
+            rows[1].GetProperty("role").GetString()=="assistant" && rows[1].GetProperty("content").GetString()=="夜读" &&
+            rows[2].GetProperty("content").GetString()=="再简短一些","reviewed follow up");
+        Check(state.Begin(follow),"follow up");
+        task=ChatConnection.Run(follow,s=>state.Append(follow,s),none);
+        await Respond(listener,200,a,true,chat:follow);
+        Check(await task!=null && state.End(follow,false) && !state.Complete && state.Answer=="夜" && state.History.Count==1,"partial only");
+        state.EditAgain();
+        var retry=Ask("取消");
+        Check(state.Begin(retry),"edit and send");
+        using var cts=new CancellationTokenSource();
+        task=ChatConnection.Run(retry,s=>state.Append(retry,s),cts.Token);
+        await Respond(listener,200,a,true,cts,retry);
+        Check(await task!=null && state.End(retry,false) && !state.Append(retry,"late") && !state.End(retry,true),"late cancellation");
+        foreach(int status in new[]{302,401,429,500}){
+            task=ChatConnection.Run(retry,_=>throw new Exception("error body"),none);
+            await Respond(listener,status,"private_error",true,chat:retry);
+            Check(await task is string error && !error.Contains("private_error") && !listener.Pending(),"no retry, redirect or error leak");
+        }
+        var other=first.Save(channel);
+        var saved=ModelVault.Write(other,none);
+        Check(await ChatConnection.Run(ask,_=>{},none)!=null&&!listener.Pending(),"changed model never receives old messages");
+        var vanished=first.Current! with { Models=new[]{"first"} };
+        Reject<ModelProblem>(()=>ChatDestination.Resolve(first.Save(vanished)));
+        using var stream=new MemoryStream(Encoding.UTF8.GetBytes(Reply));
+        string whole="";
+        await ChatConnection.Receive(stream,true,x=>whole+=x,none);
+        Check(whole=="好","compatible non-stream response");
+        foreach(string bad in new[]{"data: [DONE]\n\n",a+b.Replace("stop","length"),a+"data: {\"error\":{}}\n\n",new string('a',ChatConnection.MaxBytes+1)}){
+            using var broken=new MemoryStream(Encoding.UTF8.GetBytes(bad));
+            try{await ChatConnection.Receive(broken,false,_=>{},none);throw new Exception("accepted incomplete response");}
+            catch(ModelProblem){}
+        }
+        ModelVault.Write(saved.Remove(channel.Id),none);
+        Console.WriteLine("PASS W13.2 scoped chat, streaming, follow-up, stop, late result, partial, bounds, channel change and no retry");
+    }
+
     private static void Storage(ModelChannel channel,string scope)
     {
         var cancel=CancellationToken.None;
-        var first=ModelVault.Write(ModelCatalog.Empty.Save(channel),cancel);
+        var first=ModelVault.Write(ModelVault.Load().Save(channel),cancel);
         var path=Path.Combine(scope,"windows","models.dat");
         var raw=File.ReadAllBytes(path);
         Check(!Encoding.UTF8.GetString(raw).Contains(Key)&&!Encoding.UTF8.GetString(raw).Contains(channel.Address),"no plaintext");
@@ -177,7 +240,9 @@ internal static class ModelTests
         {
             Check(ModelVault.Load().Channels.Length==0,"isolated");
             Directory.CreateDirectory(dir);
-            Storage(await Network(listener,address,dir),dir);
+            var channel=await Network(listener,address,dir);
+            await Conversation(channel,listener);
+            Storage(channel,dir);
         }
         finally
         {

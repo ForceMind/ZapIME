@@ -37,8 +37,17 @@ static void journalTests(){
         if(!response.contains("error"))prefs=response.at("policy").get<Policy>();
         return response;
     };
+    check(zapset::assistantKey()==zapset::defaultAssistant,"assistant default");
+    check(!zapset::writeAssistantKey('J')&&zapset::assistantKey()==zapset::defaultAssistant,"reject text chord");
+    auto duplicate=prefs;duplicate.key=zapset::defaultAssistant;
+    check(configure(duplicate).value("error","")=="conflict"&&readPolicy().key==defaultKey,"reserve assistant chord");
+    check(!fs::exists(sandbox.dir/L"windows"/L"local-input"/L"journal.db"),"no empty db on first conflict");
+    check(zapset::writeAssistantKey(0x300+'U')&&zapset::assistantKey()==0x300+'U'&&
+          zapset::writeAssistantKey(zapset::defaultAssistant),"persist and restore assistant chord");
     prefs.stats=true;prefs.excluded={"Secret.exe"};
     check(!configure(prefs).contains("error"),"enable stats only");
+    duplicate=prefs;duplicate.key=zapset::defaultAssistant;
+    check(configure(duplicate).value("error","")=="conflict"&&readPolicy().key==defaultKey,"retain active journal key");
     check(!prefs.flags("SeCrEt.exe")&&!prefs.flags("")&&!prefs.flags("ZapIMEHost-test.exe"),"ineligible sources");
     const std::string app="notes.exe";
     Receipt tip;auto route=prefs.flags(app);

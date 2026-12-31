@@ -123,6 +123,8 @@ internal static class ModelVault
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
+    internal static long Stamp() => File.GetLastWriteTimeUtc(Location(false)).Ticks;
+
     internal static ModelCatalog Load()
     {
         var path = Location(false);

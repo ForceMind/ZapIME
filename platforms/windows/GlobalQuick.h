@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "QuickRouting.h"
+#include "ManagerInstance.h"
+#include "AssistantBridge.h"
 // Runs in the verified user-session host. No clipboard listener, keyboard hook,
 // simulated keystrokes or text on a command line.
 namespace zapquick {
@@ -84,6 +86,78 @@ inline bool manage(const fs::path &image){
     return !routeManager(true)&&forwardManager(image,handoff.h,source.h);
 }
 
+// Register the replacement on the owning thread while the old chord is
+// still held. Only the same installed manager may request a preference write.
+struct AssistantKey {
+    Binding binding{0x8000};
+    Handle conflict{CreateEventW(nullptr,TRUE,FALSE,zapset::assistantConflict)};
+    HWND receiver=nullptr;
+    static LRESULT CALLBACK proc(HWND h,UINT msg,WPARAM w,LPARAM l){
+        if(msg==WM_NCCREATE)SetWindowLongPtrW(h,GWLP_USERDATA,
+            reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
+        if(msg!=zapset::assignAssistant)return DefWindowProcW(h,msg,w,l);
+        auto self=reinterpret_cast<AssistantKey*>(GetWindowLongPtrW(h,GWLP_USERDATA));
+        try{
+            Handle manager;
+            auto sender=reinterpret_cast<HWND>(w);
+            if(!self||!GetPropW(sender,zaplib::instance::ready)||!zaplib::instance::peer(sender,manager,0)||
+               !zapset::validChord(static_cast<int>(l)))return 0;
+            auto prefs=zapset::load();
+            if(prefs.contains("error")||prefs.at("marks")==l||prefs.at("clip")==l||zapjournal::readPolicy().key==l)return 2;
+            if(!self->binding.update(static_cast<int>(l),zapset::writeAssistantKey))return 2;
+            if(self->conflict)ResetEvent(self->conflict.h);
+            return 1;
+        }catch(...){return 0;}
+    }
+    AssistantKey(){
+        WNDCLASSW c{};c.hInstance=GetModuleHandleW(nullptr);c.lpfnWndProc=proc;c.lpszClassName=zapset::assistantWorker;
+        if(RegisterClassW(&c))receiver=CreateWindowExW(0,c.lpszClassName,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,c.hInstance,this);
+    }
+    ~AssistantKey(){if(receiver)DestroyWindow(receiver);}
+    void refresh(const zapset::Settings &prefs,int history){
+        auto key=zapset::assistantKey();
+        bool allowed=key&&key!=prefs.marks&&key!=prefs.clip&&key!=history;
+        bool ok=binding.update(allowed?key:0);
+        if(conflict){if(allowed&&ok)ResetEvent(conflict.h);else SetEvent(conflict.h);}
+    }
+    void open(const fs::path &image){
+        if(!zaplib::history::availableDesktop())return;
+        auto front=GetForegroundWindow();
+        if(!front||GetPropW(front,L"ZapIME.RecordShortcut"))return;
+        GUITHREADINFO info{sizeof(info)};
+        if(!GetGUIThreadInfo(0,&info)||info.hwndMenuOwner||info.hwndCapture)return;
+        auto field=info.hwndFocus;
+        if(field&&GetPropW(field,L"ZapIME.RecordShortcut")){
+            PostMessageW(field,zapset::recordedAssistant,binding.code(),0);
+            return;
+        }
+        // Reopen the same conversation without capturing a new selection.
+        if(auto current=FindWindowW(zapassistant::windowClass,nullptr)){
+            Handle owner;
+            if(zaplib::instance::peer(current,owner,0)){
+                AllowSetForegroundWindow(GetProcessId(owner.h));
+                SetForegroundWindow(current);
+                PostMessageW(current,zapassistant::wake,0,0);return;
+            }
+        }
+        DWORD_PTR stamp=0;
+        if(field&&GetAncestor(field,GA_ROOT)==front){
+            auto sink=endpoint(GetWindowThreadProcessId(field,nullptr));
+            if(sink&&!SendMessageTimeoutW(sink,zapassistant::capture,reinterpret_cast<WPARAM>(field),0,
+                           SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,350,&stamp))stamp=0;
+        }
+        // No selected text, query, credentials or document title in argv.
+        auto cmd=L"\""+image.wstring()+L"\" --assistant "+std::to_wstring(reinterpret_cast<uintptr_t>(front))+
+            L" "+std::to_wstring(reinterpret_cast<uintptr_t>(field))+L" "+std::to_wstring(stamp);
+        STARTUPINFOW si{sizeof(si)};PROCESS_INFORMATION process{};
+        if(CreateProcessW(image.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,
+                image.parent_path().c_str(),&si,&process)){
+            AllowSetForegroundWindow(process.dwProcessId);
+            CloseHandle(process.hThread);CloseHandle(process.hProcess);
+        }
+    }
+};
+
 inline int run(){
     wchar_t buf[32768]{};
     auto size=GetModuleFileNameW(nullptr,buf,32768);
@@ -160,6 +234,7 @@ inline int run(){
     if(!changed)return 4;
     FocusChanges hooks(changed.h);
     Binding binding,recover(0x4000);
+    AssistantKey assistant;
     Handle recoveryConflict(CreateEventW(nullptr,TRUE,FALSE,zapjournal::conflictName));
     ULONGLONG cleanAt=0;
     int desired=0;
@@ -181,6 +256,7 @@ inline int run(){
             auto p=zapjournal::readPolicy();
             int key=p.history?p.key:0;
             bool ok=recover.update(key);
+            assistant.refresh(prefs,p.key);
             if(recoveryConflict){
                 if(ok)ResetEvent(recoveryConflict.h);else SetEvent(recoveryConflict.h);
             }
@@ -221,7 +297,15 @@ inline int run(){
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
             if(msg.message==WM_QUIT)return 0;
             if(msg.message==WM_HOTKEY){
+                auto capture=GetForegroundWindow();
+                if(capture&&GetPropW(capture,L"ZapIME.RecordShortcut")&&
+                   (binding.accepts(msg)||recover.accepts(msg)||assistant.binding.accepts(msg))){
+                    int code=binding.accepts(msg)?binding.code():recover.accepts(msg)?recover.code():assistant.binding.code();
+                    PostMessageW(capture,zapset::recordedAssistant,code,0);
+                    continue;
+                }
                 if(binding.accepts(msg))invoke();
+                else if(assistant.binding.accepts(msg))assistant.open(image);
                 else if(recover.accepts(msg)){
                     // Only TSF can confirm the current input scope. A native
                     // window class alone cannot disprove a private field.

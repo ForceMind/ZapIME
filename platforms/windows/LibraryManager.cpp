@@ -5,6 +5,7 @@
 #include "TypingJournal.h"
 #include "FluentHost.h"
 #include "ManagerInstance.h"
+#include "AssistantWindow.h"
 #include "Settings.h"
 #include "SettingsDialog.h"
 #include "Version.h"
@@ -227,6 +228,7 @@ class Manager {
     zapset::Settings settings;
     std::optional<zapset::Settings> retryDraft;
     std::wstring settingsNotice;
+    int historyKey=zapjournal::defaultKey;
     Json sessionInfo,versions=Json::object();
     std::unique_ptr<instance::Request> pendingEntry;
     zapipc::Handle entrySource;
@@ -1217,7 +1219,12 @@ class Manager {
     }
     void readSettings(){
         if(busy)return;
-        beginSettings(Task::settingsRead,[]{return zapset::load();});
+        bool shortcuts=settingsPage==2;
+        beginSettings(Task::settingsRead,[shortcuts]{
+            auto result=zapset::load();
+            if(shortcuts)try{result["historyKey"]=zapjournal::readPolicy().key;}catch(...){}
+            return result;
+        });
     }
     void readAbout(){
         if(busy)return;
@@ -1683,7 +1690,10 @@ class Manager {
         beginSettings(Task::settingsSave,[draft,old=settings.clip,marks=settings.marks]{
             if(draft.clip!=old||draft.marks!=marks){
                 auto reserved=zapjournal::readPolicy().key;
-                if(draft.clip==reserved||draft.marks==reserved)return Json{{"error","occupied"}};
+                auto assistant=zapset::assistantKey();
+                if(draft.clip==reserved||draft.marks==reserved||
+                   (draft.clip!=old&&draft.clip==assistant)||(draft.marks!=marks&&draft.marks==assistant))
+                    return Json{{"error","occupied"}};
             }
             if(draft.clip!=old&&!zapset::available(draft.clip))return Json{{"error","occupied"}};
             return zapset::save(draft);
@@ -1714,6 +1724,7 @@ class Manager {
         }else{
             const auto previousTheme=settings.theme;
             settings=reply.get<zapset::Settings>();
+            historyKey=reply.value("historyKey",historyKey);
             settingsKnown=true;retryDraft.reset();
             if(task==Task::settingsSave)settingsNotice=L"已保存";
             if(previousTheme!=settings.theme)theme();
@@ -3101,6 +3112,10 @@ class Manager {
         if(busy||(settingsPage==accountPage&&((accountBusy&&!accountPassive)||candidateWorking())))return;
         auto request=std::move(pendingEntry);
         SetForegroundWindow(window);
+        if(request->models){
+            if(activeNav!=545)openSettingsPage(3,545);
+            return;
+        }
         if(request->general){
             if(settingsPage!=0)openSettingsPage(0);
             SetFocus(child(window,settingsNav));
@@ -3119,6 +3134,10 @@ class Manager {
     LRESULT handle(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         const bool main=hwnd==window;
         switch(msg){
+        case zapset::recordedAssistant:
+            if(main&&settingsPage==2&&GetPropW(hwnd,L"ZapIME.RecordShortcut")&&fluent::publish)
+                fluent::publish(hwnd,-3,static_cast<int>(w),nullptr);
+            return 0;
         case instance::activate:{
             if(!main||closeAfterDiscard||!GetPropW(hwnd,instance::ready))return 0;
             auto incoming=instance::receive(reinterpret_cast<HWND>(w));
@@ -3300,6 +3319,7 @@ public:
         page().query=query.substr(0,256);
         if(session.value("general",false))settingsPage=0;
         if(session.value("history",false)){journalNav=541;settingsPage=3;}
+        if(session.value("models",false)){journalNav=545;settingsPage=3;}
     }
     static inline Manager *owner=nullptr;
     int start(){
@@ -3372,7 +3392,7 @@ int runManager(bool clipboard,const std::wstring &query,const Json &session,HAND
     struct Ole { ~Ole(){OleUninitialize();} } ole;
     try{
         instance::Gate gate;
-        const int result=gate.enter(managerClass,handoff);
+        const int result=gate.enter(managerClass,handoff,session.value("models",false));
         if(result<=0)return result==0?0:1;
         return Manager(clipboard,query,session).start();
     }catch(...){return 1;}

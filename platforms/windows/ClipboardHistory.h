@@ -12,6 +12,7 @@ Json status();
 Json enable(bool enabled);
 Json save(DWORD sequence,const fs::path &profile);
 Json copy(HWND owner,const std::wstring &text);
+bool copyAnswer(HWND owner,const std::wstring &text);
 
 #ifdef ZAPIME_HISTORY_PROBE
 class Monitor {
