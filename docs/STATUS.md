@@ -3,13 +3,13 @@
 <a id="windows-assistant-chat"></a>
 ## Windows W13.2 对话浮窗 · 2026-12-30 UTC
 
-**三张高保真效果图待视觉确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。三张静态图均已检查，尚未实现、注册快捷键或调用模型。
+**三张高保真效果图已确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。尚未实现、注册快捷键或调用模型。
 
 1. [提问前核对选文](design/windows-assistant-chat/01-ask.png)。拟用 `Ctrl + Shift + J` 唤起，可直接提问。主动附加选文后可核对来源、预览内容、移除选文并查看接收地址。按下发送前不提交。
 2. [深色模式下的生成过程](design/windows-assistant-chat/02-stream.png)。原稿保持可见，回答逐步出现，可停止生成。
 3. [核对并插入结果](design/windows-assistant-chat/03-answer.png)。显示原目标，提供复制、继续提问或确认后插到选文后方。目标变化时不写入，不自动替换或发送。
 
-确认视觉方向后再画交互线稿，届时补充焦点变化、服务不可用和中断恢复等分支。上一阶段见 [W13.1 模型管理](#windows-model-management)。
+本轮只绘制并核对可点击交互线稿，覆盖直接提问、可选选文、流式回答、停止与恢复、复制、插入、焦点变化和故障。线稿确认前不实现对话。同步推进 [W13.1 模型管理](#windows-model-management) 的升级验收。
 
 <a id="windows-model-management"></a>
 ## Windows W13.1 模型管理 · 2026-12-30 UTC
@@ -35,6 +35,8 @@
 4. [04ce6a9 第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52825522608/job/163521795867) 已通过所有合成页布局、独立进程的账户页、原生输入、受保护存储和模拟服务边界用例。隔离 WinUI 实际添加、测试、保存并重开模型页，刷新返回的列表移除了默认模型。脚本读取选择时使用了不存在的 UI Automation 方法，尚未验明下架后的显示。查询本机程序集后改用 `SelectionPattern.Current.GetSelection()`，并同时核对下架前有一个选项、下架后没有选项。
 5. 2026-12-30 20:00 UTC 复核 [c689cde 的 Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52827383684/job/163528103201)，PR 合并构建 `6b5809d` 全部步骤通过。隔离 WinUI 设置窗口从空配置开始，核对遮挡的密钥框、主动测试前不请求、获取列表和示例回复、加密保存、五个任务入口、切走再重开、刷新前后默认选择从 1 变为 0 且无额外推理请求。按用途分配、移除、切换、导入和错误处理另有 .NET 合成用例，未逐一操作所有弹窗。原有 RichEdit、Chrome、Edge、剪贴板独立监听和升级回退检查通过。
 6. [通用 x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52827383684/artifacts/18274105090) 已由 Actions 生成。未合并或正式发布，未将 `db7de90` 加入安装器的已知旧版，尚不支持从该开发版直接升级。未改个人安装、导入实际密钥或调用第三方模型。这里只配置模型及测试连接，对话、写作、日记和记忆另行确认与实现。
+7. 已获准在 Windows Actions 通过后升级本机。核对 `db7de90` 安装器、清单、TSF 和原始指针与上次验收包一致，13 个保留目录使用同一 `db7de90 / c31047d` 指针对。升级前后核对登录保护文件、词库、设置、14 个原入口及当前注册，禁止放宽未知版本或篡改拒绝条件。
+8. 本机 .NET Framework 编译安装器和测试程序集通过。针对 `bf356f2`、`c31047d`、`db7de90` 的三组隔离用例验证原始指针、保留入口集合和所属版本，拒绝错配、调换顺序、内容改变、额外换行。等待 Windows Actions 通过再安装。
 
 <a id="windows-typing-recall"></a>
 ## Windows W12.1 混拼、组词与历史版升级 · 2026-12-30 UTC
