@@ -261,9 +261,12 @@ void settingsPages(HWND m,Wait wait,Pump pump,Button button,Confirm confirm){
     send(GetDlgItem(d,481),WM_GETTEXT,128,reinterpret_cast<LPARAM>(hint));
     expect(!IsWindowEnabled(GetDlgItem(d,IDOK))&&wcsstr(hint,L"切换中英文标点"),"reject_conflicting_key");
     combo(record,'J',true);pump(150);
+    send(GetDlgItem(d,481),WM_GETTEXT,128,reinterpret_cast<LPARAM>(hint));
+    expect(!IsWindowEnabled(GetDlgItem(d,IDOK))&&wcsstr(hint,L"闪电助手"),"reject_assistant_chord");
+    combo(record,'U',true);pump(150);
     send(record,WM_GETTEXT,128,reinterpret_cast<LPARAM>(hint));
-    expect(std::wstring(hint)==zapset::keyName(0x300+'J'),"new_chord_preview");
-    apply(d);changed("clip",0x300+'J');
+    expect(std::wstring(hint)==zapset::keyName(0x300+'U'),"new_chord_preview");
+    apply(d);changed("clip",0x300+'U');
     button(m,310);button(confirm(),203);changed("clip",0x300+VK_OEM_1);
     expect(preferences().theme==2&&preferences().font==25&&preferences().shift==0,"page_only_reset");
     std::cout<<"PASS W6 manager general, fuzzy, appearance, conflict and page reset\n";

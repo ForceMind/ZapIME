@@ -126,7 +126,10 @@ struct AssistantKey {
         GUITHREADINFO info{sizeof(info)};
         if(!GetGUIThreadInfo(0,&info)||info.hwndMenuOwner||info.hwndCapture)return;
         auto field=info.hwndFocus;
-        if(field&&GetPropW(field,L"ZapIME.RecordShortcut"))return;
+        if(field&&GetPropW(field,L"ZapIME.RecordShortcut")){
+            PostMessageW(field,zapset::recordedAssistant,binding.code(),0);
+            return;
+        }
         // No selected text, query, credentials or document title in argv.
         auto cmd=L"\""+image.wstring()+L"\" --assistant "+std::to_wstring(reinterpret_cast<uintptr_t>(front))+
             L" "+std::to_wstring(reinterpret_cast<uintptr_t>(field));
