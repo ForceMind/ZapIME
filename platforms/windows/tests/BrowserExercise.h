@@ -21,7 +21,9 @@ static void browserExercise(bool edge){
     function report(){
       if(!rich.hidden){
         const sel=getSelection();
-        let result="ZapIME-rich-changed";
+        let result="ZapIME-rich-check-"+[Number(document.activeElement===rich),
+          Number(rich.contains(sel.focusNode)),Number(rich.textContent==="SOURCEafter"),
+          Number(rich.textContent==="after"),Number(sel.isCollapsed),edits].join("-");
         if(document.activeElement===rich&&sel.rangeCount===1&&rich.contains(sel.focusNode)){
           if(!all&&rich.textContent==="SOURCE")result="ZapIME-rich-ready";
           if(all&&edits===0&&sel.toString()==="SOURCE")result="ZapIME-selected-all";
@@ -67,6 +69,9 @@ static void browserExercise(bool edge){
     });
     rich.oninput=()=>{++edits;report()};
     rich.onfocus=report;
+    // The browser may deliver input and selectionchange before final focus.
+    // Re-read the real DOM; do not adjust selection, content or event count.
+    setInterval(()=>{if(all)report()},60);
     document.addEventListener("selectionchange",()=>{if(assistant)report()});
     window.onload=()=>{box.focus();report()};
     </script>)HTML";
@@ -260,8 +265,23 @@ static void browserExercise(bool edge){
             require(GetForegroundWindow()==window&&GetGUIThreadInfo(0,&gui)&&gui.hwndFocus==field&&
                     zapquick::endpoint(GetWindowThreadProcessId(field,nullptr))==sink,"browser_rich_endpoint");
             driveAssistant(window,field,sink,true);
-            require(wait([&]{return titled(window,L"ZapIME-rich-appended")&&GetForegroundWindow()==window;},2000),
-                    "browser_rich_single_append_and_caret");
+            auto appended=[&]{return titled(window,L"ZapIME-rich-appended")&&GetForegroundWindow()==window;};
+            bool ready=wait(appended,2000);
+            pumpFor(200);
+            if(!ready||!appended()){
+                wchar_t snapshot[96]{};
+                if(owns(window))GetWindowTextW(window,snapshot,96);
+                const wchar_t *prefix=L"ZapIME-rich-check-";
+                std::string flags;
+                if(!wcsncmp(snapshot,prefix,wcslen(prefix)))
+                    for(auto c=snapshot+wcslen(prefix);*c&&(*c==L'-'||(*c>=L'0'&&*c<=L'9'));++c)
+                        flags.push_back(static_cast<char>(*c));
+                std::cout<<"rich final focus-inside-exact-replaced-collapsed-inputs="<<flags
+                         <<" foreground="<<(GetForegroundWindow()==window)
+                         <<" selected="<<titled(window,L"ZapIME-selected-all")
+                         <<" appended="<<titled(window,L"ZapIME-rich-appended")<<std::endl;
+                require(false,"browser_rich_single_append_and_caret");
+            }
             RemovePropW(window,L"ZapIME.Test.RestoreFocus");
             RemovePropW(field,L"ZapIME.ActivationProbe");
             std::cout<<"PASS W13.2 Chrome rich Ctrl+A, exact selection, one append and terminal caret\n";

@@ -53,6 +53,8 @@
 
 29. 2026-12-31 11:06 UTC 本机全选合成数字的 UI Automation 末尾与按字符定位的末尾不相等，两者之间无文字。仅调整宿主的末尾定位与回读，保留选区原样匹配、键鼠干扰检查和接入层的精确末尾校验。新增 Chrome 富文本真实 Ctrl + A，核对合成请求、仅一次正文编辑及末尾光标。没有改变 TSF、接口、安装器或工作流。MSVC 宿主和验收程序语法检查通过，待 Actions。
 
+30. [3a5eedc 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52953494681/job/163948828392) 原生与普通 Chrome 输入框通过，富文本 Ctrl + A 的请求和助手退出通过，最终页面 `browser_rich_single_append_and_caret` 未通过。补充 DOM 定时回读及独立的合成状态标记，要求 200 毫秒后正文、单次编辑、终点与前台仍正确。未安装。
+
 | 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |
 | 02–07 | [空白提问](design/windows-assistant-chat/interaction/03.png)、[带选文提问](design/windows-assistant-chat/interaction/06.png) | 拟用 Ctrl + Shift + J。唤起不自动附加正文，可移除选文保留问题，拼音组字回车不误发 |
