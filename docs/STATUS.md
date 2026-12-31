@@ -55,6 +55,8 @@
 
 30. [3a5eedc 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52953494681/job/163948828392) 原生与普通 Chrome 输入框通过，富文本 Ctrl + A 的请求和助手退出通过，最终页面 `browser_rich_single_append_and_caret` 未通过。补充 DOM 定时回读及独立的合成状态标记，要求 200 毫秒后正文、单次编辑、终点与前台仍正确。未安装。
 
+31. [61e4ceb 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52954847251/job/163953135955) 在符号候选及普通输入框附件检查失败。原样[重跑](https://github.com/ForceMind/ZapIME/actions/runs/52954847251/job/163957010003)两项均通过，富文本前台、原文及一次追加后的正文匹配，光标折叠，但收到两次 input 通知。回归改为在 beforeinput、input 及 DOM 变动回调核对正文，要求有输入事件、正文只变化一次、稳定停在精确末尾。产品代码仍为 3a5eedc。
+
 | 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |
 | 02–07 | [空白提问](design/windows-assistant-chat/interaction/03.png)、[带选文提问](design/windows-assistant-chat/interaction/06.png) | 拟用 Ctrl + Shift + J。唤起不自动附加正文，可移除选文保留问题，拼音组字回车不误发 |
