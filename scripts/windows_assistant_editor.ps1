@@ -112,6 +112,11 @@ function Test-AssistantEditor {
             } catch {
                 $editPhase=[ModelWindow]::GetProp([IntPtr]$Sink,'ZapIME.Stage').ToInt64()
                 Write-Output "W13.2 stopped in $mode, editor stage $editPhase"
+                if($Browser -and $h){
+                    $chrome.Refresh()
+                    $hostPhase=[ModelWindow]::GetProp($h,'ZapIME.AssistantPhase').ToInt64()
+                    Write-Output "W13.2 browser host stage $hostPhase, original selection=$($chrome.MainWindowTitle.StartsWith('ZapIME-selected'))"
+                }
                 throw
             } finally {
                 if(!$proc.HasExited){

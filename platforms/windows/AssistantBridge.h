@@ -12,7 +12,15 @@ constexpr wchar_t channelName[]=L"ZapIME.Assistant.Span.v1";
 constexpr wchar_t windowClass[]=L"ZapIME.Assistant";
 constexpr ULONG maxSelection=16384,maxAnswer=32768;
 constexpr ULONG_PTR denied=1;
-enum State:LONG { idle,read,insert,working,ok,changed,tooLarge,uncertain };
+// Extra operations are deliberately distinct. An older bridge must refuse
+// them, never treat a browser preflight as an insertion.
+enum State:LONG { idle,read,insert,working,ok,changed,tooLarge,uncertain,
+                  webRead,webCheck,webInsert };
+inline bool chromium(HWND field){
+    wchar_t name[80]{};
+    return field&&GetClassNameW(GetAncestor(field,GA_ROOT),name,80)&&
+        !_wcsnicmp(name,L"Chrome_WidgetWin_",17);
+}
 struct Frame {
     volatile LONG state;
     ULONG size;

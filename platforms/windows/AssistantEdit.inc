@@ -41,16 +41,17 @@
         if(!receive(sender,parcel,*session,verified))return 0;
         auto frame=parcel.frame;
         LONG op=InterlockedCompareExchange(&frame->state,idle,idle);
-        if((op!=zapassistant::read&&op!=zapassistant::insert)||
+        if((op!=zapassistant::read&&op!=zapassistant::insert&&op!=webRead&&op!=webCheck&&op!=webInsert)||
            InterlockedCompareExchange(&frame->state,working,op)!=op)return 0;
         exchangeFrame=frame;
-        auto result=editNow(ctx.Get(),{{"op","assistantTransfer"},{"ticket",id},{"read",op==zapassistant::read}},
-                            op==zapassistant::read?TF_ES_READ:TF_ES_READWRITE);
+        const bool reading=op==zapassistant::read||op==webRead;
+        auto result=editNow(ctx.Get(),{{"op","assistantTransfer"},{"ticket",id},{"action",op}},
+                            reading||op==webCheck?TF_ES_READ:TF_ES_READWRITE);
         exchangeFrame=nullptr;
         InterlockedCompareExchange(&frame->state,result==S_OK?ok:changed,working);
         // Return foreground permission to the verified assistant only when
         // a read or a rejected operation is returning to that same window.
-        if((op==zapassistant::read||result!=S_OK)&&GetFocus()==editor&&
+        if((reading||result!=S_OK)&&GetFocus()==editor&&
            GetForegroundWindow()==GetAncestor(editor,GA_ROOT)){
             DWORD owner=0;
             if(GetWindowThreadProcessId(sender,&owner)&&owner==verified)AllowSetForegroundWindow(owner);
@@ -81,22 +82,35 @@
         phase(42);
         if(!lease||!frame||lease->ticket!=op.at("ticket"))return E_ABORT;
         uintptr_t reason=43;
-        if(!lease->same(context,cookie,span.Get(),&reason)||!safeWindow(lease->field)){
+        const auto action=op.at("action").get<LONG>();
+        const bool web=action==webRead||action==webCheck||action==webInsert;
+        auto matches=[&]{
+            return web?lease->browserPosition(context,cookie,span.Get(),action==webInsert,reason):
+                       lease->same(context,cookie,span.Get(),&reason);
+        };
+        if(!matches()||!safeWindow(lease->field)){
             phase(reason);return E_ABORT;
         }
-        if(op.at("read").get<bool>()){
+        auto selectedSpan=web?lease->range.Get():span.Get();
+        if(web&&!canUseLibrary(cookie,context,selectedSpan,true))return E_ABORT;
+        if(action==webCheck){
+            if(lease->appendChecked||!matches())return E_ABORT;
+            lease->appendChecked=true;
+            phase(62);return S_OK;
+        }
+        if(action==zapassistant::read||action==webRead){
             phase(56);
             if(!(lease->ticket&1))return E_ABORT;
             std::vector<WCHAR> selectedText(maxSelection+1);
             ULONG count=0;
-            if(span->GetText(cookie,0,selectedText.data(),maxSelection+1,&count)!=S_OK||!count)return E_ABORT;
+            if(selectedSpan->GetText(cookie,0,selectedText.data(),maxSelection+1,&count)!=S_OK||!count)return E_ABORT;
             if(count>maxSelection){
                 InterlockedExchange(&frame->state,tooLarge);return E_ABORT;
             }
             phase(57);
             if((lease->anchor>=0&&count!=static_cast<ULONG>(lease->length))||
-               !lease->same(context,cookie,span.Get())||!safeWindow(lease->field)||
-               !canUseLibrary(cookie,context,span.Get(),true)||wmemchr(selectedText.data(),0,count))return E_ABORT;
+               !matches()||!safeWindow(lease->field)||
+               !canUseLibrary(cookie,context,selectedSpan,true)||wmemchr(selectedText.data(),0,count))return E_ABORT;
             memcpy(frame->text,selectedText.data(),count*sizeof(WCHAR));frame->size=count;
             SecureZeroMemory(selectedText.data(),count*sizeof(WCHAR));
             return S_OK;
@@ -112,10 +126,10 @@
         BOOL empty=FALSE;
         if(span->Clone(&point)!=S_OK||!point||point->Collapse(cookie,TF_ANCHOR_END)!=S_OK||
            point->IsEmpty(cookie,&empty)!=S_OK||!empty||!canUseLibrary(cookie,context,point.Get(),true)||
-           !lease->same(context,cookie,span.Get())||!safeWindow(lease->field)||assistant!=lease)return E_ABORT;
+           !matches()||!safeWindow(lease->field)||assistant!=lease)return E_ABORT;
         phase(45);
         assistant.reset();lease->unwatch();
-        if(!lease->same(context,cookie,span.Get())||!safeWindow(lease->field))return E_ABORT;
+        if(!matches()||!safeWindow(lease->field))return E_ABORT;
         if(InterlockedCompareExchange(&frame->state,uncertain,working)!=working)return E_ABORT;
         phase(46);
         if(point->SetText(cookie,0,text.data(),static_cast<LONG>(count))!=S_OK)return E_FAIL;

@@ -42,6 +42,7 @@ struct Range {
     // A cloned live range can move with the text store when the editor
     // loses focus. ACP providers expose fixed, text-free UTF-16 offsets.
     LONG anchor=-1,length=0;
+    bool appendChecked=false;
     static bool extent(ITfRange *span,LONG &start,LONG &size){
         ComPtr<ITfRangeACP> acp;
         return span&&span->QueryInterface(IID_PPV_ARGS(&acp))==S_OK&&acp&&
@@ -74,6 +75,20 @@ struct Range {
         }else if(selection->CompareStart(edit,range.Get(),TF_ANCHOR_START,&start)!=S_OK||start||
                  selection->CompareEnd(edit,range.Get(),TF_ANCHOR_END,&end)!=S_OK||end)return refuse(55);
         return !changes->changed&&field==GetFocus();
+    }
+    // Chromium can report an empty TSF selection after a focus round trip
+    // while the original range is still selected in the renderer. Require
+    // both the verified host's UIA proof and the original fixed TSF span.
+    bool browserPosition(ITfContext *ctx,TfEditCookie edit,ITfRange *current,bool caret,uintptr_t &reason)const{
+        if(!chromium(field)||anchor<0||length<=0||!same(ctx,edit,range.Get(),&reason))return false;
+        LONG pos=0,size=0;
+        if(!extent(current,pos,size))return false;
+        if(caret){
+            reason=61;
+            return appendChecked&&!size&&pos==anchor+length;
+        }
+        reason=size?59:60;
+        return (pos==anchor&&size==length)||(!size&&(pos==anchor||pos==anchor+length));
     }
     void unwatch(){
         auto hold=std::move(source);

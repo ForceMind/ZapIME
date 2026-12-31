@@ -9,7 +9,10 @@
 #include "QuickRouting.h"
 #include <utility>
 #include <dwmapi.h>
+#include <UIAutomation.h>
+#include <wrl/client.h>
 #pragma comment(lib,"dwmapi.lib")
+#pragma comment(lib,"oleaut32.lib")
 
 // A short-lived, single-instance WinUI island in its own verified host.
 // Neither the resident hotkey worker nor a TSF client loads the model vault.
@@ -31,6 +34,80 @@ inline bool focused(){
     return origin&&field&&GetForegroundWindow()==origin&&GetAncestor(field,GA_ROOT)==origin&&
         GetGUIThreadInfo(0,&gui)&&gui.hwndFocus==field&&!gui.hwndCapture&&!gui.hwndMenuOwner;
 }
+// The TSF store can lose the selection on blur without the renderer doing
+// so. Keep an independent, text-free reference to that exact edit control
+// and selection in the short-lived assistant. Never enumerate the page.
+struct BrowserSelection {
+    Microsoft::WRL::ComPtr<IUIAutomation> automation;
+    Microsoft::WRL::ComPtr<IUIAutomationElement> editor;
+    Microsoft::WRL::ComPtr<IUIAutomationTextRange> original;
+    bool selected(IUIAutomationTextRange *expected){
+        using Microsoft::WRL::ComPtr;
+        ComPtr<IUIAutomationElement> item;
+        ComPtr<IUIAutomationTextPattern> pattern;
+        ComPtr<IUIAutomationTextRangeArray> selections;
+        ComPtr<IUIAutomationTextRange> current;
+        BOOL flag=FALSE;
+        CONTROLTYPEID type=0;
+        int owner=0,n=0,order=0;
+        if(!focused()||automation->GetFocusedElement(&item)!=S_OK||!item||
+           item->get_CurrentProcessId(&owner)!=S_OK||static_cast<DWORD>(owner)!=pid||
+           item->get_CurrentControlType(&type)!=S_OK||type!=UIA_EditControlTypeId||
+           item->get_CurrentIsPassword(&flag)!=S_OK||flag||
+           item->get_CurrentIsEnabled(&flag)!=S_OK||!flag||
+           item->get_CurrentHasKeyboardFocus(&flag)!=S_OK||!flag||
+           (editor&&(automation->CompareElements(item.Get(),editor.Get(),&flag)!=S_OK||!flag))||
+           item->GetCurrentPatternAs(UIA_TextPatternId,IID_PPV_ARGS(&pattern))!=S_OK||!pattern||
+           pattern->GetSelection(&selections)!=S_OK||!selections||
+           selections->get_Length(&n)!=S_OK||n!=1||selections->GetElement(0,&current)!=S_OK||!current)return false;
+        if(expected)return current->Compare(expected,&flag)==S_OK&&flag&&focused();
+        if(current->CompareEndpoints(TextPatternRangeEndpoint_Start,current.Get(),
+                                     TextPatternRangeEndpoint_End,&order)!=S_OK||order>=0||
+           current->Clone(&original)!=S_OK||!original||!focused())return false;
+        editor=item;
+        return true;
+    }
+    bool bind(){
+        if(FAILED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(&automation)))||!automation)return false;
+        // A first accessibility request can precede Chromium's edit provider.
+        const auto until=GetTickCount64()+300;
+        do{
+            if(selected(nullptr))return true;
+            if(!focused())return false;
+            Sleep(15);
+        }while(GetTickCount64()<until);
+        return false;
+    }
+    bool agrees(const Frame &frame){
+        // Called only on explicit attachment, after the TSF privacy check.
+        if(!selected(original.Get()))return false;
+        BSTR sample=nullptr;
+        auto hr=original->GetText(static_cast<int>(maxSelection+1),&sample);
+        const bool same=hr==S_OK&&sample&&SysStringLen(sample)==frame.size&&
+                        !wmemcmp(sample,frame.text,frame.size);
+        if(sample){SecureZeroMemory(sample,SysStringByteLen(sample));SysFreeString(sample);}
+        return same&&focused();
+    }
+    bool collapse(){
+        Microsoft::WRL::ComPtr<IUIAutomationTextRange> point;
+        if(!selected(original.Get())||original->Clone(&point)!=S_OK||!point||
+           point->MoveEndpointByRange(TextPatternRangeEndpoint_Start,original.Get(),
+                                      TextPatternRangeEndpoint_End)!=S_OK||
+           !focused()||point->Select()!=S_OK)return false;
+        // Await renderer acknowledgement on the popup thread only. Never
+        // repeat Select or SetText. The TSF write checks the fixed end too.
+        const auto until=GetTickCount64()+350;
+        do{
+            if(!focused())return false;
+            if(selected(point.Get()))return true;
+            if(!selected(original.Get()))return selected(point.Get());
+            Sleep(10);
+        }while(GetTickCount64()<until);
+        return false;
+    }
+};
+inline BrowserSelection browser;
 // The editor and the XAML island use different input queues. Foreground
 // ownership alone can precede the editor's WM_SETFOCUS and TSF activation.
 inline bool activateOrigin(){
@@ -73,7 +150,7 @@ inline void inspect(){
     thread=GetWindowThreadProcessId(field,&pid);
     sink=zapquick::endpoint(thread);
     Handle app(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
-    if(!sink||!app){drop();return;}
+    if(!sink||!app||((ticket&1)&&chromium(field)&&!browser.bind())){drop();return;}
     try{
         auto name=std::filesystem::path(zaplib::instance::image(app.h)).stem().wstring();
         if(name.empty()||name.size()>96){drop();return;}
@@ -106,10 +183,33 @@ inline Json transact(bool reading,const wchar_t *value){
         }
     } guard;
     transferStage(reading?11:21);
+    LASTINPUTINFO input{sizeof(input)};
+    if(browser.original&&!GetLastInputInfo(&input))return false;
+    auto uninterrupted=[&]{
+        LASTINPUTINFO current{sizeof(current)};
+        return focused()&&!invalid&&ticket&&GetLastInputInfo(&current)&&current.dwTime==input.dwTime;
+    };
     if(!activateOrigin())return false;
     if(!focused()||!SetPropW(window,channelName,shared.memory.h))return false;
+    const bool web=browser.original!=nullptr;
+    if(web){
+        transferStage(30);
+        if(!browser.selected(browser.original.Get())||!uninterrupted()){drop();return false;}
+        if(!reading){
+            transferStage(31);
+            InterlockedExchange(&frame->state,webCheck);
+            DWORD_PTR checked=0;
+            auto done=SendMessageTimeoutW(sink,transfer,reinterpret_cast<WPARAM>(window),
+                static_cast<LPARAM>(ticket),SMTO_BLOCK|SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,900,&checked);
+            LONG result=InterlockedExchange(&frame->state,idle);
+            if(!done||!checked||result!=ok){drop();return false;}
+            transferStage(32);
+            if(!uninterrupted()||!browser.collapse()){drop();return false;}
+        }
+        if(!uninterrupted()){drop();return false;}
+    }
     transferStage(reading?12:22);
-    InterlockedExchange(&frame->state,reading?zapassistant::read:zapassistant::insert);
+    InterlockedExchange(&frame->state,web?(reading?webRead:webInsert):(reading?zapassistant::read:zapassistant::insert));
     DWORD_PTR reply=0;
     auto done=SendMessageTimeoutW(sink,transfer,reinterpret_cast<WPARAM>(window),static_cast<LPARAM>(ticket),
         SMTO_BLOCK|SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,900,&reply);
@@ -124,7 +224,8 @@ inline Json transact(bool reading,const wchar_t *value){
         return result==uncertain?Json(nullptr):Json(false);
     }
     if(result==tooLarge){drop();return 1;}
-    if(result!=ok||!frame->size||frame->size>maxSelection||!focused()){drop();return false;}
+    if(result!=ok||!frame->size||frame->size>maxSelection||!focused()||
+       (web&&!browser.agrees(*frame))){drop();return false;}
     auto content=zaplib::utf8(std::wstring(frame->text,frame->size));
     SecureZeroMemory(frame->text,sizeof(frame->text));
     return content;
@@ -214,7 +315,7 @@ int run(HWND root,HWND editor,ULONG_PTR stamp){
         Sleep(30);
     }
     if(FAILED(OleInitialize(nullptr)))return 1;
-    struct End{~End(){OleUninitialize();}} cleanup;
+    struct End{~End(){browser={};OleUninitialize();}} cleanup;
     origin=root;field=editor;ticket=stamp;
     if((root||editor)&&root!=GetForegroundWindow())return 2;
     auto prefs=zapset::load();
