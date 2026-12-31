@@ -30,7 +30,7 @@ public final class KeyboardSettingsActivity extends Activity {
         Switch enhance=new Switch(this);enhance.setText("离线候选增强");enhance.setTextColor(Ui.INK);enhance.setContentDescription("离线候选增强开关");enhance.setChecked(CandidateRankingPreferences.enabled(this));enhance.setPadding(0,Ui.dp(this,16),0,Ui.dp(this,16));enhance.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(CandidateRankingPreferences.KEY,on).apply());ranking.addView(enhance);
         ranking.addView(Ui.text(this,"默认开启，在手机上调整精确拼音候选的顺序。基础候选先显示，模型不可用时仍可正常输入；个人置顶、补全和部分选词保持原规则。",13,Ui.MUTED));
         ranking.addView(Ui.text(this,"仅使用当前输入框的有限上下文，发送、切换或位置不确定时清除。隐私输入和搜索不启用增强；输入内容不上传、不保存为聊天历史。",13,Ui.MUTED));
-        LinearLayout info=Ui.card(page);info.addView(Ui.text(this,"当前能力",20,Ui.INK));info.addView(Ui.text(this,"九键 / 全键拼音、英文、符号、表情、光标编辑、本机资料与备份。\n拼音引擎和词库已内置。只有使用离线语音时才需要导入语音包并允许麦克风。",14,Ui.MUTED));
+        LinearLayout info=Ui.card(page);info.addView(Ui.text(this,"当前能力",20,Ui.INK));info.addView(Ui.text(this,"九键 / 全键拼音、英文、符号、表情、光标编辑、本机资料与备份。\n拼音引擎和词库已内置。长按空格使用离线语音，首次录音需要允许麦克风。",14,Ui.MUTED));
         Button back=Ui.button(this,"返回",Ui.BLUE,true);back.setOnClickListener(v->finish());Ui.addButton(page,back);Ui.showPage(this,page);
     }
 }

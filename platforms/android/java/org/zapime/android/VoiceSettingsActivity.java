@@ -18,15 +18,21 @@ public final class VoiceSettingsActivity extends Activity {
     @Override public void onCreate(Bundle state){
         super.onCreate(state);LinearLayout page=Ui.page(this);
         page.addView(Ui.text(this,"离线语音",30,Ui.INK));
-        page.addView(Ui.text(this,"仅语音输入需要语音包，打拼音无需导入。\n录音只在本机识别，不保存、不上传，由你确认插入。",15,Ui.MUTED));
+        boolean bundled=VoiceModels.bundled(this);
+        page.addView(Ui.text(this,bundled?"中英语音已内置，长按空格即可使用。\n录音只在本机识别，不保存、不上传，由你确认插入。":"仅语音输入需要语音包，打拼音无需导入。\n录音只在本机识别，不保存、不上传，由你确认插入。",15,Ui.MUTED));
         LinearLayout model=Ui.card(page);model.addView(Ui.text(this,"中文与英文 · X-ASR",20,Ui.INK));model.addView(Ui.text(this,"2026-06-05 · 流式 INT8",12,Ui.MUTED));
-        model.addView(Ui.text(this,"首次使用需导入配套模型 ZIP（解压约 169 MB）。仅接受本版本固定校验的模型；更换服务器不会影响已安装的离线模型。",14,Ui.MUTED));
+        model.addView(Ui.text(this,bundled?"首次打开自动准备，约需 169 MB 本机空间。无需联网或选择文件。":"首次使用需导入配套模型 ZIP（解压约 169 MB）。仅接受本版本固定校验的模型；更换服务器不会影响已安装的离线模型。",14,Ui.MUTED));
         status=Ui.text(this,VoiceModels.installed(this)?"模型已安装 · 录音前会重新校验":VoiceModels.recoverable(this)?"检测到未完成导入 · 录音前将校验并尝试恢复":"尚未安装模型",14,Ui.BLUE);model.addView(status);
         choose=Ui.button(this,"导入离线模型 ZIP",Ui.BLUE,true);choose.setContentDescription("导入离线语音模型");choose.setOnClickListener(v->{if(busy)return;Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");try{startActivityForResult(intent,1);}catch(ActivityNotFoundException e){status.setText("此设备没有文件选择器");}});Ui.addButton(model,choose);
+        if(bundled){
+            choose.setText("重新准备内置语音包");
+            choose.setContentDescription("重新准备内置语音包");
+            choose.setOnClickListener(v->prepareEmbedded());
+        }
         LinearLayout engines=Ui.card(page);
         engines.addView(Ui.text(this,"离线语音识别引擎",20,Ui.INK));
         engineInfo=Ui.text(this,"",14,Ui.MUTED);engines.addView(engineInfo);
-        useNative=Ui.button(this,"使用 X-ASR（原有离线引擎）",Ui.BG,false);
+        useNative=Ui.button(this,"使用 X-ASR（默认）",Ui.BG,false);
         useNative.setOnClickListener(v->{if(busy)return;VoiceEnginePreferences.select(this,VoiceEnginePreferences.XASR);updateEngines();});
         Ui.addButton(engines,useNative);
         useVoiceKey=Ui.button(this,"使用 VoiceKey 微信离线（实验）",Ui.BG,false);
@@ -70,15 +76,40 @@ public final class VoiceSettingsActivity extends Activity {
         Button permission=Ui.button(this,"允许使用麦克风",Ui.BG,false);permission.setOnClickListener(v->{if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){status.setText("麦克风已允许 · 只在显式开始录音后使用");return;}requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},2);});Ui.addButton(page,permission);
         Button legal=Ui.button(this,"模型与语音组件许可",Ui.BG,false);legal.setOnClickListener(v->showLicenses());Ui.addButton(page,legal);
         Button download=Ui.button(this,"查看项目与模型下载说明",Ui.BG,false);download.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://github.com/ForceMind/ZapIME/blob/main/docs/VOICE_INPUT.md")));}catch(ActivityNotFoundException e){status.setText("请在浏览器打开 github.com/ForceMind/ZapIME");}});Ui.addButton(page,download);
-        page.addView(Ui.text(this,"安装后，长按键盘空格开始语音；轻点仍是空格与选词。也可在键盘工具中打开离线语音。\n设备性能会影响首次加载和识别速度。当前为开发验证功能，模型下载后可断网使用。",12,Ui.MUTED));
+        page.addView(Ui.text(this,"准备完成后，长按键盘空格开始语音；轻点仍是空格与选词。也可在键盘工具中打开离线语音。\n设备性能会影响首次加载和识别速度。可断网使用。",12,Ui.MUTED));
+        if(bundled){
+            download.setVisibility(android.view.View.GONE);
+            prepareEmbedded();
+        }
         Ui.showPage(this,page);
+    }
+    private void prepareEmbedded(){
+        if(busy)return;
+        busy=true;
+        updateEngines();
+        choose.setVisibility(android.view.View.GONE);
+        status.setText("正在准备内置语音包…");
+        android.content.Context app=getApplicationContext();
+        VoiceWorker.EXECUTOR.execute(()->{
+            boolean ok=false;
+            try{VoiceModels.prepareBundled(app,cancelled::get);ok=true;}
+            catch(Exception failure){/* Keep the existing verified installation. */}
+            final boolean ready=ok;
+            runOnUiThread(()->{
+                if(cancelled.get()||isFinishing())return;
+                busy=false;
+                updateEngines();
+                choose.setVisibility(ready?android.view.View.GONE:android.view.View.VISIBLE);
+                status.setText(ready?"离线语音已就绪":"准备未完成，请检查剩余空间并重试。已有语音包已保留。");
+            });
+        });
     }
     private void updateEngines(){
         if(engineInfo==null||voiceKeyStatus==null)return;
         String selected=VoiceEnginePreferences.selected(this);
         boolean ready=VoiceKeyModels.installed(this);
         engineInfo.setText("当前引擎："+(VoiceEnginePreferences.VOICEKEY.equals(selected)?"VoiceKey 微信离线（实验）":"X-ASR · 离线"));
-        voiceKeyStatus.setText(ready?"VoiceKey 模型已导入；开始录音时会重新验证完整性。":"VoiceKey 模型尚未安装 · 原有 X-ASR 完全不受影响。");
+        voiceKeyStatus.setText(ready?"VoiceKey 模型已导入；开始录音时会重新验证完整性。":"VoiceKey 为可选实验引擎，使用默认语音无需导入。");
         useVoiceKey.setEnabled(!busy&&ready);
         chooseVoiceKey.setEnabled(!busy);
         useNative.setEnabled(!busy);

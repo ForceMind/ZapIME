@@ -98,6 +98,14 @@ jobs:
       - name: Build checksum-verified offline import model
         timeout-minutes: 10
         run: python3 scripts/build_voice_model.py --output target/ZapIME-XASR-model.zip
+      - name: Verify the separate X-ASR personal development APKs
+        run: bash scripts/build_android_personal.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZapIME-personal-arm64-development
+          path: target/android-personal/arm64-v8a.apk
+          compression-level: 0
+          if-no-files-found: error
       - name: Synthesize fixed Mandarin fixture
         run: |
           .venv-voice/bin/python scripts/voice_probe.py synthesize
@@ -127,6 +135,7 @@ jobs:
             target/android-arm64-v8a/ZapIME-0.1.0-dev-arm64-v8a.apk
             target/android-x86_64/ZapIME-0.1.0-dev-x86_64.apk
             target/android-previous/previous.apk
+            target/android-personal/x86_64.apk
             target/upgrade-evidence/
             target/device-smoke/
             target/device-smoke-evidence/${{ github.run_id }}-${{ github.run_attempt }}/
@@ -181,6 +190,8 @@ jobs:
           import sys, shutil
           sys.path.insert(0, 'scripts')
           from check_apk import check_contents
+          from check_personal_apk import verify
+          verify(Path("target/android-x86_64/ZapIME-0.1.0-dev-x86_64.apk"), Path("target/android-personal/x86_64.apk"))
           # The download also carries API28 evidence. Keep that immutable in its
           # original artifact; modern gates must create fresh per-device output.
           for directory in ('device-smoke', 'device-smoke-evidence', 'voice-android', 'upgrade-evidence'):

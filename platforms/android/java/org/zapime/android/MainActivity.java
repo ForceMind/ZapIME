@@ -16,9 +16,42 @@ public final class MainActivity extends Activity {
     private Button legacyConnection;
     private Button enable,choose;
     private TextView hint;
+    private Button voice;
+    private boolean preparingVoice;
+    private static volatile boolean voiceVerified;
+    private void prepareVoice(){
+        if(preparingVoice||!VoiceModels.bundled(this))return;
+        if(voiceVerified&&VoiceModels.installed(this)){
+            voice.setText("离线语音 · 内置语音包已就绪");
+            return;
+        }
+        preparingVoice=true;
+        voice.setText("离线语音 · 正在准备内置语音包");
+        android.content.Context app=getApplicationContext();
+        VoiceWorker.EXECUTOR.execute(()->{
+            boolean ready=false;
+            try{VoiceModels.prepareBundled(app,Thread.currentThread()::isInterrupted);ready=true;}
+            catch(Exception unavailable){/* The voice page offers a verified retry. */}
+            final boolean ok=ready;
+            runOnUiThread(()->{
+                preparingVoice=false;
+                voiceVerified=ok;
+                if(!isDestroyed()&&!isFinishing())
+                    voice.setText(ok?"离线语音 · 内置语音包已就绪":"离线语音 · 准备失败，点击重试");
+            });
+        });
+    }
+    private final Runnable recheck=this::refreshSteps;
     private final ContentObserver imeChanges=new ContentObserver(new android.os.Handler(android.os.Looper.getMainLooper())){
-        @Override public void onChange(boolean selfChange){refreshSteps();}
+        @Override public void onChange(boolean selfChange){refreshAfterChange();}
     };
+    private void refreshAfterChange(){
+        if(enable==null)return;
+        refreshSteps();
+        // A settings notification can precede the IME manager's refreshed enabled list.
+        enable.removeCallbacks(recheck);
+        enable.postDelayed(recheck,350);
+    }
     private void refreshSteps(){
         if(enable==null)return;
         ComponentName ime=new ComponentName(this,ZapInputMethodService.class);
@@ -42,17 +75,18 @@ public final class MainActivity extends Activity {
     }
     @Override public void onWindowFocusChanged(boolean focused){
         super.onWindowFocusChanged(focused);
-        if(focused)refreshSteps();
+        if(focused)refreshAfterChange();
     }
     @Override protected void onPause(){
         getContentResolver().unregisterContentObserver(imeChanges);
+        enable.removeCallbacks(recheck);
         super.onPause();
     }
     @Override protected void onResume() {
         super.onResume();
         for(String key:new String[]{Settings.Secure.ENABLED_INPUT_METHODS,Settings.Secure.DEFAULT_INPUT_METHOD})
             getContentResolver().registerContentObserver(Settings.Secure.getUriFor(key),false,imeChanges);
-        refreshSteps();
+        refreshAfterChange();
         AccountLoginProtocol.Config config = NativeAccount.active(this);
         if (legacyConnection != null) legacyConnection.setVisibility(
                 config != null && config.builtin() ? android.view.View.GONE : android.view.View.VISIBLE);
@@ -71,7 +105,9 @@ public final class MainActivity extends Activity {
         EditText editor=new EditText(this);editor.setHint("输入 nihao 或九键 64426");editor.setMinLines(2);editor.setMaxLines(3);Ui.field(editor);test.addView(editor);
         LinearLayout data=Ui.card(page);data.addView(Ui.text(this,"我的资料",20,Ui.INK));data.addView(Ui.text(this,"词库、短语与收藏，保存在你手中。",14,Ui.MUTED));Button personal=Ui.button(this,"管理资料与备份  →",Ui.BG,false);personal.setContentDescription("个人资料 · 离线管理与备份");personal.setOnClickListener(v->startActivity(new Intent(this,PersonalDataActivity.class)));Ui.addButton(data,personal);
         Button keyboard=Ui.button(this,"键盘与反馈",Ui.BG,false);keyboard.setContentDescription("键盘与反馈设置");keyboard.setOnClickListener(v->startActivity(new Intent(this,KeyboardSettingsActivity.class)));Ui.addButton(page,keyboard);
-        Button voice=Ui.button(this,"离线语音 · 可选语音包与权限",Ui.BG,false);voice.setOnClickListener(v->startActivity(new Intent(this,VoiceSettingsActivity.class)));Ui.addButton(page,voice);
+        voice=Ui.button(this,"离线语音 · 可选语音包与权限",Ui.BG,false);voice.setOnClickListener(v->startActivity(new Intent(this,VoiceSettingsActivity.class)));Ui.addButton(page,voice);
+        voice.setContentDescription("离线语音设置");
+        prepareVoice();
         AccountLoginProtocol.Config syncConfig = NativeAccount.active(this);
         if (syncConfig != null) {
             ForegroundSync.install(getApplication(), syncConfig);

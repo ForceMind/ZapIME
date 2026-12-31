@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """In-place update on the ephemeral CI emulator, before the clean input gates."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
 import time
@@ -15,6 +16,7 @@ package = "org.zapime.android"
 ime = package + "/.ZapInputMethodService"
 output = Path("target/upgrade-evidence")
 output.mkdir(parents=True, exist_ok=True)
+files = "/sdcard/Android/data/org.zapime.android.test/files/"
 
 
 def run(*args):
@@ -39,6 +41,19 @@ def select(method):
     raise SystemExit("System IME selection did not settle")
 
 
+def checkpoint(job, name):
+    # Leave the same Activity and instrumentation alive while the host changes
+    # settings. Only this test APK produces the two synthetic screenshots.
+    for _ in range(160):
+        if job.done():
+            job.result()
+            raise SystemExit("Setup probe finished before " + name)
+        if run("shell", "if test -s " + files + name + "; then echo ready; fi") == "ready":
+            return
+        time.sleep(.2)
+    raise SystemExit("Missing setup checkpoint " + name)
+
+
 with offline_product(adb, output):
     system, _ = system_keyboard(adb)
     if "versionCode=2 " not in run("shell", "dumpsys", "package", package):
@@ -49,18 +64,24 @@ with offline_product(adb, output):
         select(ime)
         probe("previous")
         select(system)
-        run("install", "-r", "target/android-x86_64/ZapIME-0.1.0-dev-x86_64.apk")
+        run("install", "-r", "target/android-personal/x86_64.apk")
         if "versionCode=3 " not in run("shell", "dumpsys", "package", package):
             raise SystemExit("Missing new version")
         if ime not in run("shell", "ime", "list", "-s").splitlines():
             raise SystemExit("Lost IME enablement during upgrade")
         run("shell", "ime", "disable", ime)
-        probe("disabled")
-        run("shell", "ime", "enable", ime)
-        probe("enabled")
-        select(ime)
-        probe("selected")
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            job = worker.submit(probe, "setup")
+            checkpoint(job, "upgrade-disabled.png")
+            run("shell", "ime", "enable", ime)
+            if ime not in run("shell", "ime", "list", "-s").splitlines():
+                raise SystemExit("IME was not enabled by the system")
+            checkpoint(job, "upgrade-enabled.png")
+            select(ime)
+            job.result()
+        if "android.permission.RECORD_AUDIO: granted=true" in run("shell", "dumpsys", "package", package):
+            raise SystemExit("Microphone granted during automatic model preparation")
     finally:
         select(system)
-        run("pull", "/sdcard/Android/data/org.zapime.android.test/files/.", str(output))
+        run("pull", files + ".", str(output))
     print("PASS A0 upgrade 2 -> 3 with enabled keyboard, retained layout and home trial")

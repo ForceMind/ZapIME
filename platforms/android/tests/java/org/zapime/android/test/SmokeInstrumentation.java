@@ -471,7 +471,7 @@ public final class SmokeInstrumentation extends Instrumentation {
     private void upgradeAcceptance() throws Exception {
         if(!ciDiagnostics)throw new Exception("Expected dedicated CI diagnostics");
         stage="A0_"+upgradeMode;
-        if(upgradeMode.equals("previous")||upgradeMode.equals("disabled")){
+        if(upgradeMode.equals("previous")||upgradeMode.equals("setup")){
             Intent probe=new Intent(getTargetContext(),ProbeActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
             getContext().startActivity(probe);
@@ -483,11 +483,13 @@ public final class SmokeInstrumentation extends Instrumentation {
             click("probe-open-settings",true);
             waitFor("第 1 步 · 在系统设置中启用闪电输入法");
             if(waitFor("2  切换到闪电输入法",true).isEnabled())throw new Exception("Early picker");
-        }else if(upgradeMode.equals("enabled")){
+            screenshot("upgrade-disabled.png");
+            stage="A0_enabled";
             // No relaunch: the already visible main page has to react to the real setting.
             waitFor("第 2 步 · 选择闪电输入法作为当前键盘");
             if(!waitFor("2  切换到闪电输入法",true).isEnabled())throw new Exception("Picker disabled");
-        }else if(upgradeMode.equals("selected")){
+            screenshot("upgrade-enabled.png");
+            stage="A0_selected";
             waitFor("准备好了，试试下方的输入框吧");
             String hint="输入 nihao 或九键 64426";
             reveal(hint);click(hint,false);
@@ -506,6 +508,14 @@ public final class SmokeInstrumentation extends Instrumentation {
             click("你好",true);waitFor("⚡ 闪电 · 离线");
             if(!"android.widget.EditText".contentEquals(waitFor("你好").getClassName()))
                 throw new Exception("Trial text not committed");
+            click("收起键盘",true);
+            stage="A0_auto_xasr";
+            Thread.sleep(450);
+            reveal("离线语音设置");
+            waitFor("离线语音 · 内置语音包已就绪",true);
+            click("离线语音 · 内置语音包已就绪",true);
+            waitFor("离线语音已就绪");
+            if(find("导入离线语音模型")!=null)throw new Exception("Manual import required");
         }else throw new Exception("Unknown upgrade probe");
         screenshot("upgrade-"+upgradeMode+".png");
     }

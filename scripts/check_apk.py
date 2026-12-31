@@ -168,6 +168,7 @@ def check_contents(path):
         attribution = apk.read("assets/voice-licenses/voicekey-source.txt").decode("utf-8")
         assert "https://github.com/J3n5en/voicekey" in attribution and "3ba017826eef7fac405198510b03859eb5b6c8c4" in attribution, "wrong VoiceKey source attribution"
         assert json.loads(apk.read("assets/voice-model.json")) == model_config(), "untrusted packaged model catalog"
+        assert "assets/zapime-xasr.zip" not in entries, "ordinary APK must not include the personal voice bundle"
         assert not any(name.lower().endswith((".onnx", ".xnet", ".pcm", ".wav")) for name in entries), "voice weights and recordings must remain outside the APK"
     print("PASS packaged APK native hashes, model catalog, notices and explicit model boundary:", abi)
 

@@ -13,6 +13,20 @@ import org.json.*;
 
 /** Only the model pinned in the APK is accepted. Imported manifests are never executed. */
 final class VoiceModels {
+    private static final String BUNDLE="zapime-xasr.zip";
+    static boolean bundled(Context context){
+        try(InputStream model=context.getAssets().open(BUNDLE)){return true;}
+        catch(IOException missing){return false;}
+    }
+    // Voice worker only. The ZIP is an input, never the source of trusted hashes.
+    static synchronized File prepareBundled(Context context,BooleanSupplier cancelled)throws Exception {
+        try{return verified(context,cancelled);}
+        catch(IOException invalid){check(cancelled);}
+        try(InputStream model=context.getAssets().open(BUNDLE)){
+            importZip(context,model,cancelled);
+        }
+        return verified(context,cancelled);
+    }
     private static JSONObject config(Context context)throws Exception {
         try(InputStream in=context.getAssets().open("voice-model.json")) {
             ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[1024];int n;

@@ -134,6 +134,13 @@ public final class ZapInputMethodService extends InputMethodService {
         View decor=getWindow().getWindow().getDecorView();int flags=decor.getSystemUiVisibility();decor.setSystemUiVisibility(theme.dark?flags&~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:flags|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         ++railBuilds;
         LinearLayout panel=Ui.column(this);panel.setPadding(dp(2),0,dp(2),dp(6));panel.setBackgroundColor(theme.deck);
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            panel.setOnApplyWindowInsetsListener((view,insets)->{
+                android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.navigationBars());
+                view.setPadding(dp(2)+bars.left,0,dp(2)+bars.right,Math.max(dp(6),bars.bottom));
+                return insets;
+            });
+        }
         status=Ui.text(this,"",12,theme.muted);status.setGravity(Gravity.CENTER_VERTICAL);status.setBackgroundColor(theme.toolbar);status.setSingleLine(true);status.setEllipsize(android.text.TextUtils.TruncateAt.START);status.setPadding(dp(12),0,0,0);panel.addView(status,new LinearLayout.LayoutParams(-1,dp(22)));
         HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.setFillViewport(true);scroll.setHorizontalScrollBarEnabled(false);scroll.setBackgroundColor(theme.toolbar);candidates=new LinearLayout(this);candidates.setGravity(Gravity.CENTER_VERTICAL);scroll.addView(candidates,new android.widget.FrameLayout.LayoutParams(-1,-1));panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(46)));
         nineKey=getSharedPreferences("keyboard",MODE_PRIVATE).getBoolean("nine_key",false);
@@ -232,6 +239,7 @@ public final class ZapInputMethodService extends InputMethodService {
         String hint="",icon="";
         if(action.startsWith("t9-")){hint=action.substring(3);label=new String[]{"","","ABC","DEF","GHI","JKL","MNO","PQRS","TUV","WXYZ"}[Integer.parseInt(hint)];}
         if(action.equals("分词")){hint="1";label="分词";}
+        if(action.equals("符"))label="符号";
         if(action.equals("⌫"))icon="back";if(action.equals("⇧"))icon="shift";if(action.equals("↵"))icon="enter";if(action.equals("表情"))icon="emoji";if(action.equals("空格")&&chinese&&nineKey&&layer.equals("letters")&&!searchActive)icon="voice-space";
         Button b=new KeyCap(this,label,hint,icon,special,theme);b.setContentDescription(action.startsWith("t9-")?"九键 "+hint:action);
         if(action.equals("⇧")&&shift)b.setBackground(Ui.shape(this,theme.accent,7));
@@ -264,8 +272,8 @@ public final class ZapInputMethodService extends InputMethodService {
             if(action.equals("空格")&&chinese&&nineKey&&layer.equals("letters")&&!searchActive)label="空格";
             if(action.length()==1&&Character.isLetter(action.charAt(0)))label=shift?action.toUpperCase(java.util.Locale.ROOT):action;
             boolean special=action.equals("⇧")||action.equals("⌫")||action.equals("↵")||action.equals("123")||action.equals("中/英")||action.equals("返回");
-            Button b=key(label,action,special);if(action.startsWith("t9-")){b.setTextSize(17);b.setIncludeFontPadding(false);b.setGravity(Gravity.CENTER);b.setContentDescription("九键 "+action.substring(3));}float weight=chinese&&nineKey&&layer.equals("letters")&&!searchActive?1:action.equals("空格")?3.5f:action.equals("↵")?1.5f:layer.equals("letters")&&(action.equals("⇧")||action.equals("⌫"))?1.3f:1;
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(46),weight);p.setMargins(dp(3),dp(3),dp(3),dp(3));row.addView(b,p);
+            Button b=key(label,action,special);if(action.startsWith("t9-")){b.setTextSize(17);b.setIncludeFontPadding(false);b.setGravity(Gravity.CENTER);b.setContentDescription("九键 "+action.substring(3));}float weight=chinese&&nineKey&&layer.equals("letters")&&!searchActive?1:action.equals("空格")?3.5f:action.equals("中/英")?1.6f:action.equals("123")?1.4f:action.equals("↵")?1.5f:layer.equals("letters")&&(action.equals("⇧")||action.equals("⌫"))?1.3f:1;
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(46),weight);p.setMargins(dp(2),dp(3),dp(2),dp(3));row.addView(b,p);
         }body.addView(row,new LinearLayout.LayoutParams(-1,dp(52)));
     }
     private void renderKeys() {
@@ -932,7 +940,12 @@ public final class ZapInputMethodService extends InputMethodService {
             // Remote editor queries can wait seconds. Keep Cancel and the IME
             // main looper responsive even when the other App is not responding.
             VoiceWorker.EXECUTOR.execute(()->{
-                boolean modelReady=false;try{modelReady=engine.available(()->VoiceModels.installed(this)||VoiceModels.recoverable(this),()->VoiceKeyModels.installed(this)||VoiceKeyModels.recoverable(this));}catch(RuntimeException ignored){}
+                boolean modelReady=false;
+                try{
+                    if(!engine.voiceKey()&&!VoiceModels.installed(this)&&VoiceModels.bundled(this))
+                        VoiceModels.prepareBundled(this,Thread.currentThread()::isInterrupted);
+                    modelReady=engine.available(()->VoiceModels.installed(this)||VoiceModels.recoverable(this),()->VoiceKeyModels.installed(this)||VoiceKeyModels.recoverable(this));
+                }catch(Exception ignored){}
                 if(!modelReady){main.post(()->{if(ticket==voiceTicket&&epoch==active&&layer.equals("voice")){cancelVoice(true);open(VoiceSettingsActivity.class);}});return;}
                 String[] context=voiceContext(target);main.post(()->{
                 if(ticket!=voiceTicket||epoch!=active||!layer.equals("voice"))return;
