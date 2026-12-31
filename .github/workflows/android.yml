@@ -72,6 +72,15 @@ jobs:
           path: target/android-arm64-v8a/ZapIME-0.1.0-dev-arm64-v8a.apk
           if-no-files-found: error
       - run: bash scripts/build_android.sh x86_64
+      - name: Retrieve previous Android host sources only
+        uses: actions/checkout@v4
+        with:
+          ref: 28ee33df1d202048ce31190ef0ef27ce8647f7a7
+          path: target/previous-host
+          sparse-checkout: platforms/android
+          persist-credentials: false
+      - name: Build previous host with the same ephemeral CI certificate
+        run: bash scripts/build_android_previous.sh
       - run: bash scripts/build_android_tests.sh
       - uses: actions/setup-python@v6
         with:
@@ -107,7 +116,8 @@ jobs:
           target: default
           emulator-boot-timeout: 300
           script: |
-            adb install -r target/android-x86_64/ZapIME-0.1.0-dev-x86_64.apk
+            adb install target/android-previous/previous.apk
+            python3 scripts/android_upgrade_smoke.py "$(command -v adb)" emulator-5554
             python3 scripts/android_acceptance.py "$(command -v adb)" emulator-5554
       - uses: actions/upload-artifact@v4
         if: always()
@@ -116,6 +126,8 @@ jobs:
           path: |
             target/android-arm64-v8a/ZapIME-0.1.0-dev-arm64-v8a.apk
             target/android-x86_64/ZapIME-0.1.0-dev-x86_64.apk
+            target/android-previous/previous.apk
+            target/upgrade-evidence/
             target/device-smoke/
             target/device-smoke-evidence/${{ github.run_id }}-${{ github.run_attempt }}/
             target/voice-android/
@@ -195,13 +207,15 @@ jobs:
           heap-size: '512M'
           emulator-boot-timeout: 300
           script: |
-            adb install -r target/android-x86_64/ZapIME-0.1.0-dev-x86_64.apk
+            adb install target/android-previous/previous.apk
+            python3 scripts/android_upgrade_smoke.py "$(command -v adb)" emulator-5554
             python3 scripts/android_acceptance.py "$(command -v adb)" emulator-5554
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ZapIME-Android-API-${{ matrix.api }}-acceptance
           path: |
+            target/upgrade-evidence/
             target/device-smoke/
             target/device-smoke-evidence/${{ github.run_id }}-${{ github.run_attempt }}/
             target/voice-android/
