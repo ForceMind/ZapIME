@@ -14,8 +14,13 @@ static void browserExercise(bool edge){
     <textarea autofocus spellcheck="false" rows="6" cols="60"></textarea>
     <script>
     const box=document.querySelector("textarea");
-    let starts=0,ends=0;
+    let starts=0,ends=0,assistant=false;
     function report(){
+      if(assistant){
+        document.title=box.value==="ASOURCEafterZ"&&box.selectionStart===12&&box.selectionEnd===12?"ZapIME-appended":
+          box.value==="ASOURCEZ"&&box.selectionStart===1&&box.selectionEnd===7?"ZapIME-selected":"ZapIME-changed";
+        return;
+      }
       document.title=document.activeElement!==box?"ZapIME-blur":
         starts>ends?"ZapIME-composing":box.value==="\u4f60\u597d"&&starts===1&&ends===1?"ZapIME-committed":
         box.value==="\u4f60\u597dab"&&starts===1&&ends===1?"ZapIME-english":
@@ -26,6 +31,12 @@ static void browserExercise(bool edge){
     box.addEventListener("compositionstart",()=>{++starts;report()});
     box.addEventListener("compositionend",()=>{++ends;report()});
     box.oninput=box.onfocus=box.onblur=report;
+    box.addEventListener("keydown",e=>{
+      if(e.key==="F2"&&document.title==="ZapIME-cancelled"&&document.hasFocus()){
+        e.preventDefault();assistant=true;box.value="ASOURCEZ";box.setSelectionRange(1,7);report();
+      }
+    });
+    document.addEventListener("selectionchange",()=>{if(assistant)report()});
     window.onload=()=>{box.focus();report()};
     </script>)HTML";
     page.close();require(page.good(),"browser_fixture");
@@ -193,6 +204,24 @@ static void browserExercise(bool edge){
                 "browser_cancel_before_close");
         settle();
         std::cout<<"PASS browser left Shift English and right Shift Chinese\n";
+        if(!edge){
+            press(VK_F2);
+            require(wait([&]{return titled(window,L"ZapIME-selected");},2000),"browser_assistant_selection");
+            settle();
+            GUITHREADINFO gui{sizeof(gui)};
+            require(GetForegroundWindow()==window&&GetGUIThreadInfo(0,&gui)&&owns(gui.hwndFocus),
+                    "browser_assistant_focus");
+            auto field=gui.hwndFocus;
+            auto sink=zapquick::endpoint(GetWindowThreadProcessId(field,nullptr));
+            require(sink&&owns(sink)&&SetPropW(window,L"ZapIME.Test.RestoreFocus",field)&&
+                    SetPropW(field,L"ZapIME.ActivationProbe",reinterpret_cast<HANDLE>(1)),"browser_assistant_endpoint");
+            driveAssistant(window,field,sink,true);
+            require(wait([&]{return titled(window,L"ZapIME-appended")&&GetForegroundWindow()==window;},2000),
+                    "browser_assistant_exact_body");
+            RemovePropW(window,L"ZapIME.Test.RestoreFocus");
+            RemovePropW(field,L"ZapIME.ActivationProbe");
+            std::cout<<"PASS W13.2 Chrome selected span, exact request and single append with caret\n";
+        }
     }catch(...){
         std::cout<<"browser_probe closed_after_failure="<<close()<<std::endl;
         throw;

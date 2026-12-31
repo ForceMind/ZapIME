@@ -121,6 +121,7 @@ def main():
             or "PASS W2 W3 sentence selection and continuation or cancellation in RichEdit" not in lines
             or "PASS W4 exact personal candidate, confirmed learning and private exclusion" not in lines
             or "PASS W13.2 RichEdit private exclusion, selected span, moved target, append once and caret insert" not in lines
+            or "PASS W13.2 Chrome selected span, exact request and single append with caret" not in lines
             or "PASS W4 candidate right click, Escape, pin and undo" not in lines
             or "PASS W5 independent Chinese search, single paste, stale record and caret change" not in lines
             or "PASS W5 explicit clipboard save in hosted fixture" not in lines

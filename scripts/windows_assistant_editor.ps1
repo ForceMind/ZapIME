@@ -9,10 +9,19 @@ function Test-AssistantEditor {
         $Owner -le 0 -or (Get-Process -Id $Owner).Path -ne (Join-Path $stage 'ZapIMEWindowsProfileProbe.exe')) {
         throw 'Dedicated assistant editor fixture required'
     }
+    $windowOwner=$Owner
+    if($Browser){
+        [void][ModelWindow]::GetWindowThreadProcessId([IntPtr]$Frame,[ref]$windowOwner)
+        $chrome=Get-Process -Id $windowOwner
+        if($chrome.Path -ne (Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe') -or
+           $chrome.MainWindowHandle.ToInt64() -ne $Frame -or !$chrome.MainWindowTitle.StartsWith('ZapIME-selected')){
+            throw 'Expected only the synthetic Chrome editor'
+        }
+    }
     foreach($handle in $Frame,$Sink,$Editor) {
         $actual=0
         [void][ModelWindow]::GetWindowThreadProcessId([IntPtr]$handle,[ref]$actual)
-        if($actual -ne $Owner){throw 'Unexpected editor process'}
+        if($actual -ne $windowOwner){throw 'Unexpected editor process'}
     }
     if([ModelWindow]::GetProp([IntPtr]$Frame,'ZapIME.Test.RestoreFocus').ToInt64() -ne $Editor -or
        [ModelWindow]::GetProp([IntPtr]$Sink,'ZapIME.QuickEndpoint.1') -eq 0){throw 'Unmarked editor'}
@@ -35,12 +44,13 @@ function Test-AssistantEditor {
         $out=[IO.File]::Open($file,[IO.FileMode]::CreateNew)
         $created=$true
         try { $out.Write($protected,0,$protected.Length) } finally { $out.Dispose() }
-        foreach($mode in 'moved','after','here') {
-            Write-Output "W13.2 testing RichEdit $mode"
+        $modes=if($Browser){'after'}else{'moved','after','here'}
+        foreach($mode in $modes) {
+            Write-Output "W13.2 testing browser=$Browser mode=$mode"
             if([ModelWindow]::GetForegroundWindow().ToInt64() -ne $Frame){throw 'Fixture lost foreground'}
             $selected=$mode -ne 'here'
             $end=if($selected){7}else{1}
-            [void][ModelWindow]::SendMessageW([IntPtr]$Editor,0xB1,1,$end)
+            if(!$Browser){[void][ModelWindow]::SendMessageW([IntPtr]$Editor,0xB1,1,$end)}
             Start-Sleep -Milliseconds 90
             $stamp=[ModelWindow]::SendMessageW([IntPtr]$Sink,$CaptureMessage,[IntPtr]$Editor,0).ToInt64()
             if($stamp -le 1 -or [bool]($stamp -band 1) -ne $selected){throw "Unexpected TSF capture $stamp"}
@@ -99,6 +109,10 @@ function Test-AssistantEditor {
                 }
                 if($proc.ExitCode -ne 0){throw "Assistant exit code $($proc.ExitCode) in $mode"}
                 if($listener.Pending()){throw "Assistant request replay in $mode"}
+            } catch {
+                $editPhase=[ModelWindow]::GetProp([IntPtr]$Sink,'ZapIME.Stage').ToInt64()
+                Write-Output "W13.2 stopped in $mode, editor stage $editPhase"
+                throw
             } finally {
                 if(!$proc.HasExited){
                     [void]$proc.CloseMainWindow()

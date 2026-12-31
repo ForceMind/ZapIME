@@ -39,22 +39,41 @@ struct Range {
     ComPtr<ITfRange> range;
     ComPtr<ITfSource> source;
     ComPtr<Changes> changes;
+    // A cloned live range can move with the text store when the editor
+    // loses focus. ACP providers expose fixed, text-free UTF-16 offsets.
+    LONG anchor=-1,length=0;
+    static bool extent(ITfRange *span,LONG &start,LONG &size){
+        ComPtr<ITfRangeACP> acp;
+        return span&&span->QueryInterface(IID_PPV_ARGS(&acp))==S_OK&&acp&&
+            acp->GetExtent(&start,&size)==S_OK&&start>=0&&size>=0&&size<=LONG_MAX-start;
+    }
     DWORD cookie=TF_INVALID_COOKIE;
     ~Range(){if(source&&cookie!=TF_INVALID_COOKIE)source->UnadviseSink(cookie);}
     bool bind(HWND h,ITfContext *ctx,TfEditCookie edit,ITfRange *span,ULONG_PTR id){
         BOOL empty=FALSE;
         if(span->IsEmpty(edit,&empty)!=S_OK||span->Clone(&range)!=S_OK||!range||
            ctx->QueryInterface(IID_PPV_ARGS(&source))!=S_OK||!source)return false;
+        LONG start=0,size=0;
+        if(extent(span,start,size)){
+            if((size==0)!=(empty!=FALSE))return false;
+            anchor=start;length=size;
+        }
         changes.Attach(new Changes);
         if(source->AdviseSink(IID_ITfTextEditSink,static_cast<ITfTextEditSink*>(changes.Get()),&cookie)!=S_OK)return false;
         field=h;context=ctx;ticket=id|(empty?0:1);
         return true;
     }
-    bool same(ITfContext *ctx,TfEditCookie edit,ITfRange *selection)const{
+    bool same(ITfContext *ctx,TfEditCookie edit,ITfRange *selection,uintptr_t *why=nullptr)const{
+        auto refuse=[&](uintptr_t code){if(why)*why=code;return false;};
+        if(ctx!=context.Get()||field!=GetFocus())return refuse(51);
+        if(changes->changed)return refuse(52);
         LONG start=0,end=0;
-        return ctx==context.Get()&&field==GetFocus()&&!changes->changed&&
-            selection->CompareStart(edit,range.Get(),TF_ANCHOR_START,&start)==S_OK&&!start&&
-            selection->CompareEnd(edit,range.Get(),TF_ANCHOR_END,&end)==S_OK&&!end&&!changes->changed;
+        if(anchor>=0){
+            if(!extent(selection,start,end))return refuse(53);
+            if(start!=anchor||end!=length)return refuse(54);
+        }else if(selection->CompareStart(edit,range.Get(),TF_ANCHOR_START,&start)!=S_OK||start||
+                 selection->CompareEnd(edit,range.Get(),TF_ANCHOR_END,&end)!=S_OK||end)return refuse(55);
+        return !changes->changed&&field==GetFocus();
     }
     void unwatch(){
         auto hold=std::move(source);

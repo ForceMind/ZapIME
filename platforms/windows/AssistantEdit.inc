@@ -78,10 +78,14 @@
         }
         auto lease=assistant;
         auto frame=exchangeFrame;
-        phase(lease&&lease->changes->changed?43:42);
-        if(!lease||!frame||lease->ticket!=op.at("ticket")||
-           !lease->same(context,cookie,span.Get())||!safeWindow(lease->field))return E_ABORT;
+        phase(42);
+        if(!lease||!frame||lease->ticket!=op.at("ticket"))return E_ABORT;
+        uintptr_t reason=43;
+        if(!lease->same(context,cookie,span.Get(),&reason)||!safeWindow(lease->field)){
+            phase(reason);return E_ABORT;
+        }
         if(op.at("read").get<bool>()){
+            phase(56);
             if(!(lease->ticket&1))return E_ABORT;
             std::vector<WCHAR> selectedText(maxSelection+1);
             ULONG count=0;
@@ -89,7 +93,9 @@
             if(count>maxSelection){
                 InterlockedExchange(&frame->state,tooLarge);return E_ABORT;
             }
-            if(!lease->same(context,cookie,span.Get())||!safeWindow(lease->field)||
+            phase(57);
+            if((lease->anchor>=0&&count!=static_cast<ULONG>(lease->length))||
+               !lease->same(context,cookie,span.Get())||!safeWindow(lease->field)||
                !canUseLibrary(cookie,context,span.Get(),true)||wmemchr(selectedText.data(),0,count))return E_ABORT;
             memcpy(frame->text,selectedText.data(),count*sizeof(WCHAR));frame->size=count;
             SecureZeroMemory(selectedText.data(),count*sizeof(WCHAR));

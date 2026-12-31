@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-param([long]$Editor,[long]$Frame,[long]$Sink,[int]$CaptureMessage,[int]$Owner)
+param([long]$Editor,[long]$Frame,[long]$Sink,[int]$CaptureMessage,[int]$Owner,[switch]$Browser)
 # Only use UI Automation on a newly launched isolated settings process in CI.
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or

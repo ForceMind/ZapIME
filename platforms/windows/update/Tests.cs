@@ -89,6 +89,10 @@ namespace ZapIME
                 "9b06a928bad0daf5c7bc3a3ada0fc2d32f0a3d11948dd37148ff214ff4fd58ad",
                 "57c5e0ccff9ba0f3c3c99e3cfba882ff5b2e5c2f4b4088bcf5e8392144391c93",
                 "e89f81536aa4b0569fe6589cad4e579bb9e9d08b2f15e747a56ebb24d33d3831");
+            CheckPointerSet("87fe635", "3ff0aa9918da9485058c8515c9f33d46a3b186eac275a8700b3679de9579a512",
+                "32d189b76fe01c5d07801ad1a595ce4fe5e7e79b7e0f5d46a78eb0a209369c25",
+                "9b06a928bad0daf5c7bc3a3ada0fc2d32f0a3d11948dd37148ff214ff4fd58ad",
+                "f21aed6321d1d2b738fcb7968cc5594822fac83e2174f7eac70d5f9d7afbf115");
         }
         static void CheckPointerSet(string active, string original, string primary, string fallback, string packagedFallback)
         {
@@ -98,7 +102,7 @@ namespace ZapIME
             Directory.CreateDirectory(root);
             try
             {
-                foreach (string id in new[] { "b2beb3a", "db7de90", "c31047d", "bf356f2", "1234567", "8f5ec8e", "e408dd2", "28e488b", "8fca44f",
+                foreach (string id in new[] { "87fe635", "b2beb3a", "db7de90", "c31047d", "bf356f2", "1234567", "8f5ec8e", "e408dd2", "28e488b", "8fca44f",
                                               "83f7078", "d8f40bd", "0d75ef6", "8e6ee92", "365f558", "0449a64", "3d23ff0" })
                 {
                     string dir = Directory.CreateDirectory(Path.Combine(root, id)).FullName;
@@ -106,12 +110,13 @@ namespace ZapIME
                     try
                     {
                         File.WriteAllText(path, pair);
-                        bool retained = id != active && id != "1234567" && id != "b2beb3a" &&
-                            (id != "db7de90" || active == "b2beb3a") &&
-                            (id != "c31047d" || active == "db7de90" || active == "b2beb3a");
+                        bool retained = id != active && id != "1234567" && id != "87fe635" &&
+                            (id != "b2beb3a" || active == "87fe635") &&
+                            (id != "db7de90" || active == "b2beb3a" || active == "87fe635") &&
+                            (id != "c31047d" || active == "db7de90" || active == "b2beb3a" || active == "87fe635");
                         Require(Installation.VerifiedPriorPointer(dir, original, active) == retained,
                             "retained bridge membership " + id);
-                        foreach (string owner in new[] { null, "8f5ec8e", "bf356f2", "c31047d", "db7de90", "b2beb3a" })
+                        foreach (string owner in new[] { null, "8f5ec8e", "bf356f2", "c31047d", "db7de90", "b2beb3a", "87fe635" })
                             if (owner != active)
                                 Require(!Installation.VerifiedPriorPointer(dir, original, owner), "wrong bridge owner");
                         foreach (string bad in new[] { fallback + "\n" + primary, pair + "\n",

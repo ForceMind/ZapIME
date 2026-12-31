@@ -311,6 +311,7 @@ struct VisibilityTrace {
         require(window&&editorPopup(editor)==window&&hides==0&&GetWindowTextLengthW(window)>0,"candidate_interrupted");
     }
 };
+static void driveAssistant(HWND root,HWND field,HWND sink,bool browser);
 #include "BrowserExercise.h"
 static void verifyGeometry(){
     using namespace zapui;
@@ -392,6 +393,16 @@ static void assistantTest(const OwnedFocusWindow &window){
     require(denied==zapassistant::denied,"assistant_deny_private");
     require(SetWindowTextW(field,L"ASOURCEZ")!=FALSE,"assistant_fixture_text");
     pumpFor(80);
+    driveAssistant(root,field,sink,false);
+    DWORD start=0,end=0;
+    SendMessageW(field,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
+    wchar_t actual[128]{};
+    GetWindowTextW(field,actual,128);
+    require(!wcscmp(actual,L"AhereSOURCEafterZ")&&start==5&&end==5,"assistant_body_and_caret");
+    RemovePropW(root,L"ZapIME.Test.RestoreFocus");
+    std::cout<<"PASS W13.2 RichEdit private exclusion, selected span, moved target, append once and caret insert\n";
+}
+static void driveAssistant(HWND root,HWND field,HWND sink,bool browser){
     wchar_t exe[MAX_PATH]{};
     DWORD length=GetModuleFileNameW(nullptr,exe,MAX_PATH);
     require(length&&length<MAX_PATH,"assistant_probe_path");
@@ -401,6 +412,7 @@ static void assistantTest(const OwnedFocusWindow &window){
     std::wstring cmd=L"pwsh.exe -NoLogo -NoProfile -NonInteractive -File \""+script.wstring()+
         L"\" -Editor "+num(field)+L" -Frame "+num(root)+L" -Sink "+num(sink)+
         L" -CaptureMessage "+std::to_wstring(zapassistant::capture)+L" -Owner "+std::to_wstring(GetCurrentProcessId());
+    if(browser)cmd+=L" -Browser";
     STARTUPINFOW info{sizeof(info)};
     info.dwFlags=STARTF_USESTDHANDLES;
     info.hStdInput=GetStdHandle(STD_INPUT_HANDLE);info.hStdOutput=GetStdHandle(STD_OUTPUT_HANDLE);
@@ -416,13 +428,6 @@ static void assistantTest(const OwnedFocusWindow &window){
     DWORD code=1;
     require(GetExitCodeProcess(child.h,&code)&&code==0,"assistant_ui_driver");
     pumpFor(100);
-    DWORD start=0,end=0;
-    SendMessageW(field,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));
-    wchar_t actual[128]{};
-    GetWindowTextW(field,actual,128);
-    require(!wcscmp(actual,L"AhereSOURCEafterZ")&&start==5&&end==5,"assistant_body_and_caret");
-    RemovePropW(root,L"ZapIME.Test.RestoreFocus");
-    std::cout<<"PASS W13.2 RichEdit private exclusion, selected span, moved target, append once and caret insert\n";
 }
 static int editorTest(bool personal,bool assistant){
     exercise::isolate();

@@ -3,7 +3,7 @@
 <a id="windows-assistant-chat"></a>
 ## Windows W13.2 对话浮窗 · 2026-12-31 UTC
 
-**W13.2 问答、选文和插入已通过 Windows 隔离验收。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [草稿 PR #158](https://github.com/ForceMind/ZapIME/pull/158) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52926743311/job/163859564209) · [x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52926743311/artifacts/18314247135)。未替换本机 W13.1，未验收从 `b2beb3a` 升级，未使用真实账号、密钥或文稿调用模型。
+**W13.2 问答、选文和插入已通过 Windows 隔离验收，本机已升级至 `87fe635`。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [草稿 PR #158](https://github.com/ForceMind/ZapIME/pull/158) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163892196811) · [x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/artifacts/18318980554)。未使用真实账号、密钥或文稿调用模型。
 
 **三张高保真效果图已确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。以下为已确认的设计目标。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。
 
@@ -27,12 +27,20 @@
 9. 接入层、宿主与 WinUI 已接通，MSVC 对宿主、接入层和测试编辑器语法检查通过，WinUI 引用编译及 PowerShell、Python 解析通过。现有 Windows 验收增加独立 RichEdit 进程，以临时合成模型核对附件预览、移除、实际请求范围、移位拒绝、原文保留和光标。尚未在本机替换接入层。
 10. 2026-12-31 08:03 UTC 核对 [1ac11f0](https://github.com/ForceMind/ZapIME/commit/1ac11f00bb37fef2e8de8356db87029169f9e379) 的 Windows 作业成功。实际 RichEdit 和 WinUI 验证了隐私标记拒绝、主动附加、移除后只发送问题、仅发送选中片段、移动选区后拒绝写入并保留复制、选文后追加及原光标插入。末尾文本保留，最终正文与光标精确匹配。独立验证了无接入层时的问答和插入禁用。Chrome 和 Edge 通过原有候选、上屏及退出回归，未在浏览器或 Codex 聊天框验证助手插入。开发包外层 SHA-256 为 `fb10178f9c5be048ebc8cf633e2f5bdbf4c2a866ccaa746a71af89deb3a8b11d`。本机若升级，先补齐当前安装版本的严格迁移校验。保持已打开应用，不自动重启。
 
+19. 2026-12-31 09:35 UTC 已从 `b2beb3a` 升级到未签名开发版 `87fe635`。两层归档、安装器、893 项载荷和安装后文件通过核对。原账户路由、加密登录文件、密钥材料、词库和试记词、输入与剪贴板设置摘要一致，SQLite 快检通过。确认当前用户注册、开始菜单、维护和登录启动命令、更新偏好、15 个原目录的版本对与回退。剪贴板、全局热键各一进程。真实 WinUI 账户页仍有已登录控件，模型页未配置渠道，测试窗口正常退出。
+20. 已装版在本机独立 Chrome 离线测试页激活后，Ctrl + Shift + J 打开助手，空光标提问、回环回答和单次插入成功，剪贴板未变。非空选区时 Chrome 文本框、富文本框及 Edge 全选有附件入口，读取失败。Chrome 选文后不带附件直接提问时也拒绝追加。诊断阶段 42，未通过写入前范围核对，未写入。Codex 已开进程使用旧接入层，未通过空白检查，未输入。下一步在原验收中加入 Chromium 实际选区，核对固定位置及写入，不放宽隐私或目标变化拒绝。
+21. 已在提供 ACP 的编辑器保留选区绝对起点和长度，原 TSF 上下文、窗口、编辑变更及隐私检查继续生效。Chrome 夹具增加选区、原文、提交内容、单次写入和光标断言。已补齐从 `87fe635` 升级的校验，MSVC 语法、测试脚本解析和五组安装指针本地验证通过，待 Actions。Codex 由用户保存草稿，验证通过并安装后再提示手动重开。
+
 上述代码提交的五组 Actions 均已通过，包括 Windows、共享核心和 Apple 主机、Android、同步服务及离线语音探针。助手功能的运行验收范围限于 Windows。
 
 11. 已获准补齐从 `b2beb3a` 的严格升级校验，Windows Actions 通过后更新本机，实测浏览器与 Codex 的助手。核对前次 Actions 原包、安装器、清单、TSF、原始版本指针和 14 组保留指针一致。安装前后核验登录、词库、设置和 15 个原入口。测试仅用合成文字及本机回环，不向聊天框发消息，不自动重启已有应用。
 12. 已固定 `b2beb3a` 的安装器、清单和 14 个保留目录的版本对，沿用逐项验证、维护入口检查及失败回退。本机 .NET Framework 编译安装和测试程序集成功，四代隔离指针测试全部通过，包括未知目录、错误所属版本、调换顺序、修改内容及多余换行拒绝。等待 Actions 后再安装。
 13. [6aa0211 首轮 Windows](https://github.com/ForceMind/ZapIME/actions/runs/52929565966/job/163868943665) 编译通过，临时 TSF 注册阶段 RichEdit 的选文后追加报 `Close or replay in after`（不能区分未按时退出、退出码异常和额外请求），另有 `quick_legacy_preview_new_host` 和 Chrome `browser_autofocus` 失败。原版同一套助手测试曾通过，三处均涉及窗口时序，未确认原因。按相同条件复验，未跳过断言或安装。
 14. [复验](https://github.com/ForceMind/ZapIME/actions/runs/52929565966/job/163873854693) Chrome、Edge 和剪贴板通过，助手追加仍报同一合并错误。独立 Android API 35 作业未找到离线语音节点，未修改移动端。已增加焦点队列同步、核对助手进程后回交前台权限、预览后前台断言及数字阶段诊断，分开报告退出超时、异常退出和额外请求。未重试写入或降低选区要求。只读运行正式校验函数，实际 `b2beb3a` 及 14 个保留目录归档内容通过。
+15. [c7c38dc 的首轮 Windows](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163878436784) 通过助手合成选文、移位拒绝、追加及原光标插入，Chrome 原有拼音用例首键前后均为 stage 14、generation 0，未通过 `browser_new_candidate_frame`。W12.1 曾有同样记录，清理通过。保持全部断言复验。
+16. [第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163882909134) 通过助手、Chrome、Edge、四代版本指针和取消安装。随后空白环境安装进程未在 30 秒内结束，报 `W7 setup timed out`。此次版本匹配代码仅在已有旧版时执行，首次安装路径无更改，未确认超时原因。保留原时限与断言复验。此提交其余四组 Actions 已通过。
+17. [第三轮](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163887972054) 空白安装、重复安装、全局助手和剪贴板通过，升级夹具在 `ManagerProbe.cpp` 的 `old session startup` 失败，未完成新旧交接。此前 `a04153a`、`00f4c06` 记录过相同现象。未改接入层的启动时限或回退规则，继续同提交复验。
+18. [第四轮 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163892196811) 完整通过，`c7c38dc` 五组 Actions 均成功。合成构建 `87fe635` 在同一次运行中通过真实 RichEdit 选文与光标、WinUI 和回环请求、Chrome 和 Edge 常规输入、四代版本指针、安装、回退和旧会话。[x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/artifacts/18318980554) 有 895 项，外层 SHA-256 为 `6fa9c90673adbb8685f6c4bf19115bee683a295ca17d55238a8c2a89a3db2820`，内包为 `3e58fc2e48249be648d5ae1ba465a85e7fb84f2c3cf70f11284f6f11d17bb064`。
 
 | 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |
