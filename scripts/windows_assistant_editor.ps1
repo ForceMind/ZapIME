@@ -65,6 +65,7 @@ function Test-AssistantEditor {
                 if($selected){
                     Invoke-ModelButton 'ChatAttach'
                     Wait-ModelWindow { (Find-ModelElement 'ChatRemove') -ne $null } 'selection preview'
+                    Wait-ModelWindow { [ModelWindow]::GetForegroundWindow() -eq $h } 'assistant foreground after preview'
                     if($mode -eq 'moved'){
                         Invoke-ModelButton 'ChatRemove'
                         Wait-ModelWindow { (Find-ModelElement 'ChatAttach') -ne $null } 'removed selection'
@@ -89,9 +90,15 @@ function Test-AssistantEditor {
                     } 'moved selection rejected'
                     Invoke-ModelButton 'ChatClose'
                 }
-                if(!$proc.WaitForExit(5200) -or $proc.ExitCode -ne 0 -or $listener.Pending()){
-                    throw "Close or replay in $mode"
+                if(!$proc.WaitForExit(5200)){
+                    $phase=[ModelWindow]::GetProp($h,'ZapIME.AssistantPhase').ToInt64()
+                    $editPhase=[ModelWindow]::GetProp([IntPtr]$Sink,'ZapIME.Stage').ToInt64()
+                    $active=[ModelWindow]::GetForegroundWindow() -eq $h
+                    $repeat=$listener.Pending()
+                    throw "Assistant exit timeout in $mode, phase=$phase edit=$editPhase active=$active repeat=$repeat"
                 }
+                if($proc.ExitCode -ne 0){throw "Assistant exit code $($proc.ExitCode) in $mode"}
+                if($listener.Pending()){throw "Assistant request replay in $mode"}
             } finally {
                 if(!$proc.HasExited){
                     [void]$proc.CloseMainWindow()

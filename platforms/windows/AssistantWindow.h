@@ -31,6 +31,29 @@ inline bool focused(){
     return origin&&field&&GetForegroundWindow()==origin&&GetAncestor(field,GA_ROOT)==origin&&
         GetGUIThreadInfo(0,&gui)&&gui.hwndFocus==field&&!gui.hwndCapture&&!gui.hwndMenuOwner;
 }
+// The editor and the XAML island use different input queues. Foreground
+// ownership alone can precede the editor's WM_SETFOCUS and TSF activation.
+inline bool activateOrigin(){
+    if(!SetForegroundWindow(origin))return false;
+    const auto until=GetTickCount64()+300;
+    do{
+        HWND front=GetForegroundWindow();
+        if(front&&front!=origin&&front!=window)return false;
+        if(front==origin){
+            DWORD_PTR reply=0;
+            if(!SendMessageTimeoutW(origin,WM_NULL,0,0,SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,150,&reply))return false;
+            if(focused())return true;
+            GUITHREADINFO gui{sizeof(gui)};
+            if(GetGUIThreadInfo(0,&gui)&&gui.hwndFocus&&gui.hwndFocus!=origin&&gui.hwndFocus!=field)return false;
+        }
+        Sleep(5);
+    }while(GetTickCount64()<until);
+    return false;
+}
+inline void transferStage(uintptr_t phase){
+    if(field&&GetPropW(field,L"ZapIME.ActivationProbe"))
+        SetPropW(window,L"ZapIME.AssistantPhase",reinterpret_cast<HANDLE>(phase));
+}
 inline void drop(){
     auto stamp=std::exchange(ticket,0);
     if(stamp>denied&&sink)PostMessageW(sink,release,0,static_cast<LPARAM>(stamp));
@@ -58,6 +81,7 @@ inline void inspect(){
     }catch(...){drop();}
 }
 inline Json transact(bool reading,const wchar_t *value){
+    transferStage(reading?10:20);
     if(blocked||invalid||!ticket||transferring||!sink||GetForegroundWindow()!=window||
        !zaplib::history::availableDesktop())return false;
     Shared shared;
@@ -81,19 +105,16 @@ inline Json transact(bool reading,const wchar_t *value){
             transferring=false;
         }
     } guard;
-    if(!SetForegroundWindow(origin))return false;
-    auto until=GetTickCount64()+300;
-    while(!focused()&&GetTickCount64()<until){
-        HWND front=GetForegroundWindow();
-        if(front&&front!=origin&&front!=window)return false;
-        Sleep(5);
-    }
+    transferStage(reading?11:21);
+    if(!activateOrigin())return false;
     if(!focused()||!SetPropW(window,channelName,shared.memory.h))return false;
+    transferStage(reading?12:22);
     InterlockedExchange(&frame->state,reading?zapassistant::read:zapassistant::insert);
     DWORD_PTR reply=0;
     auto done=SendMessageTimeoutW(sink,transfer,reinterpret_cast<WPARAM>(window),static_cast<LPARAM>(ticket),
         SMTO_BLOCK|SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,900,&reply);
     LONG result=InterlockedExchange(&frame->state,idle);
+    transferStage((reading?100:200)+(done?0:20)+(reply?0:10)+result);
     if(!done||!reply){
         drop();return reading?Json(false):Json(nullptr);
     }

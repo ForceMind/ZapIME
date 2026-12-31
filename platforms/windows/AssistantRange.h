@@ -62,8 +62,8 @@ struct Range {
         cookie=TF_INVALID_COOKIE;
     }
 };
-inline bool receive(HWND sender,Shared &shared,const zapipc::Session &session){
-    DWORD pid=0;
+inline bool receive(HWND sender,Shared &shared,const zapipc::Session &session,DWORD &pid){
+    pid=0;
     wchar_t type[80]{};
     if(!sender||!GetWindowThreadProcessId(sender,&pid)||!pid||!GetClassNameW(sender,type,80)||
        wcscmp(type,windowClass))return false;

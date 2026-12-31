@@ -36,7 +36,9 @@
             return static_cast<LRESULT>(assistant->ticket);
         }
         Shared parcel;
-        if(!receive(reinterpret_cast<HWND>(w),parcel,*session))return 0;
+        auto sender=reinterpret_cast<HWND>(w);
+        DWORD verified=0;
+        if(!receive(sender,parcel,*session,verified))return 0;
         auto frame=parcel.frame;
         LONG op=InterlockedCompareExchange(&frame->state,idle,idle);
         if((op!=zapassistant::read&&op!=zapassistant::insert)||
@@ -46,11 +48,21 @@
                             op==zapassistant::read?TF_ES_READ:TF_ES_READWRITE);
         exchangeFrame=nullptr;
         InterlockedCompareExchange(&frame->state,result==S_OK?ok:changed,working);
+        // Return foreground permission to the verified assistant only when
+        // a read or a rejected operation is returning to that same window.
+        if((op==zapassistant::read||result!=S_OK)&&GetFocus()==editor&&
+           GetForegroundWindow()==GetAncestor(editor,GA_ROOT)){
+            DWORD owner=0;
+            if(GetWindowThreadProcessId(sender,&owner)&&owner==verified)AllowSetForegroundWindow(owner);
+        }
         if(result!=S_OK)assistant.reset();
         return 1;
     }
     HRESULT assistantEdit(TfEditCookie cookie,ITfContext *context,const Json &op){
         using namespace zapassistant;
+        const bool probing=GetPropW(GetFocus(),L"ZapIME.ActivationProbe")!=nullptr;
+        auto phase=[&](uintptr_t n){if(probing)traceStage(n);};
+        phase(41);
         if(!inAssistant||composition||composing()||quick||!safeWindow(GetFocus()))return E_ABORT;
         TF_SELECTION selected{};ULONG n=0;
         if(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selected,&n)!=S_OK||n!=1)return E_ABORT;
@@ -66,6 +78,7 @@
         }
         auto lease=assistant;
         auto frame=exchangeFrame;
+        phase(lease&&lease->changes->changed?43:42);
         if(!lease||!frame||lease->ticket!=op.at("ticket")||
            !lease->same(context,cookie,span.Get())||!safeWindow(lease->field))return E_ABORT;
         if(op.at("read").get<bool>()){
@@ -82,6 +95,7 @@
             SecureZeroMemory(selectedText.data(),count*sizeof(WCHAR));
             return S_OK;
         }
+        phase(44);
         ULONG count=frame->size;
         if(!count||count>maxAnswer)return E_ABORT;
         std::wstring text(frame->text,count);
@@ -93,15 +107,20 @@
         if(span->Clone(&point)!=S_OK||!point||point->Collapse(cookie,TF_ANCHOR_END)!=S_OK||
            point->IsEmpty(cookie,&empty)!=S_OK||!empty||!canUseLibrary(cookie,context,point.Get(),true)||
            !lease->same(context,cookie,span.Get())||!safeWindow(lease->field)||assistant!=lease)return E_ABORT;
+        phase(45);
         assistant.reset();lease->unwatch();
         if(!lease->same(context,cookie,span.Get())||!safeWindow(lease->field))return E_ABORT;
         if(InterlockedCompareExchange(&frame->state,uncertain,working)!=working)return E_ABORT;
+        phase(46);
         if(point->SetText(cookie,0,text.data(),static_cast<LONG>(count))!=S_OK)return E_FAIL;
+        phase(47);
         std::vector<WCHAR> actual(count+1);ULONG written=0;
         if(point->GetText(cookie,0,actual.data(),count+1,&written)!=S_OK||written!=count||
            wmemcmp(actual.data(),text.data(),count)!=0||point->Collapse(cookie,TF_ANCHOR_END)!=S_OK)return E_FAIL;
+        phase(48);
         TF_SELECTION caret{point.Get(),{TF_AE_NONE,FALSE}};
         if(context->SetSelection(cookie,1,&caret)!=S_OK||lease->field!=GetFocus())return E_FAIL;
+        phase(49);
         InterlockedExchange(&frame->state,ok);
         return S_OK;
     }
