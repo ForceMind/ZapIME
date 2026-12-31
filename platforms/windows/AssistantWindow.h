@@ -2,6 +2,7 @@
 #pragma once
 #include "FluentHost.h"
 #include "ManagerInstance.h"
+#include "ManagerRoute.h"
 #include "ClipboardHistory.h"
 #include "Settings.h"
 #include <dwmapi.h>
@@ -97,7 +98,7 @@ inline int loop(zaplib::fluent::Publish){
     while((ok=GetMessageW(&msg,nullptr,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     return ok<0?1:0;
 }
-inline int run(HWND root,HWND editor){
+int run(HWND root,HWND editor){
     if(zapipc::routeManager(false)||!zaplib::history::availableDesktop())return 2;
     Handle gate(CreateMutexW(nullptr,FALSE,L"Local\\ZapIME.Assistant.Window.v1"));
     if(!gate)return 2;

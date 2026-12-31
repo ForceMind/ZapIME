@@ -74,6 +74,7 @@ inline constexpr int defaultAssistant=0x300+'J';
 inline constexpr auto assistantWorker=L"ZapIME.Assistant.Key";
 inline constexpr auto assistantConflict=L"Local\\ZapIME.Assistant.KeyConflict";
 inline constexpr UINT assignAssistant=WM_APP+287;
+inline constexpr UINT recordedAssistant=WM_APP+288;
 inline int assistantKey()noexcept{
     try{
         auto path=directory()/L"assistant.key";
@@ -88,7 +89,7 @@ inline int assistantKey()noexcept{
         return code;
     }catch(...){return 0;}
 }
-inline bool writeAssistantKey(int code){
+inline bool writeAssistantKey(int code)noexcept try{
     if(!validChord(code))return false;
     auto path=directory()/L"assistant.key",tmp=directory()/L"assistant.pending";
     if(!DeleteFileW(tmp.c_str())&&GetLastError()!=ERROR_FILE_NOT_FOUND)return false;
@@ -97,7 +98,7 @@ inline bool writeAssistantKey(int code){
     if(!file||!WriteFile(file.h,&code,sizeof(code),&n,nullptr)||n!=sizeof(code)||!FlushFileBuffers(file.h))return false;
     file.reset();
     return MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
-}
+}catch(...){return false;}
 inline Json error(const char *name="storage"){return {{"error",name}};}
 inline Json load()noexcept{
     try{

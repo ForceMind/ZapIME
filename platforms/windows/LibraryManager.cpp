@@ -5,6 +5,7 @@
 #include "TypingJournal.h"
 #include "FluentHost.h"
 #include "ManagerInstance.h"
+#include "AssistantWindow.h"
 #include "Settings.h"
 #include "SettingsDialog.h"
 #include "Version.h"
@@ -227,6 +228,7 @@ class Manager {
     zapset::Settings settings;
     std::optional<zapset::Settings> retryDraft;
     std::wstring settingsNotice;
+    int historyKey=zapjournal::defaultKey;
     Json sessionInfo,versions=Json::object();
     std::unique_ptr<instance::Request> pendingEntry;
     zapipc::Handle entrySource;
@@ -1217,7 +1219,12 @@ class Manager {
     }
     void readSettings(){
         if(busy)return;
-        beginSettings(Task::settingsRead,[]{return zapset::load();});
+        bool shortcuts=settingsPage==2;
+        beginSettings(Task::settingsRead,[shortcuts]{
+            auto result=zapset::load();
+            if(shortcuts)try{result["historyKey"]=zapjournal::readPolicy().key;}catch(...){}
+            return result;
+        });
     }
     void readAbout(){
         if(busy)return;
@@ -1717,6 +1724,7 @@ class Manager {
         }else{
             const auto previousTheme=settings.theme;
             settings=reply.get<zapset::Settings>();
+            historyKey=reply.value("historyKey",historyKey);
             settingsKnown=true;retryDraft.reset();
             if(task==Task::settingsSave)settingsNotice=L"已保存";
             if(previousTheme!=settings.theme)theme();
@@ -3126,6 +3134,10 @@ class Manager {
     LRESULT handle(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         const bool main=hwnd==window;
         switch(msg){
+        case zapset::recordedAssistant:
+            if(main&&settingsPage==2&&GetPropW(hwnd,L"ZapIME.RecordShortcut")&&fluent::publish)
+                fluent::publish(hwnd,-3,static_cast<int>(w),nullptr);
+            return 0;
         case instance::activate:{
             if(!main||closeAfterDiscard||!GetPropW(hwnd,instance::ready))return 0;
             auto incoming=instance::receive(reinterpret_cast<HWND>(w));

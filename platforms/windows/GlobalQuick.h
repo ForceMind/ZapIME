@@ -278,6 +278,13 @@ inline int run(){
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
             if(msg.message==WM_QUIT)return 0;
             if(msg.message==WM_HOTKEY){
+                auto capture=GetForegroundWindow();
+                if(capture&&GetPropW(capture,L"ZapIME.RecordShortcut")&&
+                   (binding.accepts(msg)||recover.accepts(msg)||assistant.binding.accepts(msg))){
+                    int code=binding.accepts(msg)?binding.code():recover.accepts(msg)?recover.code():assistant.binding.code();
+                    PostMessageW(capture,zapset::recordedAssistant,code,0);
+                    continue;
+                }
                 if(binding.accepts(msg))invoke();
                 else if(assistant.binding.accepts(msg))assistant.open(image);
                 else if(recover.accepts(msg)){

@@ -19,7 +19,7 @@
 #include <atomic>
 #include <imm.h>
 #include "GlobalQuick.h"
-#include "AssistantWindow.h"
+namespace zapassistant { int run(HWND root,HWND editor); }
 #pragma comment(lib,"imm32.lib")
 using namespace zapipc;
 namespace fs=std::filesystem;

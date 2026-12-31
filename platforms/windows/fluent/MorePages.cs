@@ -168,6 +168,7 @@ internal sealed partial class Surface
         SaveHint(page);
         return page;
     }
+    internal Action<int>? RecordedShortcut {get;private set;}
     private async void AssistantShortcut()
     {
         int key=Num(view,"assistantKey");
@@ -178,9 +179,11 @@ internal sealed partial class Surface
             PrimaryButtonText="保存",CloseButtonText="取消",IsPrimaryButtonEnabled=false};
         void Choose(int code){
             key=code;label.Text=ChordName(key);
-            bool conflict=key==Num(PgSettings,"clip")||key==Num(PgSettings,"marks");
+            bool history=key==Num(view,"historyKey");
+            bool conflict=history||key==Num(PgSettings,"clip")||key==Num(PgSettings,"marks");
             dialog.IsPrimaryButtonEnabled=!conflict;
-            note.Text=conflict?"已用于剪贴板或标点切换，请更换组合键。":"保存时检查系统和找回输入快捷键，冲突时保留原设置。";
+            note.Text=history?"此组合键已用于找回输入。请改用其他组合键。":
+                conflict?"已用于剪贴板或标点切换，请更换组合键。":"保存时检查系统和找回输入快捷键，冲突时保留原设置。";
         }
         content.Children.Add(label);content.Children.Add(note);
         content.Children.Add(ButtonOf("恢复建议组合键",()=>Choose(0x300+'J')));
@@ -196,10 +199,10 @@ internal sealed partial class Surface
             }
             Choose(k|(Down(VirtualKey.Control)?256:0)|(Down(VirtualKey.Shift)?512:0)|(Down(VirtualKey.Menu)?1024:0));
         };
-        Send(547,"record");
+        RecordedShortcut=Choose;Send(547,"record");
         try{if(await dialog.ShowAsync()==ContentDialogResult.Primary)Send(548,key.ToString());}
         catch(Exception ex){Program.Trace("assistant shortcut",ex);}
-        finally{Send(547);}
+        finally{RecordedShortcut=null;Send(547);}
     }
 
     private FrameworkElement Privacy()

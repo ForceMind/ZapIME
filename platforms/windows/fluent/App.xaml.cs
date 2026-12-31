@@ -54,6 +54,7 @@ internal static class Program
                 surface?.StopModels();surface?.StopJournal();source?.Dispose(); source=null; surface=null;MainWindow=0;return 1;
             }
             if(width==-2){assistant?.Signal(height);return 1;}
+            if(width==-3){surface?.RecordedShortcut?.Invoke(height);return 1;}
             if(state==0 && width==-1)return surface?.CanLeaveModels(height==0)==false?0:1;
             MainWindow=window;
             if(source==null){

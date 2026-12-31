@@ -372,6 +372,10 @@ Json request(const Json &in,Tick at) noexcept {
     try{
         const auto name=in.at("op").get<std::string>();
         const bool writing=name!="policy"&&name!="list"&&name!="stats"&&name!="select";
+        // Reject a first-time collision before SQLite creates an empty file.
+        // The transaction below also checks the live binding on every change.
+        if(name=="configure"&&!existsFile(location()/L"journal.db"))
+            require(validated(in.at("policy")).key!=zapset::assistantKey(),"conflict");
         Store db(writing,name=="configure");
         if(!db.db&&writing&&name!="expiry")return {{"error","changed"}};
         if(!db.db&&name=="select")return {{"error","changed"}};

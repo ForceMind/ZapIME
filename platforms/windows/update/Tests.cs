@@ -257,6 +257,7 @@ namespace ZapIME
         static extern IntPtr GetProp(IntPtr h,string key);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h,uint message,IntPtr w,IntPtr l);
         [DllImport("user32.dll")] static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
         static void Stroke(byte vk,bool up) { keybd_event(vk,0,up?2u:0u,UIntPtr.Zero); }
         static int RecallStage()
@@ -322,6 +323,23 @@ namespace ZapIME
                         GetProp(h,"ZapIME.ClipboardRows")==IntPtr.Zero && GetProp(h,"ZapIME.ClipboardPreview")==IntPtr.Zero;
                 },"password field refused before list");
                 Require(System.Windows.Forms.Clipboard.GetText()=="关闭后的合成文字","system clipboard unchanged");
+                box.PasswordChar='\0';
+                box.Select(1,0);
+                string original=box.Text;
+                PumpUntil(()=>box.Focused && GetForegroundWindow()==form.Handle,"assistant editor focus");
+                Stroke(0xA2,false);Stroke(0xA0,false);Stroke(0x4A,false);
+                Stroke(0x4A,true);Stroke(0xA0,true);Stroke(0xA2,true);
+                PumpUntil(delegate {
+                    var h=FindWindow("ZapIME.Assistant","闪电助手");
+                    return h!=IntPtr.Zero && GetForegroundWindow()==h;
+                },"global assistant without TIP");
+                var assistant=FindWindow("ZapIME.Assistant","闪电助手");
+                Require(PostMessageW(assistant,0x10,IntPtr.Zero,IntPtr.Zero),"close blank assistant");
+                PumpUntil(()=>FindWindow("ZapIME.Assistant","闪电助手")==IntPtr.Zero && box.Focused,
+                    "assistant returns to original editor");
+                Require(box.Text==original && System.Windows.Forms.Clipboard.GetText()=="关闭后的合成文字",
+                    "assistant opening did not change text or clipboard");
+                Console.WriteLine("PASS W13.2 global assistant chord without TIP, no mutation and focus return");
                 form.Close();
             }
             Console.WriteLine("PASS global shortcut without TIP or recording, full preview, stale caret, direct insert, unchanged clipboard");

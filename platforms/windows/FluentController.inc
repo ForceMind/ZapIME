@@ -60,6 +60,7 @@
             zapipc::Handle assistant(OpenEventW(SYNCHRONIZE,FALSE,zapset::assistantConflict));
             vm["assistantConflict"]=assistant&&WaitForSingleObject(assistant.h,0)==WAIT_OBJECT_0;
             vm["assistantKey"]=zapset::assistantKey();
+            vm["historyKey"]=historyKey;
         }
         if(settingsPage<0&&!clip){
             vm["library"]={{"profileEpoch",profileEpoch},{"rows",ready?records:Json::array()},

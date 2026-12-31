@@ -138,9 +138,9 @@ internal sealed class AssistantWindow : IDisposable
     internal void Signal(int signal)
     {
         Root.DispatcherQueue.TryEnqueue(()=>{
-            if(closed||!Root.IsLoaded)return;
+            if(closed)return;
             if(signal==1){Close();return;}
-            if(signal==2&&!blocked){CheckModels(true);Focus();}
+            if(signal==2&&!blocked&&Root.IsLoaded){CheckModels(true);Focus();}
         });
     }
     private void Focus()
@@ -160,9 +160,10 @@ internal sealed class AssistantWindow : IDisposable
         if(readPending||closed||blocked)return;
         readPending=true;
         long seen=stamp;
+        long checkedStamp=-1;
         try{
             var result=await Task.Run(()=>{
-                long current=ModelVault.Stamp();
+                long current=checkedStamp=ModelVault.Stamp();
                 return (current,where:!force&&current==seen?null:ChatDestination.Resolve(ModelVault.Load()));
             });
             if(closed||result.where==null)return;
@@ -180,7 +181,7 @@ internal sealed class AssistantWindow : IDisposable
         }catch(Exception ex){
             if(closed)return;
             if(chat.Running)Stop();
-            stamp=-1;next=null;changed=false;
+            stamp=ex is ModelProblem?checkedStamp:-1;next=null;changed=false;
             string warning=ex is ModelProblem problem?problem.Message:"无法读取模型配置，请打开模型管理。";
             if(modelNote!=warning){modelNote=warning;Draw();}
         }finally{readPending=false;}
@@ -217,7 +218,7 @@ internal sealed class AssistantWindow : IDisposable
     private void Draw()
     {
         if(closed)return;
-        editor=null;send=null;state=null;response=null;
+        composing=false;editor=null;send=null;state=null;response=null;
         layout.Children.Clear();panel.Children.Clear();
         Header();Put(feed,1);
         if(blocked){
@@ -324,7 +325,7 @@ internal sealed class AssistantWindow : IDisposable
             if(attachment.Length>0)tools.Children.Add(Text("已附上选文",14,Blue));
             else tools.Children.Add(Button("Attach","附上选中文字",Attach));
         }
-        if(attachment.Length==0)tools.Children.Add(Text("Shift + Enter  换行",13,Gray));
+        if(attachment.Length==0&&(!selected||Root.ActualWidth>460))tools.Children.Add(Text("Shift + Enter  换行",13,Gray));
         lower.Children.Add(Pair(tools,send));Put(Card(lower,White,Blue,12),3);
     }
     private void UpdateSend()
@@ -439,7 +440,7 @@ internal sealed class AssistantWindow : IDisposable
             var show=editing?prompt:chat.Last?.Prompt;
             if(show!=null){Section("本轮问题",show.Question);Section("选中文字",show.Selection);}
             body.Children.Add(Text("仅使用本次对话，不附加输入历史或剪贴板。发送后服务方可能按用量计费。",13,Gray));
-            var result=await Ask(follow?"本次追问会带上什么？":"本次发送范围",new ScrollViewer{
+            var result=await Ask(follow&&can?"本次追问会带上什么？":"本次发送范围",new ScrollViewer{
                 MaxHeight=Math.Max(90,Root.ActualHeight-210),Content=body},can?(follow?"发送追问":"发送"):"",
                 editing?"返回修改":"返回",editing&&attachment.Length>0?"移除选文":"");
             if(closed||session!=chat||previous!=chat.Last)return;
