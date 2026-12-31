@@ -3,7 +3,9 @@
 <a id="windows-assistant-chat"></a>
 ## Windows W13.2 对话浮窗 · 2026-12-31 UTC
 
-**三张高保真效果图已确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。尚未实现、注册快捷键或调用模型。
+**直接提问与追问已通过 Windows 隔离验收。选文和插入尚未开放。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163849246796) · [开发包](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/artifacts/18311834581)。未替换本机 W13.1，未验收从 `b2beb3a` 升级，未使用真实账号、密钥或文稿调用模型。
+
+**三张高保真效果图已确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。以下为已确认的设计目标。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。
 
 1. [提问前核对选文](design/windows-assistant-chat/01-ask.png)。拟用 `Ctrl + Shift + J` 唤起，可直接提问。主动附加选文后可核对来源、预览内容、移除选文并查看接收地址。按下发送前不提交。
 2. [深色模式下的生成过程](design/windows-assistant-chat/02-stream.png)。原稿保持可见，回答逐步出现，可停止生成。
@@ -19,14 +21,18 @@
 4. [Windows 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52919830635/job/163837041966) 链接时报告 `LNK2005`。两个编译单元同时包含 WinUI 导出函数，已将助手窗口实现移到设置中心所在的编译单元，保留独立的运行进程。尚未走到实际窗口操作。
 5. [7cce748 第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52920955930/job/163840654097) 完成链接。原剪贴板改绑测试使用了已分配给助手的 Ctrl + Shift + J，保存后 `clip match=0`，未走到重置，后续旧版浮窗、浏览器检查也报错。录入时显示助手冲突，并验证 J 被占用、U 可改绑、再恢复原组合。保留原有加载旧配置 J 和切换回归。
 
-| 页码 | 场景 | 操作与边界 |
+6. `dc81cd5` [首次运行](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163845927941) 在既有个人词库 `lookup` 返回 `storage`，后续报 `own_service_window` 和 `browser_autofocus`。同一提交[重跑通过](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163849246796)，未放宽门禁，首轮故障原因未确定。2026-12-31 07:37 UTC 复核该提交全部五组 Actions 成功。Windows 实测覆盖原生全局组合键、未激活闪电时打开、返回原焦点、正文和剪贴板未变，另有 WinUI 复用窗口、合成回环对话、追问确认前零请求、流式显示及停止后仅保留复制入口。原有 Chrome、Edge、模型管理、输入历史、升级与回退均通过。开发包外层 SHA-256 为 `9eba43be9c115cecb5eacb5544787ea9d7018ef6af36cedf6f3bf7e5b13861f1`。
+7. 本机临时独立浮窗编译时先缺失运行资源和 XAML 元数据，补齐后在随机隔离目录用合成模型验证了提问、追问前核对、流式片段、停止与正常退出。没有替换安装文件或写入剪贴板。未实测真实密钥、拼音组字中的回车、手动复制落地或全部模态对话框。
+8. 接续从 `platforms/windows/ZapIMETsf.cpp` 的 `quickEdit` 看起。原入口只允许折叠光标，没有给独立浮窗提供原文范围及隐私证明。待确认是否调整接入层，当前不读取选中文字，插入始终禁用。后续应核验受保护输入、原选区、焦点变更、只写一次和不确定结果，不以剪贴板或模拟按键替代。
+
+| 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |
 | 02–07 | [空白提问](design/windows-assistant-chat/interaction/03.png)、[带选文提问](design/windows-assistant-chat/interaction/06.png) | 拟用 Ctrl + Shift + J。唤起不自动附加正文，可移除选文保留问题，拼音组字回车不误发 |
 | 08–13 | [发送范围](design/windows-assistant-chat/interaction/08.png)、[流式生成](design/windows-assistant-chat/interaction/10.png)、[回答](design/windows-assistant-chat/interaction/12.png)、[追问](design/windows-assistant-chat/interaction/13.png) | 发送前看清接收服务与本轮上下文。生成中 Esc 只停止本轮，不完整的结果只能复制 |
 | 14–19 | [保留原文并插入](design/windows-assistant-chat/interaction/15.png)、[目标变化](design/windows-assistant-chat/interaction/16.png)、关闭与快捷键冲突 | 插入只写一次，不代发。原位置无法确认时保留回答供复制 |
 | 20–25 | 模型下架、渠道改变、敏感输入、[超时中断](design/windows-assistant-chat/interaction/24.png)、写入未确认 | 新渠道从空白对话开始。拒绝自动补发或重复写入 |
 
-已用 Poppler 渲染并检查 25 页，校验 25 个书签、1,181 个文档内链接及主要路径。未开启对话服务。当前可安装功能见 [W13.1 模型管理](#windows-model-management)。
+已用 Poppler 渲染并检查 25 页，校验 25 个书签、1,181 个文档内链接及主要路径。当前用户安装基线见 [W13.1 模型管理](#windows-model-management)。
 
 <a id="windows-model-management"></a>
 ## Windows W13.1 模型管理 · 2026-12-31 UTC
