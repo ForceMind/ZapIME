@@ -12,10 +12,28 @@ static void browserExercise(bool edge){
     page<<R"HTML(<!doctype html><meta charset=utf-8><title>ZapIME-loading</title>
     <style>textarea{width:95vw;height:80vh;font-size:20px}</style>
     <textarea autofocus spellcheck="false" rows="6" cols="60"></textarea>
+    <div id="rich" role="textbox" aria-multiline="true" contenteditable="true" hidden><span>SOURCE</span></div>
     <script>
     const box=document.querySelector("textarea");
+    const rich=document.getElementById("rich");
+    let all=false,edits=0;
     let starts=0,ends=0,assistant=false;
     function report(){
+      if(!rich.hidden){
+        const sel=getSelection();
+        let result="ZapIME-rich-changed";
+        if(document.activeElement===rich&&sel.rangeCount===1&&rich.contains(sel.focusNode)){
+          if(!all&&rich.textContent==="SOURCE")result="ZapIME-rich-ready";
+          if(all&&edits===0&&sel.toString()==="SOURCE")result="ZapIME-selected-all";
+          if(all&&edits===1&&rich.textContent==="SOURCEafter"&&sel.isCollapsed){
+            const before=document.createRange();
+            before.selectNodeContents(rich);before.setEnd(sel.focusNode,sel.focusOffset);
+            if(before.toString()==="SOURCEafter")result="ZapIME-rich-appended";
+          }
+        }
+        document.title=result;
+        return;
+      }
       if(assistant){
         document.title=box.value==="ASOURCEafterZ"&&box.selectionStart===12&&box.selectionEnd===12?"ZapIME-appended":
           box.value==="ASOURCEZ"&&box.selectionStart===1&&box.selectionEnd===7?"ZapIME-selected":"ZapIME-changed";
@@ -32,10 +50,23 @@ static void browserExercise(bool edge){
     box.addEventListener("compositionend",()=>{++ends;report()});
     box.oninput=box.onfocus=box.onblur=report;
     box.addEventListener("keydown",e=>{
+      if(e.key==="F4"&&document.title==="ZapIME-appended"&&document.hasFocus()){
+        e.preventDefault();rich.hidden=false;box.hidden=true;rich.focus();report();
+      }
       if(e.key==="F2"&&document.title==="ZapIME-cancelled"&&document.hasFocus()){
         e.preventDefault();assistant=true;box.value="ASOURCEZ";box.setSelectionRange(1,7);report();
       }
     });
+    rich.addEventListener("keydown",e=>{
+      if(e.ctrlKey&&e.code==="KeyA"&&document.hasFocus()){
+        // Like a rich chat composer, select the container, not just its text node.
+        e.preventDefault();all=true;
+        const r=document.createRange();r.selectNodeContents(rich);
+        const sel=getSelection();sel.removeAllRanges();sel.addRange(r);report();
+      }
+    });
+    rich.oninput=()=>{++edits;report()};
+    rich.onfocus=report;
     document.addEventListener("selectionchange",()=>{if(assistant)report()});
     window.onload=()=>{box.focus();report()};
     </script>)HTML";
@@ -118,7 +149,7 @@ static void browserExercise(bool edge){
                      <<" ended="<<titled(window,L"ZapIME-ended")<<" raw="<<titled(window,L"ZapIME-raw")
                      <<" committed="<<titled(window,L"ZapIME-committed")<<std::endl;
         };
-        auto press=[&](WORD key,bool switching=false){
+        auto press=[&](WORD key,bool switching=false,bool control=false){
             require(window==GetForegroundWindow()&&titled(window,L"ZapIME-"),"browser_focus");
             INPUT keys[4]{};UINT n=0;
             auto add=[&](WORD vk,DWORD flags){
@@ -126,8 +157,10 @@ static void browserExercise(bool edge){
                 k.ki.wScan=static_cast<WORD>(MapVirtualKeyW(vk,MAPVK_VK_TO_VSC));
             };
             if(switching)add(VK_LWIN,KEYEVENTF_EXTENDEDKEY);
+            else if(control)add(VK_LCONTROL,0);
             add(key,0);add(key,KEYEVENTF_KEYUP);
             if(switching)add(VK_LWIN,KEYEVENTF_EXTENDEDKEY|KEYEVENTF_KEYUP);
+            else if(control)add(VK_LCONTROL,KEYEVENTF_KEYUP);
             require(SendInput(n,keys,sizeof(INPUT))==n,"browser_input");
         };
         // Autofocus can precede creation of the renderer's TSF document.
@@ -218,9 +251,20 @@ static void browserExercise(bool edge){
             driveAssistant(window,field,sink,true);
             require(wait([&]{return titled(window,L"ZapIME-appended")&&GetForegroundWindow()==window;},2000),
                     "browser_assistant_exact_body");
+            std::cout<<"PASS W13.2 Chrome selected span, exact request and single append with caret"<<std::endl;
+            press(VK_F4);
+            require(wait([&]{return titled(window,L"ZapIME-rich-ready");},2000),"browser_rich_focus");
+            press('A',false,true);
+            require(wait([&]{return titled(window,L"ZapIME-selected-all");},2000),"browser_rich_ctrl_a");
+            settle();
+            require(GetForegroundWindow()==window&&GetGUIThreadInfo(0,&gui)&&gui.hwndFocus==field&&
+                    zapquick::endpoint(GetWindowThreadProcessId(field,nullptr))==sink,"browser_rich_endpoint");
+            driveAssistant(window,field,sink,true);
+            require(wait([&]{return titled(window,L"ZapIME-rich-appended")&&GetForegroundWindow()==window;},2000),
+                    "browser_rich_single_append_and_caret");
             RemovePropW(window,L"ZapIME.Test.RestoreFocus");
             RemovePropW(field,L"ZapIME.ActivationProbe");
-            std::cout<<"PASS W13.2 Chrome selected span, exact request and single append with caret\n";
+            std::cout<<"PASS W13.2 Chrome rich Ctrl+A, exact selection, one append and terminal caret\n";
         }
     }catch(...){
         std::cout<<"browser_probe closed_after_failure="<<close()<<std::endl;

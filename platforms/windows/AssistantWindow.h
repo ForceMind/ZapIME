@@ -41,7 +41,23 @@ struct BrowserSelection {
     Microsoft::WRL::ComPtr<IUIAutomation> automation;
     Microsoft::WRL::ComPtr<IUIAutomationElement> editor;
     Microsoft::WRL::ComPtr<IUIAutomationTextRange> original;
-    bool selected(IUIAutomationTextRange *expected){
+    // Select-all in a rich editor can end on the enclosing element. Walk
+    // back and forward on a clone so Select targets the last character's
+    // trailing edge. No text retrieval, document scan or live selection edit.
+    static bool characterEnd(IUIAutomationTextRange *range,IUIAutomationTextRange **out){
+        using Microsoft::WRL::ComPtr;
+        constexpr auto start=TextPatternRangeEndpoint_Start,end=TextPatternRangeEndpoint_End;
+        ComPtr<IUIAutomationTextRange> edge;
+        int moved=0,order=0;
+        if(range->Clone(&edge)!=S_OK||!edge||
+           edge->MoveEndpointByUnit(end,TextUnit_Character,-1,&moved)!=S_OK||moved!=-1||
+           edge->MoveEndpointByUnit(end,TextUnit_Character,1,&moved)!=S_OK||moved!=1||
+           edge->CompareEndpoints(end,range,end,&order)!=S_OK||order>0||
+           edge->MoveEndpointByRange(start,edge.Get(),end)!=S_OK)return false;
+        *out=edge.Detach();
+        return true;
+    }
+    bool selected(IUIAutomationTextRange *expected,IUIAutomationTextRange *edge=nullptr){
         using Microsoft::WRL::ComPtr;
         ComPtr<IUIAutomationElement> item;
         ComPtr<IUIAutomationTextPattern> pattern;
@@ -60,7 +76,18 @@ struct BrowserSelection {
            item->GetCurrentPatternAs(UIA_TextPatternId,IID_PPV_ARGS(&pattern))!=S_OK||!pattern||
            pattern->GetSelection(&selections)!=S_OK||!selections||
            selections->get_Length(&n)!=S_OK||n!=1||selections->GetElement(0,&current)!=S_OK||!current)return false;
-        if(expected)return current->Compare(expected,&flag)==S_OK&&flag&&focused();
+        if(expected){
+            if(current->Compare(expected,&flag)!=S_OK)return false;
+            if(flag)return focused();
+            // Only the post-Select caret may have an equivalent representation.
+            // The original non-empty selection always requires exact equality.
+            if(!edge||current->CompareEndpoints(TextPatternRangeEndpoint_Start,current.Get(),
+                    TextPatternRangeEndpoint_End,&order)!=S_OK||order!=0)return false;
+            if(current->Compare(edge,&flag)!=S_OK)return false;
+            if(flag)return focused();
+            ComPtr<IUIAutomationTextRange> normalized;
+            return characterEnd(current.Get(),&normalized)&&normalized->Compare(edge,&flag)==S_OK&&flag&&focused();
+        }
         if(current->CompareEndpoints(TextPatternRangeEndpoint_Start,current.Get(),
                                      TextPatternRangeEndpoint_End,&order)!=S_OK||order>=0||
            current->Clone(&original)!=S_OK||!original||!focused())return false;
@@ -90,18 +117,23 @@ struct BrowserSelection {
         return same&&focused();
     }
     bool collapse(){
-        Microsoft::WRL::ComPtr<IUIAutomationTextRange> point;
+        Microsoft::WRL::ComPtr<IUIAutomationTextRange> point,edge;
         if(!selected(original.Get())||original->Clone(&point)!=S_OK||!point||
            point->MoveEndpointByRange(TextPatternRangeEndpoint_Start,original.Get(),
-                                      TextPatternRangeEndpoint_End)!=S_OK||
-           !focused()||point->Select()!=S_OK)return false;
+                                      TextPatternRangeEndpoint_End)!=S_OK)return false;
+        int order=0;
+        if(characterEnd(original.Get(),&edge)&&
+           (edge->CompareEndpoints(TextPatternRangeEndpoint_End,original.Get(),
+                TextPatternRangeEndpoint_Start,&order)!=S_OK||order<=0))return false;
+        auto targetPoint=edge?edge.Get():point.Get();
+        if(!selected(original.Get())||targetPoint->Select()!=S_OK)return false;
         // Await renderer acknowledgement on the popup thread only. Never
         // repeat Select or SetText. The TSF write checks the fixed end too.
         const auto until=GetTickCount64()+350;
         do{
             if(!focused())return false;
-            if(selected(point.Get()))return true;
-            if(!selected(original.Get()))return selected(point.Get());
+            if(selected(point.Get(),edge.Get()))return true;
+            if(!selected(original.Get()))return selected(point.Get(),edge.Get());
             Sleep(10);
         }while(GetTickCount64()<until);
         return false;
