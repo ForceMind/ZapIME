@@ -3,7 +3,7 @@
 <a id="windows-assistant-chat"></a>
 ## Windows W13.2 对话浮窗 · 2026-12-31 UTC
 
-**W13.2 问答、选文和插入已通过 Windows 隔离验收，本机已升级至 `87fe635`。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [草稿 PR #158](https://github.com/ForceMind/ZapIME/pull/158) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163892196811) · [x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/artifacts/18318980554)。未使用真实账号、密钥或文稿调用模型。
+**本机已升级到 W13.2 未签名开发版 `8645fa5`，Chrome 与 Edge 合成选文和追加通过。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [草稿 PR #158](https://github.com/ForceMind/ZapIME/pull/158) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/job/163917302425) · [x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/artifacts/18322620003)。问答仅使用隔离的合成回环服务。没有用真实账号、密钥或文稿调用外部模型。
 
 **三张高保真效果图已确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。以下为已确认的设计目标。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。
 
@@ -27,12 +27,7 @@
 9. 接入层、宿主与 WinUI 已接通，MSVC 对宿主、接入层和测试编辑器语法检查通过，WinUI 引用编译及 PowerShell、Python 解析通过。现有 Windows 验收增加独立 RichEdit 进程，以临时合成模型核对附件预览、移除、实际请求范围、移位拒绝、原文保留和光标。尚未在本机替换接入层。
 10. 2026-12-31 08:03 UTC 核对 [1ac11f0](https://github.com/ForceMind/ZapIME/commit/1ac11f00bb37fef2e8de8356db87029169f9e379) 的 Windows 作业成功。实际 RichEdit 和 WinUI 验证了隐私标记拒绝、主动附加、移除后只发送问题、仅发送选中片段、移动选区后拒绝写入并保留复制、选文后追加及原光标插入。末尾文本保留，最终正文与光标精确匹配。独立验证了无接入层时的问答和插入禁用。Chrome 和 Edge 通过原有候选、上屏及退出回归，未在浏览器或 Codex 聊天框验证助手插入。开发包外层 SHA-256 为 `fb10178f9c5be048ebc8cf633e2f5bdbf4c2a866ccaa746a71af89deb3a8b11d`。本机若升级，先补齐当前安装版本的严格迁移校验。保持已打开应用，不自动重启。
 
-19. 2026-12-31 09:35 UTC 已从 `b2beb3a` 升级到未签名开发版 `87fe635`。两层归档、安装器、893 项载荷和安装后文件通过核对。原账户路由、加密登录文件、密钥材料、词库和试记词、输入与剪贴板设置摘要一致，SQLite 快检通过。确认当前用户注册、开始菜单、维护和登录启动命令、更新偏好、15 个原目录的版本对与回退。剪贴板、全局热键各一进程。真实 WinUI 账户页仍有已登录控件，模型页未配置渠道，测试窗口正常退出。
-20. 已装版在本机独立 Chrome 离线测试页激活后，Ctrl + Shift + J 打开助手，空光标提问、回环回答和单次插入成功，剪贴板未变。非空选区时 Chrome 文本框、富文本框及 Edge 全选有附件入口，读取失败。Chrome 选文后不带附件直接提问时也拒绝追加。诊断阶段 42，未通过写入前范围核对，未写入。Codex 已开进程使用旧接入层，未通过空白检查，未输入。下一步在原验收中加入 Chromium 实际选区，核对固定位置及写入，不放宽隐私或目标变化拒绝。
-21. 已在提供 ACP 的编辑器保留选区绝对起点和长度，原 TSF 上下文、窗口、编辑变更及隐私检查继续生效。Chrome 夹具增加选区、原文、提交内容、单次写入和光标断言。已补齐从 `87fe635` 升级的校验，MSVC 语法、测试脚本解析和五组安装指针本地验证通过，待 Actions。Codex 由用户保存草稿，验证通过并安装后再提示手动重开。
-22. [6968698 的 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/52941729052/job/163909354101) 通过 RichEdit，Chrome 预览阶段 54 拒绝了不同位置的选区。本机合成页关闭助手后，网页与 Windows 自动化接口仍确认原选择，TSF 在 2 至 451 毫秒内均报空选区。已验证仅在合成页将光标移到原选择末尾。修复在助手中保留原编辑器和无文本的选区引用，附加时交叉核对，追加时先核实目标，再核实已到末尾的光标，最后只写一次。仍需通过 Chrome 实际正文断言。
-
-上述代码提交的五组 Actions 均已通过，包括 Windows、共享核心和 Apple 主机、Android、同步服务及离线语音探针。助手功能的运行验收范围限于 Windows。
+首轮选文实现的五组 Actions 均已通过，包括 Windows、共享核心和 Apple 主机、Android、同步服务及离线语音探针。助手功能的运行验收范围限于 Windows。
 
 11. 已获准补齐从 `b2beb3a` 的严格升级校验，Windows Actions 通过后更新本机，实测浏览器与 Codex 的助手。核对前次 Actions 原包、安装器、清单、TSF、原始版本指针和 14 组保留指针一致。安装前后核验登录、词库、设置和 15 个原入口。测试仅用合成文字及本机回环，不向聊天框发消息，不自动重启已有应用。
 12. 已固定 `b2beb3a` 的安装器、清单和 14 个保留目录的版本对，沿用逐项验证、维护入口检查及失败回退。本机 .NET Framework 编译安装和测试程序集成功，四代隔离指针测试全部通过，包括未知目录、错误所属版本、调换顺序、修改内容及多余换行拒绝。等待 Actions 后再安装。
@@ -42,6 +37,14 @@
 16. [第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163882909134) 通过助手、Chrome、Edge、四代版本指针和取消安装。随后空白环境安装进程未在 30 秒内结束，报 `W7 setup timed out`。此次版本匹配代码仅在已有旧版时执行，首次安装路径无更改，未确认超时原因。保留原时限与断言复验。此提交其余四组 Actions 已通过。
 17. [第三轮](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163887972054) 空白安装、重复安装、全局助手和剪贴板通过，升级夹具在 `ManagerProbe.cpp` 的 `old session startup` 失败，未完成新旧交接。此前 `a04153a`、`00f4c06` 记录过相同现象。未改接入层的启动时限或回退规则，继续同提交复验。
 18. [第四轮 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/job/163892196811) 完整通过，`c7c38dc` 五组 Actions 均成功。合成构建 `87fe635` 在同一次运行中通过真实 RichEdit 选文与光标、WinUI 和回环请求、Chrome 和 Edge 常规输入、四代版本指针、安装、回退和旧会话。[x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52932480201/artifacts/18318980554) 有 895 项，外层 SHA-256 为 `6fa9c90673adbb8685f6c4bf19115bee683a295ca17d55238a8c2a89a3db2820`，内包为 `3e58fc2e48249be648d5ae1ba465a85e7fb84f2c3cf70f11284f6f11d17bb064`。
+19. 2026-12-31 09:35 UTC 已从 `b2beb3a` 升级到未签名开发版 `87fe635`。两层归档、安装器、893 项载荷和安装后文件通过核对。原账户路由、加密登录文件、密钥材料、词库和试记词、输入与剪贴板设置摘要一致，SQLite 快检通过。确认当前用户注册、开始菜单、维护和登录启动命令、更新偏好、15 个原目录的版本对与回退。剪贴板、全局热键各一进程。真实 WinUI 账户页仍有已登录控件，模型页未配置渠道，测试窗口正常退出。
+20. 已装版在本机独立 Chrome 离线测试页激活后，Ctrl + Shift + J 打开助手，空光标提问、回环回答和单次插入成功，剪贴板未变。非空选区时 Chrome 文本框、富文本框及 Edge 全选有附件入口，读取失败。Chrome 选文后不带附件直接提问时也拒绝追加。诊断阶段 42，未通过写入前范围核对，未写入。Codex 已开进程使用旧接入层，未通过空白检查，未输入。下一步在原验收中加入 Chromium 实际选区，核对固定位置及写入，不放宽隐私或目标变化拒绝。
+21. 已在提供 ACP 的编辑器保留选区绝对起点和长度，原 TSF 上下文、窗口、编辑变更及隐私检查继续生效。Chrome 夹具增加选区、原文、提交内容、单次写入和光标断言。已补齐从 `87fe635` 升级的校验，MSVC 语法、测试脚本解析和五组安装指针本地验证通过，待 Actions。Codex 由用户保存草稿，验证通过并安装后再提示手动重开。
+22. [6968698 的 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/52941729052/job/163909354101) 通过 RichEdit，Chrome 预览阶段 54 拒绝了不同位置的选区。本机合成页关闭助手后，网页与 Windows 自动化接口仍确认原选择，TSF 在 2 至 451 毫秒内均报空选区。已验证仅在合成页将光标移到原选择末尾。修复在助手中保留原编辑器和无文本的选区引用，附加时交叉核对，追加时先核实目标，再核实已到末尾的光标，最后只写一次。仍需通过 Chrome 实际正文断言。
+23. 2026-12-31 10:11 UTC [54e0fe4 的 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/job/163917302425) 通过。Chrome 实测选文、仅发送选中的片段和合成提问、单次追加、保留两侧正文和最终光标。RichEdit 隐私、移位拒绝、追加和原光标插入，WinUI 浮窗与热键、`87fe635` 的旧指针和升级回退均有 PASS。[开发包 8645fa5](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/artifacts/18322620003) 外层 SHA-256 为 `b6224303dc81ac24ee8671867f2dbc3f14443a956d680b2e8fe3f23a19186149`，内层为 `9aad91f8ca474361efa7421bb9e92e8b632b0c44da802bdd367c080100ce7f52`，共 895 项。下一步核验安装包、本机资料及真实应用。
+24. 2026-12-31 10:29 UTC `54e0fe4` 五组 Actions 全部通过。Android API 35 [首次在恢复组字时缺失 UI 节点](https://github.com/ForceMind/ZapIME/actions/runs/52944093511/job/163921391157)，本轮未改移动端，同提交[复验通过](https://github.com/ForceMind/ZapIME/actions/runs/52944093511/job/163924846125)，未确定首次原因。本机已由 `87fe635` 升为 `8645fa5`，核对两层归档、安装器、安装前后 893 项载荷、登录及账户材料、词库和试记词、原设置与 SQLite 快检。16 个旧入口保留原版回退，开始菜单、维护、登录启动和两个独立后台进程指向新版。实际设置页确认仍登录，模型渠道未配置。未关闭用户应用，下一步用合成文本实测。
+
+25. 2026-12-31 10:32 UTC 本机 `8645fa5` 的 Chrome 离线输入框用 Ctrl + Shift + J 打开实际浮窗，附加、移除、退出及保留原选区通过。另以重新选中的合成片段核验回环问答和精确追加。富文本页首次附加阶段 30 未通过，未写入，已正常关闭本次空白测试浮窗。确认独立选区仍有效后，在键鼠空闲时复验成功，未确定首次失败原因。Edge 全选同样通过，成功的各轮剪贴板序号均未变化。当前 Codex 进程仍使用 `bf356f2`，未写入。待用户手动重开后核对接入层、焦点和空白，再测助手并清空合成数字，不发送聊天消息。
 
 | 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |
