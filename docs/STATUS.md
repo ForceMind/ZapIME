@@ -3,7 +3,7 @@
 <a id="windows-assistant-chat"></a>
 ## Windows W13.2 对话浮窗 · 2026-12-31 UTC
 
-**直接提问与追问已通过 Windows 隔离验收，选文与插入已接入，待 Windows 验收。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [直接问答验收](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/job/163849246796) · [直接问答开发包](https://github.com/ForceMind/ZapIME/actions/runs/52922557540/artifacts/18311834581)。未替换本机 W13.1，未验收从 `b2beb3a` 升级，未使用真实账号、密钥或文稿调用模型。
+**W13.2 问答、选文和插入已通过 Windows 隔离验收。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [草稿 PR #158](https://github.com/ForceMind/ZapIME/pull/158) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52926743311/job/163859564209) · [x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52926743311/artifacts/18314247135)。未替换本机 W13.1，未验收从 `b2beb3a` 升级，未使用真实账号、密钥或文稿调用模型。
 
 **三张高保真效果图已确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。以下为已确认的设计目标。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。
 
@@ -25,6 +25,9 @@
 7. 本机临时独立浮窗编译时先缺失运行资源和 XAML 元数据，补齐后在随机隔离目录用合成模型验证了提问、追问前核对、流式片段、停止与正常退出。没有替换安装文件或写入剪贴板。未实测真实密钥、拼音组字中的回车、手动复制落地或全部模态对话框。
 8. 已获准补齐 Windows 接入层。以 `fe23785` 为起点，唤起时只绑定可核验选区，点击附件后才读选中文字，插入前复核并只消费一次。旧应用仍然可提问和复制，不模拟按键、不借用剪贴板。验收包含普通光标、原选区、敏感输入、目标变化和重复插入保护。
 9. 接入层、宿主与 WinUI 已接通，MSVC 对宿主、接入层和测试编辑器语法检查通过，WinUI 引用编译及 PowerShell、Python 解析通过。现有 Windows 验收增加独立 RichEdit 进程，以临时合成模型核对附件预览、移除、实际请求范围、移位拒绝、原文保留和光标。尚未在本机替换接入层。
+10. 2026-12-31 08:03 UTC 核对 [1ac11f0](https://github.com/ForceMind/ZapIME/commit/1ac11f00bb37fef2e8de8356db87029169f9e379) 的 Windows 作业成功。实际 RichEdit 和 WinUI 验证了隐私标记拒绝、主动附加、移除后只发送问题、仅发送选中片段、移动选区后拒绝写入并保留复制、选文后追加及原光标插入。末尾文本保留，最终正文与光标精确匹配。独立验证了无接入层时的问答和插入禁用。Chrome 和 Edge 通过原有候选、上屏及退出回归，未在浏览器或 Codex 聊天框验证助手插入。开发包外层 SHA-256 为 `fb10178f9c5be048ebc8cf633e2f5bdbf4c2a866ccaa746a71af89deb3a8b11d`。本机若升级，先补齐当前安装版本的严格迁移校验。保持已打开应用，不自动重启。
+
+上述代码提交的五组 Actions 均已通过，包括 Windows、共享核心和 Apple 主机、Android、同步服务及离线语音探针。助手功能的运行验收范围限于 Windows。
 
 | 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |
