@@ -17,11 +17,24 @@ static void browserExercise(bool edge){
     const box=document.querySelector("textarea");
     const rich=document.getElementById("rich");
     let all=false,edits=0,inputs=0,lastText=rich.textContent;
+    let restored=false,earlyEdit=false;
+    // Model a composer that restores the selection after the OS focus event.
+    // Never repair a premature insertion or change the test text.
+    window.addEventListener("focus",()=>{
+      if(!all)return;
+      restored=false;
+      setTimeout(()=>{
+        if(!document.hasFocus()||document.activeElement!==rich||edits)return;
+        const range=document.createRange();range.selectNodeContents(rich);
+        const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+        restored=true;
+      },150);
+    });
     // One TSF edit can dispatch multiple input events with identical text.
     // Count actual changes, including intermediate deletions and replays.
     function trackText(){
       const next=rich.textContent;
-      if(next!==lastText){++edits;lastText=next}
+      if(next!==lastText){if(!restored)earlyEdit=true;++edits;lastText=next}
     }
     new MutationObserver(trackText).observe(rich,{subtree:true,childList:true,characterData:true});
     let starts=0,ends=0,assistant=false;
@@ -30,11 +43,11 @@ static void browserExercise(bool edge){
         const sel=getSelection();
         let result="ZapIME-rich-check-"+[Number(document.activeElement===rich),
           Number(rich.contains(sel.focusNode)),Number(rich.textContent==="SOURCEafter"),
-          Number(rich.textContent==="after"),Number(sel.isCollapsed),inputs,edits].join("-");
+          Number(rich.textContent==="after"),Number(sel.isCollapsed),inputs,edits,Number(earlyEdit)].join("-");
         if(document.activeElement===rich&&sel.rangeCount===1&&rich.contains(sel.focusNode)){
           if(!all&&rich.textContent==="SOURCE")result="ZapIME-rich-ready";
           if(all&&edits===0&&sel.toString()==="SOURCE")result="ZapIME-selected-all";
-          if(all&&inputs>0&&edits===1&&rich.textContent==="SOURCEafter"&&sel.isCollapsed){
+          if(all&&!earlyEdit&&inputs>0&&edits===1&&rich.textContent==="SOURCEafter"&&sel.isCollapsed){
             const before=document.createRange();
             before.selectNodeContents(rich);before.setEnd(sel.focusNode,sel.focusOffset);
             if(before.toString()==="SOURCEafter")result="ZapIME-rich-appended";
@@ -284,7 +297,7 @@ static void browserExercise(bool edge){
                 if(!wcsncmp(snapshot,prefix,wcslen(prefix)))
                     for(auto c=snapshot+wcslen(prefix);*c&&(*c==L'-'||(*c>=L'0'&&*c<=L'9'));++c)
                         flags.push_back(static_cast<char>(*c));
-                std::cout<<"rich final focus-inside-exact-replaced-collapsed-inputs-edits="<<flags
+                std::cout<<"rich final focus-inside-exact-replaced-collapsed-inputs-edits-early="<<flags
                          <<" foreground="<<(GetForegroundWindow()==window)
                          <<" selected="<<titled(window,L"ZapIME-selected-all")
                          <<" appended="<<titled(window,L"ZapIME-rich-appended")<<std::endl;

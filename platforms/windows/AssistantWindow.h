@@ -116,6 +116,17 @@ struct BrowserSelection {
         if(sample){SecureZeroMemory(sample,SysStringByteLen(sample));SysFreeString(sample);}
         return same&&focused();
     }
+    // After foreground activation a rich editor may still restore its
+    // select-all range. An early UIA Select can succeed but have no effect.
+    // Wait only on the assistant thread, before the one-shot TSF check.
+    template<class Uninterrupted> bool settled(Uninterrupted uninterrupted){
+        const auto until=GetTickCount64()+350;
+        do{
+            Sleep(35);
+            if(!uninterrupted()||!selected(original.Get())||!uninterrupted())return false;
+        }while(GetTickCount64()<until);
+        return true;
+    }
     bool collapse(){
         Microsoft::WRL::ComPtr<IUIAutomationTextRange> point,edge;
         if(!selected(original.Get())||original->Clone(&point)!=S_OK||!point||
@@ -228,6 +239,7 @@ inline Json transact(bool reading,const wchar_t *value){
         transferStage(30);
         if(!browser.selected(browser.original.Get())||!uninterrupted()){drop();return false;}
         if(!reading){
+            if(!browser.settled(uninterrupted)){drop();return false;}
             transferStage(31);
             InterlockedExchange(&frame->state,webCheck);
             DWORD_PTR checked=0;
