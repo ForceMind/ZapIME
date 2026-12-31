@@ -3,7 +3,7 @@
 <a id="windows-assistant-chat"></a>
 ## Windows W13.2 对话浮窗 · 2026-12-31 UTC
 
-**本机已升级到 W13.2 未签名开发版 `8645fa5`，Chrome 与 Edge 合成选文和追加通过。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [草稿 PR #158](https://github.com/ForceMind/ZapIME/pull/158) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/job/163917302425) · [x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/artifacts/18322620003)。问答仅使用隔离的合成回环服务。没有用真实账号、密钥或文稿调用外部模型。
+**本机 W13.2 未签名开发版 `8645fa5`，Chrome 与 Edge 合成选文和追加通过。Codex 局部选文追加通过，Ctrl + A 全选后追加仍失败。** [操作说明](WINDOWS_NATIVE.md#assistant-chat) · [草稿 PR #158](https://github.com/ForceMind/ZapIME/pull/158) · [Windows 验收](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/job/163917302425) · [x64 开发包](https://github.com/ForceMind/ZapIME/actions/runs/52944093558/artifacts/18322620003)。问答仅使用隔离的合成回环服务。没有用真实账号、密钥或文稿调用外部模型。
 
 **三张高保真效果图已确认** · 沿用[蓝色快捷浮窗](design/windows-unified-blue/03-quick-light.png)和 [Lucide 图标](design/windows-unified-blue/LUCIDE-LICENSE.txt)。以下为已确认的设计目标。蓝色突出附件、发送和插入，绿色盾牌标识发送范围说明，灰色显示辅助信息。场景、应用、笔记、地址、模型和回复均为虚构示例。
 
@@ -45,6 +45,9 @@
 24. 2026-12-31 10:29 UTC `54e0fe4` 五组 Actions 全部通过。Android API 35 [首次在恢复组字时缺失 UI 节点](https://github.com/ForceMind/ZapIME/actions/runs/52944093511/job/163921391157)，本轮未改移动端，同提交[复验通过](https://github.com/ForceMind/ZapIME/actions/runs/52944093511/job/163924846125)，未确定首次原因。本机已由 `87fe635` 升为 `8645fa5`，核对两层归档、安装器、安装前后 893 项载荷、登录及账户材料、词库和试记词、原设置与 SQLite 快检。16 个旧入口保留原版回退，开始菜单、维护、登录启动和两个独立后台进程指向新版。实际设置页确认仍登录，模型渠道未配置。未关闭用户应用，下一步用合成文本实测。
 
 25. 2026-12-31 10:32 UTC 本机 `8645fa5` 的 Chrome 离线输入框用 Ctrl + Shift + J 打开实际浮窗，附加、移除、退出及保留原选区通过。另以重新选中的合成片段核验回环问答和精确追加。富文本页首次附加阶段 30 未通过，未写入，已正常关闭本次空白测试浮窗。确认独立选区仍有效后，在键鼠空闲时复验成功，未确定首次失败原因。Edge 全选同样通过，成功的各轮剪贴板序号均未变化。当前 Codex 进程仍使用 `bf356f2`，未写入。待用户手动重开后核对接入层、焦点和空白，再测助手并清空合成数字，不发送聊天消息。
+
+26. 2026-12-31 10:59 UTC 用户重开 Codex 后核对实际进程已加载 `8645fa5`（源码 `54e0fe4`）。在空白聊天框键入六位合成数字，选中中间四位后用 Ctrl + Shift + J 唤起助手，验证附加、移除、关闭与选区保留。重新选择后独立调用同版助手和隔离回环，核实请求只含测试问题及选中片段，回答仅追加一次，首尾保留，焦点返回、剪贴板序号未变化。Shift + Home 选中整行同样通过。未向 Codex 发消息。每轮结束清除匹配的合成文字，最终复查输入框为空，助手已退出，临时标记已移除。
+27. Codex 仍有一项本机缺陷。初次 Ctrl + A 后快捷浮窗未显示附件入口，随后独立测试可附加全部数字，但追加失败。两轮带阶段码的复现均到达助手 32、接入层 62，键鼠无干扰，原选区核验通过，未确认光标收至末尾，未执行写入。最后一轮确认原选区保持且未折叠。与 Shift + Home 对照时，两者的 UI Automation 选区末尾都未报告为文档终点。具体原因未确定，未改产品代码。接续可对照 `AssistantWindow.h` 中 `BrowserSelection::collapse` 的选区折叠和回读。
 
 | 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |

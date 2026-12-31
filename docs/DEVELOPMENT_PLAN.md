@@ -21,7 +21,7 @@ W9 和 W10 已在 Windows 开发版 `c31047d` 验收，[查看记录](STATUS.md#
 | W12 输入统计 | 独立开启，按时段查看字数、速度和首选命中率 | 线稿第 18–23 页。核对计算口径、缺失值与清空范围，统计不保存正文 |
 | W12.1 混拼、组词与历史版升级 | 保留输入的音节，分段选成的新词先在本机试记 7 天。允许从已验收的 W9、W10 开发版升级 | [进度与验收](STATUS.md#windows-typing-recall)。检查纠错开关、首次/三次/到期、隐私、原目录和 12 个保留入口 |
 | W13.1 模型管理 | [Windows 隔离验收和本机升级通过](STATUS.md#windows-model-management)，[22 页交互线稿](design/windows-model-management/interaction/Windows-W13.1-Interaction.pdf)。[添加渠道和配置模型](WINDOWS_NATIVE.md#model-management) | 合成服务、配置加密、用途分配、失效停止和重新加载已验收。本机开发版 `b2beb3a` 保留登录、词库和设置。未导入真实密钥 |
-| W13.2 对话 | [问答、全局快捷键、选文与插入已通过 Windows 验收](STATUS.md#windows-assistant-chat) · [25 页交互线稿](design/windows-assistant-chat/interaction/Windows-W13.2-Interaction.pdf) | WinUI 流式问答可停止，追问前核对范围。RichEdit 实测追加、原光标插入和移位拒绝。本机 `8645fa5` 已保留登录、词库与设置，Chrome 和 Edge 合成选文追加通过，Codex 待重开验证 |
+| W13.2 对话 | [问答、全局快捷键、选文与插入的验收记录](STATUS.md#windows-assistant-chat) · [25 页交互线稿](design/windows-assistant-chat/interaction/Windows-W13.2-Interaction.pdf) | WinUI 流式问答可停止，追问前核对范围。RichEdit 实测追加、原光标插入和移位拒绝。本机 `8645fa5` 保留登录、词库与设置。Chrome、Edge 和 Codex 局部选文追加通过，Codex 用 Ctrl + A 全选后仍无法追加 |
 | W14.1 写作 | 按指令起草、扩写、改写、精简、润色、纠错、翻译 | 对照原文，确认后插入或替换，不代发。取消、断网或焦点改变保留原文 |
 | W14.2 AI 候选 | 单独开启后为完整长句提供可选改写 | 本地候选先出，模型结果核对原文、会话和代次，迟到丢弃。不得按键逐次上传 |
 | W13.3 手动日记 | 主动选取本机历史，排除不想处理的内容，再预览并生成草稿 | 原文可追溯，明确缺失时段，允许编辑、保存、导出、删除，未授权不发送 |
