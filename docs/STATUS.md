@@ -57,6 +57,8 @@
 
 31. [61e4ceb 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52954847251/job/163953135955) 在符号候选及普通输入框附件检查失败。原样[重跑](https://github.com/ForceMind/ZapIME/actions/runs/52954847251/job/163957010003)两项均通过，富文本前台、原文及一次追加后的正文匹配，光标折叠，但收到两次 input 通知。回归改为在 beforeinput、input 及 DOM 变动回调核对正文，要求有输入事件、正文只变化一次、稳定停在精确末尾。产品代码仍为 3a5eedc。
 
+32. [acb762e 首轮](https://github.com/ForceMind/ZapIME/actions/runs/52957392490/job/163961615753) Chrome 窗口未就绪。[第二轮](https://github.com/ForceMind/ZapIME/actions/runs/52957392490/job/163966373586) 原生、Chrome 普通和富文本 Ctrl + A 全部通过，之后 W7 全局剪贴板首次预览失败（stage=0）。原测试等独立记录进程退出，未核对快捷键进程响应和前台光标稳定。增加快捷键接收窗口响应、冲突信号及合成编辑框准备检查，不补发按键，保留预览、移位拒绝、单次插入和隐私断言。失败根因尚未确定，未更新本机。
+
 | 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |
 | 02–07 | [空白提问](design/windows-assistant-chat/interaction/03.png)、[带选文提问](design/windows-assistant-chat/interaction/06.png) | 拟用 Ctrl + Shift + J。唤起不自动附加正文，可移除选文保留问题，拼音组字回车不误发 |

@@ -264,6 +264,10 @@ namespace ZapIME
         [DllImport("user32.dll", CharSet=CharSet.Unicode)]
         static extern IntPtr FindWindow(string cls,string name);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string name);
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessageTimeoutW(IntPtr h,uint message,IntPtr w,IntPtr l,uint flags,uint ms,out UIntPtr result);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
         static extern IntPtr GetProp(IntPtr h,string key);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -285,6 +289,18 @@ namespace ZapIME
             } while(clock.ElapsedMilliseconds < 6000);
             throw new Exception("global recall " + label + " stage=" + RecallStage());
         }
+        // The login entry launches the hotkey worker independently of history.
+        // History exit does not imply that the hotkey loop is pumping messages.
+        static bool QuickWorkerReady()
+        {
+            IntPtr receiver=FindWindowEx(new IntPtr(-3),IntPtr.Zero,"ZapIME.Assistant.Key",null);
+            UIntPtr result;
+            if(receiver==IntPtr.Zero || SendMessageTimeoutW(receiver,0,IntPtr.Zero,IntPtr.Zero,2,150,out result)==IntPtr.Zero)
+                return false;
+            System.Threading.EventWaitHandle conflict;
+            if(!System.Threading.EventWaitHandle.TryOpenExisting(@"Local\ZapIME.Quick.Conflict.v1",out conflict))return false;
+            using(conflict)return !conflict.WaitOne(0);
+        }
         static void QuickRecall()
         {
             using(var form=new System.Windows.Forms.Form())
@@ -298,7 +314,18 @@ namespace ZapIME
                 form.Activate();
                 box.Focus();
                 box.Select(1,0);
-                PumpUntil(()=>box.Focused && GetForegroundWindow()==form.Handle,"editor focus");
+                PumpUntil(QuickWorkerReady,"hotkey worker ready");
+                var stable=Stopwatch.StartNew();
+                PumpUntil(delegate {
+                    if(!box.Focused || GetForegroundWindow()!=form.Handle || box.Capture ||
+                       box.SelectionStart!=1 || box.SelectionLength!=0 ||
+                       System.Windows.Forms.Control.ModifierKeys!=System.Windows.Forms.Keys.None)
+                    {
+                        stable.Restart();
+                        return false;
+                    }
+                    return stable.ElapsedMilliseconds>=100;
+                },"stable editor focus and caret");
                 Console.WriteLine("global_recall step=synthetic_editor");
                 Action chord=delegate {
                     Require(box.Focused && GetForegroundWindow()==form.Handle,"synthetic editor only");
