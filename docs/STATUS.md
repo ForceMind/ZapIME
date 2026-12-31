@@ -29,6 +29,9 @@
 
 上述代码提交的五组 Actions 均已通过，包括 Windows、共享核心和 Apple 主机、Android、同步服务及离线语音探针。助手功能的运行验收范围限于 Windows。
 
+11. 已获准补齐从 `b2beb3a` 的严格升级校验，Windows Actions 通过后更新本机，实测浏览器与 Codex 的助手。核对前次 Actions 原包、安装器、清单、TSF、原始版本指针和 14 组保留指针一致。安装前后核验登录、词库、设置和 15 个原入口。测试仅用合成文字及本机回环，不向聊天框发消息，不自动重启已有应用。
+12. 已固定 `b2beb3a` 的安装器、清单和 14 个保留目录的版本对，沿用逐项验证、维护入口检查及失败回退。本机 .NET Framework 编译安装和测试程序集成功，四代隔离指针测试全部通过，包括未知目录、错误所属版本、调换顺序、修改内容及多余换行拒绝。等待 Actions 后再安装。
+
 | 页码 | 设计场景 | 目标操作与边界 |
 | --- | --- | --- |
 | 02–07 | [空白提问](design/windows-assistant-chat/interaction/03.png)、[带选文提问](design/windows-assistant-chat/interaction/06.png) | 拟用 Ctrl + Shift + J。唤起不自动附加正文，可移除选文保留问题，拼音组字回车不误发 |
