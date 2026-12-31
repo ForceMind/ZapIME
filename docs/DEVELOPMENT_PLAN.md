@@ -1,5 +1,7 @@
 # ZapIME（闪电输入法）产品目标与持续交付计划
 
+**2026-12-31 · Android 优先。** [完整路线图与现场验收](ANDROID_ROADMAP.md)已确认。当前做 A0 安装升级保障、A1 Windows 和 Android 实机同步。随后依次推进自动同步、候选学习、历史统计和 AI 助手。
+
 ## S7 · 自定义服务器
 
 [Windows 效果图](design/s7-windows.png) · [Android 效果图](design/s7-android.png)
