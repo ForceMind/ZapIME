@@ -3,13 +3,14 @@
 //! has its own inbox. The registry never owns a session or a database handle.
 use crate::{Record, Store};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use uuid::Uuid;
 
 static READERS: LazyLock<Mutex<Vec<Weak<Inbox>>>> = LazyLock::new(Mutex::default);
 
 struct Inbox {
-    path: String,
+    path: PathBuf,
     changes: Mutex<Changes>,
 }
 
@@ -42,17 +43,14 @@ impl CandidateUpdates {
 }
 
 impl Store {
-    fn candidate_path(&self) -> Option<&str> {
+    fn candidate_path(&self) -> Option<PathBuf> {
         let path = self.db.path().filter(|p| !p.is_empty())?;
-        // The Windows sync writer uses the canonical verbatim drive path,
-        // while the editor can open the identical SQLite file via C:\… .
+        // A Windows temporary root may use a short name or different casing.
+        // Resolve the existing file; never fold case across distinct stores.
         #[cfg(windows)]
-        if let Some(drive) = path
-            .strip_prefix(r"\\?\")
-            .filter(|p| p.as_bytes().get(1) == Some(&b':'))
-        {
-            return Some(drive);
-        }
+        let path = std::fs::canonicalize(path).ok()?;
+        #[cfg(not(windows))]
+        let path = PathBuf::from(path);
         Some(path)
     }
 
@@ -61,7 +59,7 @@ impl Store {
     pub fn watch_candidates(&self) -> Option<CandidateUpdates> {
         let path = self.candidate_path()?;
         let inbox = Arc::new(Inbox {
-            path: path.to_owned(),
+            path,
             changes: Mutex::default(),
         });
         let mut readers = READERS.lock().ok()?;

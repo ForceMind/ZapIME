@@ -7,6 +7,41 @@ fn favorite() -> Content {
         text: "永久保存的合成内容".into(),
     }
 }
+#[cfg(windows)]
+#[test]
+fn editor_and_writer_match_the_same_windows_file_by_its_resolved_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("keyboard.db");
+    let editor = Store::open(&original).unwrap();
+    let changes = editor.watch_candidates().unwrap();
+    let canonical = original.canonicalize().unwrap();
+    let alternate = dir.path().join("KEYBOARD.db");
+    let mut writer = Store::open(
+        if alternate.canonicalize().as_ref().ok() == Some(&canonical) {
+            &alternate
+        } else {
+            &canonical
+        },
+    )
+    .unwrap();
+    let record = writer
+        .edit(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            0,
+            Uuid::new_v4(),
+            Content::Snippet {
+                code: "zpkt".into(),
+                text: "合成短语".into(),
+                tags: vec![],
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(editor.get(record.id).unwrap().as_ref(), Some(&record));
+    assert_eq!(changes.take()[&record.id], record);
+}
+
 #[test]
 fn atomic_edit_is_idempotent_and_conflicting_replay_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
