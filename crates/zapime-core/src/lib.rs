@@ -2,6 +2,7 @@
 //! ZapIME 的离线会话适配层。解码与候选生成由固定版本的 MSIME 引擎负责。
 use msime_engine::{Command, KeyResult, SchemeSet, SchemeType, Session, SessionOptions};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::Path;
 use uuid::Uuid;
 use zapime_data::{Content, Record, Store};
@@ -22,7 +23,8 @@ pub struct InputSession {
     private: bool,
     nine_key: bool,
     store: Option<Store>,
-    personal: Vec<Record>,
+    personal: BTreeMap<Uuid, Record>,
+    updates: Option<zapime_data::CandidateUpdates>,
     ranking: ranking::CandidateRanking,
 }
 
@@ -65,13 +67,15 @@ impl InputSession {
                 .map_err(|_| "personal_store_failed")?;
             Some(store)
         };
+        let updates = store.as_ref().and_then(Store::watch_candidates);
         let personal = match &store {
-            Some(store) => store.records(false).map_err(|_| "personal_store_failed")?,
-            None => Vec::new(),
+            Some(store) => personal::load(store).map_err(|_| "personal_store_failed")?,
+            None => BTreeMap::new(),
         };
         Ok(Self {
             store,
             personal,
+            updates,
             engine,
             generation: 0,
             composition_revision: 0,
@@ -110,7 +114,7 @@ impl InputSession {
                     if !item.canonical_pinyin.is_empty() {
                         code = item.canonical_pinyin.replace('\'', "");
                     }
-                } else if let Some(personal_code) = self.personal.iter().find_map(|record| {
+                } else if let Some(personal_code) = self.personal.values().find_map(|record| {
                     let (personal_code, personal_text) = match &record.content {
                         Content::Dictionary { code, text, .. }
                         | Content::CandidateRule { code, text, .. }
@@ -126,7 +130,7 @@ impl InputSession {
             if code.is_empty() {
                 return json!({"error":"invalid_record"});
             }
-            let existing=self.personal.iter().find(|record| matches!(&record.content,Content::CandidateRule{scheme,code:old_code,position,..} if scheme=="pinyin" && old_code==&code && *position==1));
+            let existing=self.personal.values().find(|record| matches!(&record.content,Content::CandidateRule{scheme,code:old_code,position,..} if scheme=="pinyin" && old_code==&code && *position==1));
             let (id, revision) = existing
                 .map(|r| (r.id, r.revision))
                 .unwrap_or((Uuid::new_v4(), 0));
@@ -179,6 +183,10 @@ impl InputSession {
                     || byte == b'\''
                     || (self.nine_key && (b'2'..=b'9').contains(&byte))
                 {
+                    // The normal key reply advances both generation counters
+                    // and invalidates ranking. Never change a visible mapping
+                    // between a view and its selection, even during a pull.
+                    self.receive_candidates();
                     self.engine.character(byte, false)
                 } else {
                     // 标点隐式提交也使用用户看见的首选；部分候选继续由原引擎处理。
@@ -256,7 +264,7 @@ impl InputSession {
                 ) {
                     return json!({"error": error.to_string()});
                 }
-                let Ok(personal) = store.records(false) else {
+                let Ok(personal) = personal::load(store) else {
                     return json!({"error":"personal_store_failed"});
                 };
                 self.personal = personal;
@@ -281,7 +289,7 @@ impl InputSession {
                 if let Err(error) = store.restore_plaintext(archive.as_bytes()) {
                     return json!({"error":error.to_string()});
                 }
-                let Ok(personal) = store.records(false) else {
+                let Ok(personal) = personal::load(store) else {
                     return json!({"error":"personal_store_failed"});
                 };
                 self.personal = personal;
@@ -307,16 +315,16 @@ impl InputSession {
                 if !self.engine.snapshot().preedit.is_empty() {
                     return json!({"error":"composition_active"});
                 }
-                let Ok(personal) = store.records(false) else {
+                let Ok(personal) = personal::load(store) else {
                     return json!({"error":"personal_store_failed"});
                 };
                 self.personal = personal;
                 self.ranking.invalidate();
                 self.generation += 1;
                 self.composition_revision += 1;
-                return json!({"records":self.personal});
+                return json!({"records":self.personal.values().collect::<Vec<_>>()});
             }
-            "personal_list" => return json!({"records":self.personal}),
+            "personal_list" => return json!({"records":self.personal.values().collect::<Vec<_>>()}),
             "reset" => self.engine.command(Command::Cancel),
             "view" => return self.view(KeyResult::handled(), CommitSource::Engine),
             _ => return json!({"error":"unknown_operation"}),
@@ -349,7 +357,7 @@ impl InputSession {
         };
         let mut additions = Vec::new();
         let mut rules = Vec::new();
-        for record in &self.personal {
+        for record in self.personal.values() {
             match &record.content {
                 Content::Dictionary {
                     scheme,

@@ -479,6 +479,8 @@ fn semantic_candidate_collisions_rollback_and_ordered_delete_frees_a_slot() {
     let kid = Uuid::new_v4();
     let key = SecretKey::generate().unwrap();
     let mut s = store(&dir, "a.db", p);
+    let open_session = s.watch_candidates().unwrap();
+    let second = s.watch_candidates().unwrap();
     let mut a = favorite(Uuid::new_v4(), 1, "unused");
     a.content = Content::CandidateRule {
         scheme: "pinyin".into(),
@@ -497,6 +499,7 @@ fn semantic_candidate_collisions_rollback_and_ordered_delete_frees_a_slot() {
         apply(&mut s, p, 0, &page(0, vec![one.clone(), bad], 2), kid, &key),
         Err(Error::Data(zapime_data::Error::PositionConflict))
     ));
+    assert!(!open_session.pending());
     assert!(s.records(true).unwrap().is_empty());
     assert_eq!(s.sync_cursor(p).unwrap(), 0);
     if let Content::CandidateRule { position, .. } = &mut b.content {
@@ -504,6 +507,8 @@ fn semantic_candidate_collisions_rollback_and_ordered_delete_frees_a_slot() {
     }
     let two = change(p, kid, &key, b, 0, 2);
     apply(&mut s, p, 0, &page(0, vec![one, two], 2), kid, &key).unwrap();
+    assert_eq!(open_session.take().len(), 2);
+    let deleted_id = a.id;
     let mut deletion = a.clone();
     deletion.deleted = true;
     deletion.revision = 2;
@@ -520,6 +525,10 @@ fn semantic_candidate_collisions_rollback_and_ordered_delete_frees_a_slot() {
     )
     .unwrap();
     assert_eq!(s.records(false).unwrap().len(), 2);
+    assert!(open_session.take()[&deleted_id].deleted);
+    let merged = second.take();
+    assert_eq!(merged.len(), 3);
+    assert!(merged[&deleted_id].deleted);
     assert_eq!(s.pending_count().unwrap(), 0);
 }
 

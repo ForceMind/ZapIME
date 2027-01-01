@@ -116,6 +116,7 @@ fn explicit_clipboard_roundtrip_is_scoped() {
     let key = Material::generate(Uuid::new_v4()).unwrap();
     let mut a = store(&dir, "a.sqlite3", &key);
     let mut b = store(&dir, "b.sqlite3", &key);
+    let keyboard = b.watch_candidates().unwrap();
     let id = Uuid::new_v4();
     add(
         &mut a,
@@ -133,6 +134,7 @@ fn explicit_clipboard_roundtrip_is_scoped() {
     let c = upload(&mut a, &key, 5, 1);
     assert!(pull(&mut b, &key, 4, 0, std::slice::from_ref(&c)).is_err());
     assert_eq!(pull(&mut b, &key, 5, 0, &[c]).unwrap(), 1);
+    assert!(!keyboard.pending());
     assert_eq!(b.records(false).unwrap()[0].id, id);
     assert_eq!(
         client::scoped_cursor(&mut b, key.profile, &key, 4).unwrap(),
@@ -215,6 +217,7 @@ fn scoped_conflict_choice_preserves_local_until_authenticated_resolution_and_hol
     add(&mut a, id, 1, snippet("云端修改"));
     let remote = upload(&mut a, &key, 3, 4);
     let local = add(&mut b, id, 1, snippet("本机修改"));
+    let keyboard = b.watch_candidates().unwrap();
     let frozen = client::stage_next_scoped(&mut b, key.profile, &key, 3)
         .unwrap()
         .unwrap();
@@ -235,9 +238,13 @@ fn scoped_conflict_choice_preserves_local_until_authenticated_resolution_and_hol
         .pop()
         .unwrap();
     client::choose_scoped_conflict(&mut b, key.profile, &key, &item.token, "both").unwrap();
+    assert!(!keyboard.pending());
     assert_eq!(b.records(false).unwrap()[0], local);
     assert_eq!(pull(&mut b, &key, 3, 1, &[remote]).unwrap(), 2);
     assert_eq!(b.records(false).unwrap()[0].content, snippet("云端修改"));
+    let visible = keyboard.take();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[&id].content, snippet("云端修改"));
     assert!(client::stage_next_scoped(&mut b, key.profile, &key, 3)
         .unwrap()
         .is_none());
@@ -247,6 +254,7 @@ fn scoped_conflict_choice_preserves_local_until_authenticated_resolution_and_hol
         .unwrap();
     assert_eq!(copy.record, local);
     client::assign_scoped_snippet_copy(&mut b, key.profile, &key, copy.id, "cs2".into()).unwrap();
+    assert_eq!(keyboard.take()[&copy.id], b.get(copy.id).unwrap().unwrap());
     assert!(client::scoped_local_copies(&mut b, key.profile, &key)
         .unwrap()
         .is_empty());

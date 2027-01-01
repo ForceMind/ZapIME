@@ -136,7 +136,11 @@ final class SyncTransfer {
                                 fields(applied,"cursor","head","applied","echoed","unchanged","acknowledged_revision");
                                 reconciledRevision=number(applied,"acknowledged_revision");
                             }
-                            return new SyncRound.Page(number(applied,"cursor"),number(applied,"head"),count(applied,"applied"),count(applied,"echoed"),count(applied,"unchanged"),reconciledRevision,kind!=0);
+                            SyncRound.Page page = new SyncRound.Page(number(applied,"cursor"),number(applied,"head"),count(applied,"applied"),count(applied,"echoed"),count(applied,"unchanged"),reconciledRevision,kind!=0);
+                            // A later page may fail. The records committed on
+                            // this page are already visible in the local store.
+                            if (page.applied > 0) AccountWorkspace.dataApplied(root);
+                            return page;
                         }finally{if(response!=null)Arrays.fill(response,(byte)0);}
                     }
                     public byte[] stage()throws IOException {

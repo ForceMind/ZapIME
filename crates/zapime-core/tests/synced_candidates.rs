@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Linux/desktop Rust integration: real pinned pinyin decoder, local AEAD and
 //! two independent SQLite profiles. Only server ACK/page metadata is simulated.
-//! Not Android system IME, HTTPS, phone, live cache refresh or full E2EE recovery.
+//! Not Android system IME, HTTPS, phone or full E2EE recovery.
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -224,8 +224,7 @@ fn synced_candidate_rule_is_used_after_reopen_while_old_composition_retains_its_
     let uploaded = pair.exchange_next();
     assert_eq!(uploaded.record_id, id);
     assert_eq!(pair.b_store.get(id).unwrap(), Some(original));
-    // Explicitly document the current non-hot-refresh boundary, rather than
-    // pretending a background database write already changed a live handle.
+    // Pulls cannot rewrite a composition already visible to the user.
     assert_eq!(pair.b.as_mut().unwrap().request(&json!({"op":"view"})), old);
     assert_eq!(
         pair.b
@@ -254,8 +253,68 @@ fn synced_candidate_rule_is_used_after_reopen_while_old_composition_retains_its_
 }
 
 #[test]
+fn open_editor_adopts_committed_shortcuts_between_compositions_only() {
+    let mut pair = Pair::new();
+    let id = Uuid::new_v4();
+    let snippet = |text: &str| Content::Snippet {
+        code: "zpkt".into(),
+        text: text.into(),
+        tags: vec![],
+    };
+    let mut private = open(&pair.resources, &pair.b_root, true);
+    let mut other = open(&pair.resources, &pair.directory.path().join("other"), false);
+    let mut live = pair.b.take().unwrap();
+    let (a, b) = ("闪电测试甲", "闪电测试乙");
+    pair.edit(id, 0, &snippet(a), false);
+    assert!(!type_keys(&mut live, "zpkt")["candidates"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(a)));
+    live.request(&json!({"op":"reset"}));
+    pair.exchange_next();
+    for session in [&mut private, &mut other] {
+        assert!(!type_keys(session, "zpkt")["candidates"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(a)));
+    }
+    let first = type_keys(&mut live, "zpkt");
+    assert_eq!(first["candidates"][0], a);
+    assert_eq!(select(&mut live, &first, a)["commit"], a);
+    let before = type_keys(&mut live, "zp");
+    pair.edit(id, 1, &snippet(b), false);
+    pair.exchange_next();
+    assert_eq!(live.request(&json!({"op":"view"})), before);
+    assert_eq!(type_keys(&mut live, "kt")["candidates"][0], a);
+    live.request(&json!({"op":"reset"}));
+    let updated = type_keys(&mut live, "zpkt");
+    assert_eq!(updated["candidates"][0], b);
+    assert!(!updated["candidates"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(a)));
+    assert_eq!(select(&mut live, &first, a)["error"], "stale_generation");
+    assert_eq!(
+        select(&mut live, &updated, b)["commit_source"],
+        "saved_data"
+    );
+    pair.edit(id, 2, &snippet(b), true);
+    pair.exchange_next();
+    let gone = type_keys(&mut live, "zpkt");
+    assert!(!gone["candidates"].as_array().unwrap().contains(&json!(b)));
+    assert_eq!(
+        live.request(&json!({"op":"personal_list"}))["records"],
+        json!([])
+    );
+    assert_eq!(pair.b_store.pending_count().unwrap(), 0);
+}
+
+#[test]
 fn synced_dictionary_entries_work_in_nine_key_and_obey_explicit_reading_and_private_mode() {
     let mut pair = Pair::new();
+    let mut live = pair.b.take().unwrap();
+    live.request(&json!({"op":"layout","name":"nine_key"}));
+    type_keys(&mut live, "64");
     let ni = "同步你好自定义";
     let mi = "同步米号自定义";
     for (code, text) in [("nihao", ni), ("mihao", mi)] {
@@ -274,6 +333,19 @@ fn synced_dictionary_entries_work_in_nine_key_and_obey_explicit_reading_and_priv
     pair.exchange_next();
     pair.exchange_next();
     assert_eq!(pair.a_store.pending_count().unwrap(), 0);
+    let composing = type_keys(&mut live, "426");
+    assert!(!composing["candidates"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(ni)));
+    live.request(&json!({"op":"reset"}));
+    let refreshed = type_keys(&mut live, "64426");
+    for text in [ni, mi] {
+        assert!(refreshed["candidates"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(text)));
+    }
     let mut reopened = pair.reopen_b(false);
     assert_eq!(
         reopened.request(&json!({"op":"layout","name":"nine_key"}))["layout"],

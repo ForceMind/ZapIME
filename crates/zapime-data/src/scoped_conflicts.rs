@@ -320,7 +320,7 @@ impl Store {
         id: Uuid,
         code: String,
     ) -> Result<(), Error> {
-        workspace_budget(&mut self.db, |db| {
+        let assigned = workspace_budget(&mut self.db, |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             require_binding(&tx, binding)?;
             prepare(&tx)?;
@@ -339,13 +339,15 @@ impl Store {
                 tags: tags.clone(),
             };
             content.validate()?;
-            new_local_revision(&tx, None, id, &local, content, false)?;
+            let record = new_local_revision(&tx, None, id, &local, content, false)?;
             tx.execute(
                 "DELETE FROM sync_scoped_local_copies WHERE id=?1",
                 [id.to_string()],
             )?;
             tx.commit()?;
-            Ok(())
-        })
+            Ok(record)
+        })?;
+        self.publish_candidates(std::slice::from_ref(&assigned));
+        Ok(())
     }
 }

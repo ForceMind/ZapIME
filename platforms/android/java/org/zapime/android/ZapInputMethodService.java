@@ -31,6 +31,13 @@ public final class ZapInputMethodService extends InputMethodService {
     private long handle, searchHandle, generation;
     private File editorWorkspace;
     private final Runnable workspaceChanged = this::workspaceChanged;
+    private final AccountWorkspace.DataListener synced = this::refreshOpenPanel;
+    private void refreshOpenPanel(File root) {
+        if (ready && !privateSession && dataPanel != null && "data".equals(layer)
+                && root.equals(editorWorkspace) && root.equals(AccountWorkspace.activeRoot(this))) {
+            dataPanel.load();
+        }
+    }
     private LocalDataPanel dataPanel;
     private String dataKind="all", searchQuery="", searchBefore="";
     private boolean searchActive, searchReady, searchClosing, searchChinese=true;
@@ -95,6 +102,7 @@ public final class ZapInputMethodService extends InputMethodService {
     @Override public void onCreate() {
         super.onCreate();
         AccountWorkspace.setChangeListener(workspaceChanged);
+        AccountWorkspace.observeData(synced);
     }
 
     private void workspaceChanged() {
@@ -1069,6 +1077,7 @@ public final class ZapInputMethodService extends InputMethodService {
     @Override public void onFinishInput() {++inputLifecycle;cancelVerifiedRestart("fresh_finished",false);editorInfoIdentity=null;editorConnection=null;editorAfterSnapshot=null;traceComposition(CompositionTrace.Event.INPUT_FINISHED); suspendRanking();latestCandidateView=null;firstCandidateId=null;shownCompositionRevision=-1;learning.suspend();cancelMarkerLoss();inputReplies.clear();replyUnits=0;selectionEcho.invalidate();editorPackage=null;cancelVoice(false);touches.cancel();++epoch;++dataQuerySerial; ready=false;searchReady=false;searchActive=false;searchClosing=false;searchQuery="";dataPanel=null; preedit=""; if(getCurrentInputConnection()!=null)getCurrentInputConnection().finishComposingText(); worker.execute(() -> { closeSearchCore();if(handle!=0) { NativeCore.close(handle); handle=0; } }); super.onFinishInput(); }
     @Override public void onDestroy() {
         AccountWorkspace.clearChangeListener(workspaceChanged);
+        AccountWorkspace.stopObservingData(synced);
         // InputMethodService.onDestroy invokes our onFinishInput. Keep the worker
         // accepting that final close before shutting it down; both closes are queued
         // on its owning thread and clear the handle so the core is closed once.

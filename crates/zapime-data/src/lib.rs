@@ -8,6 +8,8 @@ use std::{collections::HashSet, path::Path};
 use uuid::Uuid;
 
 pub mod backup;
+mod candidate_updates;
+pub use candidate_updates::CandidateUpdates;
 pub mod first_publish;
 pub mod inventory;
 pub mod panel;
@@ -369,6 +371,7 @@ impl Store {
         )?;
         sync_origin::mark_local_mutation(&tx, operation_id, &record)?;
         tx.commit()?;
+        self.publish_candidates(std::slice::from_ref(&record));
         Ok(record)
     }
     fn validate_unique(tx: &Transaction<'_>, id: Uuid, content: &Content) -> Result<(), Error> {
