@@ -18,6 +18,7 @@ public final class SmokeInstrumentation extends Instrumentation {
     private UiAutomation automation;
     private String stage="launch";
     private boolean voiceOnly;
+    private String upgradeMode;
     private boolean candidateOnly;
     private String candidateToken;
     private String configurationToken;
@@ -25,7 +26,7 @@ public final class SmokeInstrumentation extends Instrumentation {
     private boolean ciDiagnostics;
     private final java.util.ArrayDeque<String> driverEvents=new java.util.ArrayDeque<>();
     private void noteDriver(String code){if(driverEvents.size()==64)driverEvents.removeFirst();driverEvents.addLast(SystemClock.uptimeMillis()+":"+code);}
-    @Override public void onCreate(Bundle args) { super.onCreate(args);voiceOnly=args!=null&&"true".equals(args.getString("voice_only"));candidateOnly=args!=null&&"true".equals(args.getString("candidate_only"));candidateToken=args==null?null:args.getString("zapime_ci_candidate_ime");configurationToken=args==null?null:args.getString("zapime_ci_configuration_restart");String ci=args==null?null:args.getString("zapime_ci_diagnostics");ciDiagnostics=ci!=null&&ci.matches("[0-9]+-[0-9]+");start(); }
+    @Override public void onCreate(Bundle args) { super.onCreate(args);upgradeMode=args==null?null:args.getString("a0_mode");voiceOnly=args!=null&&"true".equals(args.getString("voice_only"));candidateOnly=args!=null&&"true".equals(args.getString("candidate_only"));candidateToken=args==null?null:args.getString("zapime_ci_candidate_ime");configurationToken=args==null?null:args.getString("zapime_ci_configuration_restart");String ci=args==null?null:args.getString("zapime_ci_diagnostics");ciDiagnostics=ci!=null&&ci.matches("[0-9]+-[0-9]+");start(); }
     private AccessibilityNodeInfo walk(AccessibilityNodeInfo node,String text) { return walk(node,text,false); }
     private AccessibilityNodeInfo walk(AccessibilityNodeInfo node,String text,boolean button) {
         if(node==null || !node.refresh())return null;
@@ -467,10 +468,62 @@ public final class SmokeInstrumentation extends Instrumentation {
         restartNormalEditor();
         stage="restart_composition_retained";waitImeText("ni");requireEditor("ni",stage);
     }
+    private void upgradeAcceptance() throws Exception {
+        if(!ciDiagnostics)throw new Exception("Expected dedicated CI diagnostics");
+        stage="A0_"+upgradeMode;
+        if(upgradeMode.equals("previous")||upgradeMode.equals("setup")){
+            Intent probe=new Intent(getTargetContext(),ProbeActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            getContext().startActivity(probe);
+            if(upgradeMode.equals("previous")){
+                click("probe-normal");waitFor("⚡ 闪电 · 离线");
+                click("切换九键");waitFor("九键 6",true);Thread.sleep(400);
+                return;
+            }
+            click("probe-open-settings",true);
+            waitFor("第 1 步 · 在系统设置中启用闪电输入法");
+            if(waitFor("2  切换到闪电输入法",true).isEnabled())throw new Exception("Early picker");
+            screenshot("upgrade-disabled.png");
+            stage="A0_enabled";
+            // No relaunch: the already visible main page has to react to the real setting.
+            waitFor("第 2 步 · 选择闪电输入法作为当前键盘");
+            if(!waitFor("2  切换到闪电输入法",true).isEnabled())throw new Exception("Picker disabled");
+            screenshot("upgrade-enabled.png");
+            stage="A0_selected";
+            waitFor("准备好了，试试下方的输入框吧");
+            String hint="输入 nihao 或九键 64426";
+            reveal(hint);click(hint,false);
+            waitFor("⚡ 闪电 · 离线");waitFor("九键 6",true);
+            Thread.sleep(550);
+            Rect field=new Rect(),bar=new Rect();
+            AccessibilityNodeInfo editor=waitFor(hint);
+            editor.getBoundsInScreen(field);
+            waitFor("⚡ 闪电 · 离线").getBoundsInScreen(bar);
+            if(!editor.isFocused()||field.isEmpty()||bar.isEmpty()||field.bottom>bar.top)
+                throw new Exception("Trial obscured: "+field+" / "+bar);
+            screenshot("trial-visible.png");
+            for(char digit:"64426".toCharArray())click("九键 "+digit);
+            waitFor("你好",true);waitFor("ni'hao");
+            screenshot("trial-pinyin.png");
+            click("你好",true);waitFor("⚡ 闪电 · 离线");
+            if(!"android.widget.EditText".contentEquals(waitFor("你好").getClassName()))
+                throw new Exception("Trial text not committed");
+            click("收起键盘",true);
+            stage="A0_auto_xasr";
+            Thread.sleep(450);
+            reveal("离线语音设置");
+            waitFor("离线语音 · 内置语音包已就绪",true);
+            click("离线语音 · 内置语音包已就绪",true);
+            waitFor("离线语音已就绪");
+            if(find("导入离线语音模型")!=null)throw new Exception("Manual import required");
+        }else throw new Exception("Unknown upgrade probe");
+        screenshot("upgrade-"+upgradeMode+".png");
+    }
     @Override public void onStart() {
         Bundle result=new Bundle();
         try {
             automation=getUiAutomation(); AccessibilityServiceInfo info=automation.getServiceInfo(); info.flags|=AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS; automation.setServiceInfo(info);
+            if(upgradeMode!=null){upgradeAcceptance();result.putString("stream","PASS A0 "+upgradeMode+"\n");finish(Activity.RESULT_OK,result);return;}
             if(configurationToken!=null){if(candidateOnly||voiceOnly)throw new Exception("Conflicting configuration probe modes");CandidateImeProbe.runConfigurationRestart(this,automation,configurationToken);result.putString("stream","PASS ZapIME configuration composition: actual framework restart, continuous independent editor, real touchscreen shi and exact candidate commit; no model or phone claim\n");finish(Activity.RESULT_OK,result);return;}
             if(candidateOnly){if(voiceOnly)throw new Exception("Conflicting candidate/voice modes");CandidateImeProbe.run(this,automation,candidateToken);result.putString("stream","PASS ZapIME system IME candidate enhancement: production default-on worker and model, touchscreen pinyin keys, scored counter increase and exact visible-candidate Editable commit; no phone latency claim\n");finish(Activity.RESULT_OK,result);return;}
             if(voiceOnly){voiceAcceptance();dumpHostLifecycle();result.putString("stream","PASS ZapIME voice UI: responsive cancel during paused editor IPC; actual emulator microphone preview/stop/retry without automatic insertion, long-space entry, cursor/focus/hide cancellation and unchanged independent Editable; empty_result_insert_checked="+voiceEmptyInsertVerified+"\n");finish(Activity.RESULT_OK,result);return;}
@@ -492,7 +545,7 @@ public final class SmokeInstrumentation extends Instrumentation {
             setText("personal-code","wx");setText("personal-text","ZapIME test snippet");click("保存到本机");waitFor("wx\nZapIME test snippet");screenshot("personal.png");
             stage="shortcut_focus_return";intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);getContext().startActivity(intent);click("probe-normal");waitFor("⚡ 闪电 · 离线");click("w");click("x");click("空格");requireEditor("ZapIME test snippet","saved_shortcut");
             stage="restart_selection";runOnMainSync(()->{ProbeActivity a=ProbeActivity.current.get();a.normal.setSelection(0,a.normal.length());((android.view.inputmethod.InputMethodManager)a.getSystemService(Context.INPUT_METHOD_SERVICE)).restartInput(a.normal);});Thread.sleep(300);waitFor("⚡ 闪电 · 离线");requireEditor("ZapIME test snippet","restart_preserves_selected_text");runOnMainSync(()->{ProbeActivity a=ProbeActivity.current.get();a.normal.setSelection(a.normal.length());});
-            stage="nine_key";click("切换九键");waitFor("九键 6",true);click("九键 6");click("九键 4");click("九键读音 ni");click("九键 4");click("九键 2");click("九键 6");waitFor("你好",true);screenshot("nine-key.png");chooseCandidate("你好","ZapIME test snippet你好","nine_key_commit");
+            stage="nine_key";click("切换九键");waitFor("九键 6",true);click("九键 6");click("九键 4");click("九键读音 ni");click("九键 4");click("九键 2");click("九键 6");waitFor("你好",true);requireEditor("ZapIME test snippetni'hao","t9_reading_in_editor");screenshot("nine-key.png");chooseCandidate("你好","ZapIME test snippet你好","nine_key_commit");
             click("九键 6");click("⌫");requireEditor("ZapIME test snippet你好","nine_key_backspace");
             click("中/英");click("q");requireEditor("ZapIME test snippet你好q","nine_to_english");click("⌫");click("中/英");waitFor("九键 9",true);click("九键 9");click("九键 9");click("空格");requireEditor("ZapIME test snippet你好ZapIME test snippet","nine_key_shortcut");
             click("123");click("1");requireEditor("ZapIME test snippet你好ZapIME test snippet1","nine_numeric_literal");click("⌫");click("返回");

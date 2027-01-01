@@ -36,11 +36,14 @@ public final class CandidateRailRebindHarness {
     static class EditorInfo {}
     static class JSONArray {}
     static class JSONObject {
-        String preedit;long generation;JSONArray candidates;
+        String preedit,layout="qwerty",reading="";long generation;JSONArray candidates;
         JSONObject(String p,long g,boolean withCandidates) {
             preedit=p;generation=g;candidates=withCandidates?new JSONArray():null;
         }
-        String optString(String key,String fallback){return "preedit".equals(key)?preedit:fallback;}
+        String optString(String key){return optString(key,"");}
+        String optString(String key,String fallback){
+            return "preedit".equals(key)?preedit:"layout".equals(key)?layout:"reading".equals(key)?reading:fallback;
+        }
         long optLong(String key,long fallback){return "generation".equals(key)?generation:fallback;}
         JSONArray optJSONArray(String key){return "candidates".equals(key)?candidates:null;}
     }
@@ -66,6 +69,18 @@ public final class CandidateRailRebindHarness {
     }
     static CandidateRailRebindHarness baseline(){return new CandidateRailRebindHarness();}
     public static void main(String[] args){
+        CandidateRailRebindHarness nine=baseline();
+        nine.preedit="ni'hao";
+        nine.latestCandidateView.preedit="64426";
+        nine.latestCandidateView.layout="nine_key";
+        nine.latestCandidateView.reading="ni'hao";
+        nine.rebindCandidateRail(nine.editorInfoIdentity);
+        check(nine.draws==1 && nine.latestCandidateView.preedit.equals("64426"));
+        nine.latestCandidateView.reading="mi'gan";
+        rejected(nine);
+        check(NineKeyDisplay.display("ni'4","ni'4").equals("ni'〔ghi〕"));
+        check(NineKeyDisplay.display("9","").equals("〔wxyz〕"));
+        check(NineKeyDisplay.composition(new JSONObject("64426",1,true)).equals("64426"));
         CandidateRailRebindHarness valid=baseline();
         valid.rebindCandidateRail(valid.editorInfoIdentity);
         check(valid.draws==1&&valid.railRebinds==1&&valid.lastDrawn==valid.latestCandidateView);
@@ -92,7 +107,9 @@ public final class CandidateRailRebindHarness {
     }
 }
 """
-        harness = harness.replace("    /** SOURCE METHOD INSERTED HERE */", method.rstrip())
+        display = SOURCE.with_name("NineKeyDisplay.java").read_text(encoding="utf-8")
+        display = "static " + display[display.index("final class NineKeyDisplay"):]
+        harness = harness.replace("    /** SOURCE METHOD INSERTED HERE */", display + method.rstrip())
         with tempfile.TemporaryDirectory(prefix="zapime-candidate-rail-") as d:
             root = Path(d)
             target = root / "CandidateRailRebindHarness.java"

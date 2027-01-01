@@ -1,5 +1,7 @@
 # ZapIME（闪电输入法）产品目标与持续交付计划
 
+**2027-01-01 UTC · Android 优先。** [完整路线图与现场验收](ANDROID_ROADMAP.md)已确认。本轮按 A1 实机双端同步、A2 后台自动同步、A3 智能候选、A4 个人学习的顺序执行。历史统计和 AI 助手留待后续。
+
 ## S7 · 自定义服务器
 
 [Windows 效果图](design/s7-windows.png) · [Android 效果图](design/s7-android.png)

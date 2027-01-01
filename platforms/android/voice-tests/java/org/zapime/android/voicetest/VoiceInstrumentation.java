@@ -210,6 +210,16 @@ public final class VoiceInstrumentation extends Instrumentation {
             pass("learning service-method synthetic accepted/rejected/excluded commits, no editor reads and declared-field privacy allowlist (not active translation UI)");
             fixtures=new File(getTargetContext().getExternalFilesDir(null),"voice-fixtures");
             if(!fixtures.isDirectory()&&!fixtures.mkdirs())throw new IOException("test result storage unavailable");
+            if((Boolean)invoke(models,"bundled",new Class<?>[]{Context.class},getTargetContext())){
+                stage="automatic model integrity";
+                File ready=verified();
+                File original=new File(ready,"msime-model.json");
+                long stamp=original.lastModified();
+                File retained=(File)invoke(models,"prepareBundled",new Class<?>[]{Context.class,BooleanSupplier.class},
+                        getTargetContext(),(BooleanSupplier)()->false);
+                require(ready.equals(retained)&&original.lastModified()==stamp,"reopened bundle replaced installed model");
+                pass("embedded X-ASR ready before manual import and retained on reopen");
+            }
             stage="model boundary";rejectImport("../tokens.txt");rejectImport("msime-model.json");rejectImport("tokens.txt");
             try(InputStream in=getContext().getAssets().open("voice-fixtures/model.zip")){importZip(in,()->false);}File model=verified();
             byte[] manifest=Files.readAllBytes(new File(model,"msime-model.json").toPath());rejectImport("tokens.txt");require(verified().equals(model),"invalid import replaced model");

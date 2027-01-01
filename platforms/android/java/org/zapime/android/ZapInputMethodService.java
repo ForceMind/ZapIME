@@ -31,6 +31,13 @@ public final class ZapInputMethodService extends InputMethodService {
     private long handle, searchHandle, generation;
     private File editorWorkspace;
     private final Runnable workspaceChanged = this::workspaceChanged;
+    private final AccountWorkspace.DataListener synced = this::refreshOpenPanel;
+    private void refreshOpenPanel(File root) {
+        if (ready && !privateSession && dataPanel != null && "data".equals(layer)
+                && root.equals(editorWorkspace) && root.equals(AccountWorkspace.activeRoot(this))) {
+            dataPanel.load();
+        }
+    }
     private LocalDataPanel dataPanel;
     private String dataKind="all", searchQuery="", searchBefore="";
     private boolean searchActive, searchReady, searchClosing, searchChinese=true;
@@ -95,6 +102,7 @@ public final class ZapInputMethodService extends InputMethodService {
     @Override public void onCreate() {
         super.onCreate();
         AccountWorkspace.setChangeListener(workspaceChanged);
+        AccountWorkspace.observeData(synced);
     }
 
     private void workspaceChanged() {
@@ -134,7 +142,14 @@ public final class ZapInputMethodService extends InputMethodService {
         View decor=getWindow().getWindow().getDecorView();int flags=decor.getSystemUiVisibility();decor.setSystemUiVisibility(theme.dark?flags&~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:flags|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         ++railBuilds;
         LinearLayout panel=Ui.column(this);panel.setPadding(dp(2),0,dp(2),dp(6));panel.setBackgroundColor(theme.deck);
-        status=Ui.text(this,"",12,theme.muted);status.setGravity(Gravity.CENTER_VERTICAL);status.setPadding(dp(12),0,0,0);panel.addView(status,new LinearLayout.LayoutParams(-1,dp(22)));
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            panel.setOnApplyWindowInsetsListener((view,insets)->{
+                android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.navigationBars());
+                view.setPadding(dp(2)+bars.left,0,dp(2)+bars.right,Math.max(dp(6),bars.bottom));
+                return insets;
+            });
+        }
+        status=Ui.text(this,"",12,theme.muted);status.setGravity(Gravity.CENTER_VERTICAL);status.setBackgroundColor(theme.toolbar);status.setSingleLine(true);status.setEllipsize(android.text.TextUtils.TruncateAt.START);status.setPadding(dp(12),0,0,0);panel.addView(status,new LinearLayout.LayoutParams(-1,dp(22)));
         HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.setFillViewport(true);scroll.setHorizontalScrollBarEnabled(false);scroll.setBackgroundColor(theme.toolbar);candidates=new LinearLayout(this);candidates.setGravity(Gravity.CENTER_VERTICAL);scroll.addView(candidates,new android.widget.FrameLayout.LayoutParams(-1,-1));panel.addView(scroll,new LinearLayout.LayoutParams(-1,dp(46)));
         nineKey=getSharedPreferences("keyboard",MODE_PRIVATE).getBoolean("nine_key",false);
         body=Ui.column(this);body.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);panel.addView(body);layer=keepTools?"tools":"letters";renderKeys();refreshStatus();idleToolbar();return panel;
@@ -142,7 +157,11 @@ public final class ZapInputMethodService extends InputMethodService {
     private void refreshTheme() {
         if(body!=null&&theme.dark!=KeyboardTheme.load(this).dark){setInputView(onCreateInputView());try{send(new JSONObject().put("op","view"),null);}catch(JSONException ignored){}}
     }
-    @Override public void onStartInputView(EditorInfo info,boolean restarting){super.onStartInputView(info,restarting);refreshTheme();learning.beginEditor(EnglishLearningEligibility.allows(info,privateSession));resumeRanking(info);rebindCandidateRail(info);}
+    @Override public void onStartInputView(EditorInfo info,boolean restarting){
+        super.onStartInputView(info,restarting);
+        if(!privateSession && !restarting) BackgroundSyncJob.keyboardShown(getApplicationContext());
+        refreshTheme();learning.beginEditor(EnglishLearningEligibility.allows(info,privateSession));resumeRanking(info);rebindCandidateRail(info);
+    }
     /** Draw only a proven cached view after Android replaces our InputView. Never edit the app or core. */
     private void rebindCandidateRail(EditorInfo info) {
         JSONObject saved=latestCandidateView;
@@ -150,7 +169,7 @@ public final class ZapInputMethodService extends InputMethodService {
                 ||verifiedRestart!=null||restoringRestart!=null||pendingMarkerLoss!=null||!ready
                 ||!sameEditor(info)||privateSession||!chinese||searchActive||searchClosing
                 ||candidates==null||preedit.isEmpty()||saved==null
-                ||!preedit.equals(saved.optString("preedit",""))||saved.optLong("generation",-1)!=generation
+                ||!preedit.equals(NineKeyDisplay.composition(saved))||saved.optLong("generation",-1)!=generation
                 ||saved.optJSONArray("candidates")==null) { ++railRebindSkips;return; }
         // renderResult changes only the IME view. Generation and exact preedit
         // match the current core reply; never replay a selection or text commit.
@@ -232,6 +251,7 @@ public final class ZapInputMethodService extends InputMethodService {
         String hint="",icon="";
         if(action.startsWith("t9-")){hint=action.substring(3);label=new String[]{"","","ABC","DEF","GHI","JKL","MNO","PQRS","TUV","WXYZ"}[Integer.parseInt(hint)];}
         if(action.equals("分词")){hint="1";label="分词";}
+        if(action.equals("符"))label="符号";
         if(action.equals("⌫"))icon="back";if(action.equals("⇧"))icon="shift";if(action.equals("↵"))icon="enter";if(action.equals("表情"))icon="emoji";if(action.equals("空格")&&chinese&&nineKey&&layer.equals("letters")&&!searchActive)icon="voice-space";
         Button b=new KeyCap(this,label,hint,icon,special,theme);b.setContentDescription(action.startsWith("t9-")?"九键 "+hint:action);
         if(action.equals("⇧")&&shift)b.setBackground(Ui.shape(this,theme.accent,7));
@@ -251,7 +271,7 @@ public final class ZapInputMethodService extends InputMethodService {
     private void renderReadingRail() {
         if(readingRail==null)return;readingRail.removeAllViews();
         if(readingChoices.length()>0){final long shownGeneration=generation,shownComposition=shownCompositionRevision;
-            for(int i=0;i<readingChoices.length();i++){final int index=i;String spelling=readingChoices.optString(i);Button b=Ui.button(this,spelling,theme.key,false);b.setTextColor(theme.ink);b.setPadding(0,0,0,0);b.setTextSize(16);b.setContentDescription("九键读音 "+spelling);readingRail.addView(b,new LinearLayout.LayoutParams(-1,dp(45)));bind(b,()->{try{JSONObject choice=new JSONObject().put("op","nine_spelling").put("index",index).put("generation",shownGeneration);if(shownComposition>=0)choice.put("composition_revision",shownComposition);send(choice,null);}catch(JSONException ignored){}},false);}
+            for(int i=0;i<readingChoices.length();i++){final int index=i;String spelling=readingChoices.optString(i);Button b=Ui.button(this,spelling,theme.key,false);b.setTextColor(theme.ink);b.setPadding(0,0,0,0);b.setTextSize(16);b.setSingleLine(true);b.setAutoSizeTextTypeUniformWithConfiguration(10,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);b.setContentDescription("九键读音 "+spelling);readingRail.addView(b,new LinearLayout.LayoutParams(-1,dp(45)));bind(b,()->{try{JSONObject choice=new JSONObject().put("op","nine_spelling").put("index",index).put("generation",shownGeneration);if(shownComposition>=0)choice.put("composition_revision",shownComposition);send(choice,null);}catch(JSONException ignored){}},false);}
         }else{String[] punctuation={"，","。","？","！"};for(int i=0;i<punctuation.length;i++){String text=punctuation[i];Button b=key(text,text,false);b.setElevation(0);b.setBackground(new RippleDrawable(ColorStateList.valueOf(theme.ripple),Ui.shape(this,theme.key,7),null));readingRail.addView(b,new LinearLayout.LayoutParams(-1,dp(i<3?44:45)));if(i<3){View line=new View(this);line.setBackgroundColor(theme.stroke);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(1));lp.setMargins(dp(8),0,dp(8),0);readingRail.addView(line,lp);}}}
     }
     private void addRow(String keys,int indent) {
@@ -264,8 +284,8 @@ public final class ZapInputMethodService extends InputMethodService {
             if(action.equals("空格")&&chinese&&nineKey&&layer.equals("letters")&&!searchActive)label="空格";
             if(action.length()==1&&Character.isLetter(action.charAt(0)))label=shift?action.toUpperCase(java.util.Locale.ROOT):action;
             boolean special=action.equals("⇧")||action.equals("⌫")||action.equals("↵")||action.equals("123")||action.equals("中/英")||action.equals("返回");
-            Button b=key(label,action,special);if(action.startsWith("t9-")){b.setTextSize(17);b.setIncludeFontPadding(false);b.setGravity(Gravity.CENTER);b.setContentDescription("九键 "+action.substring(3));}float weight=chinese&&nineKey&&layer.equals("letters")&&!searchActive?1:action.equals("空格")?3.5f:action.equals("↵")?1.5f:layer.equals("letters")&&(action.equals("⇧")||action.equals("⌫"))?1.3f:1;
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(46),weight);p.setMargins(dp(3),dp(3),dp(3),dp(3));row.addView(b,p);
+            Button b=key(label,action,special);if(action.startsWith("t9-")){b.setTextSize(17);b.setIncludeFontPadding(false);b.setGravity(Gravity.CENTER);b.setContentDescription("九键 "+action.substring(3));}float weight=chinese&&nineKey&&layer.equals("letters")&&!searchActive?1:action.equals("空格")?3.5f:action.equals("中/英")?1.6f:action.equals("123")?1.4f:action.equals("↵")?1.5f:layer.equals("letters")&&(action.equals("⇧")||action.equals("⌫"))?1.3f:1;
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(46),weight);p.setMargins(dp(2),dp(3),dp(2),dp(3));row.addView(b,p);
         }body.addView(row,new LinearLayout.LayoutParams(-1,dp(52)));
     }
     private void renderKeys() {
@@ -296,7 +316,7 @@ public final class ZapInputMethodService extends InputMethodService {
         if(layer.equals("voice")){TextView hint=Ui.text(this,"离线语音 · 确认后插入",14,theme.muted);hint.setPadding(dp(12),0,0,0);hint.setGravity(Gravity.CENTER_VERTICAL);candidates.addView(hint,new LinearLayout.LayoutParams(0,dp(46),1));Button hide=Ui.button(this,"",theme.toolbar,false);hide.setContentDescription("收起语音键盘");hide.setCompoundDrawablesRelativeWithIntrinsicBounds(null,Ui.icon(this,"hide",theme.ink),null,null);candidates.addView(hide,new LinearLayout.LayoutParams(dp(52),dp(46)));bind(hide,()->{cancelVoice(true);requestHideSelf(0);},false);return;}
         if(searchActive){TextView hint=Ui.text(this,searchChinese?"中文搜索 · 仅本机":"English 搜索 · 仅本机",13,theme.muted);hint.setPadding(dp(12),0,0,0);hint.setGravity(Gravity.CENTER_VERTICAL);candidates.addView(hint,new LinearLayout.LayoutParams(0,dp(46),1));Button clear=Ui.button(this,"清空搜索",theme.toolbar,false);clear.setTextColor(theme.ink);clear.setTextSize(14);clear.setContentDescription("清空搜索");candidates.addView(clear,new LinearLayout.LayoutParams(dp(90),dp(46)));bind(clear,()->clearDataSearch(),false);return;}
         String[] labels={"工具","表情",nineKey?"切换全键":"切换九键","光标编辑","本机资料面板","收起键盘"};String[] icons={"bolt","emoji","keys","cursor","clipboard","hide"};
-        for(int i=0;i<labels.length;i++){final int index=i;Button b=Ui.button(this,"",theme.toolbar,false);b.setContentDescription(labels[i]);b.setCompoundDrawablesRelativeWithIntrinsicBounds(null,Ui.icon(this,icons[i],i==0?theme.accent:theme.ink),null,null);candidates.addView(b,new LinearLayout.LayoutParams(0,dp(46),1));bind(b,()->{if(index==0){learning.invalidate();layer=layer.equals("tools")?"letters":"tools";notePanel(layer.equals("tools")?"tools_open":"tools_toggle_close");renderKeys();}if(index==1){layer="emoji";renderKeys();}if(index==2)switchKeyboard();if(index==3){learning.invalidate();layer="edit";renderKeys();}if(index==4)openDataPanel();if(index==5)requestHideSelf(0);},false);}
+        for(int i=0;i<labels.length;i++){final int index=i;Button b=new KeyCap(this,"","",icons[i],false,theme,true);b.setContentDescription(labels[i]);candidates.addView(b,new LinearLayout.LayoutParams(0,dp(46),1));bind(b,()->{if(index==0){learning.invalidate();layer=layer.equals("tools")?"letters":"tools";notePanel(layer.equals("tools")?"tools_open":"tools_toggle_close");renderKeys();}if(index==1){layer="emoji";renderKeys();}if(index==2)switchKeyboard();if(index==3){learning.invalidate();layer="edit";renderKeys();}if(index==4)openDataPanel();if(index==5)requestHideSelf(0);},false);}
     }
     private void switchKeyboard(){if(holdRestartAction(this::switchKeyboard,1,false))return;if(sensitive||!ready)return;command("CommitRaw",null);nineKey=!nineKey;getSharedPreferences("keyboard",MODE_PRIVATE).edit().putBoolean("nine_key",nineKey).apply();chinese=true;shift=false;layer="letters";syncLayout();renderKeys();idleToolbar();}
     private void syncLayout(){try{send(new JSONObject().put("op","layout").put("name",chinese&&nineKey&&!searchActive?"nine_key":"qwerty"),null);}catch(JSONException ignored){}}
@@ -579,7 +599,8 @@ public final class ZapInputMethodService extends InputMethodService {
         if(searchActive){status.setText(preedit.isEmpty()?(searchReady?"搜索资料 · 本机":"正在准备搜索键盘…"):"搜索："+preedit);status.setContentDescription(searchReady?"搜索资料 · 本机":"正在准备搜索键盘…");status.setTextColor(theme.accent);return;}
         String state=privateSession?"隐私输入 · 不学习":ready?(chinese?"⚡ 闪电 · 离线":"⚡ ZapIME · English"):"正在准备离线词库…";
         status.setContentDescription(preedit.isEmpty()?state:preedit);
-        status.setText(preedit.isEmpty()?(privateSession?"隐私输入 · 不学习":ready?"闪电输入法  /  "+(chinese?(nineKey?"九键拼音":"中文拼音"):"English")+"  ·  "+(rankingEligible&&rankingState.equals("unavailable")?"基础候选":"离线"):"正在准备离线词库…"):preedit);
+        status.setTextSize(preedit.isEmpty()?12:15);
+        status.setText(preedit.isEmpty()?(privateSession?"隐私输入 · 不学习":ready?(chinese?(nineKey?"九键拼音":"全键拼音"):"English")+(rankingEligible&&rankingState.equals("unavailable")?"  ·  基础候选":""):"正在准备离线词库…"):preedit);
         status.setTextColor(preedit.isEmpty()?theme.muted:theme.accent);
     }
     private void beginRankingEditor(EditorInfo info,boolean initialSnapshot) {
@@ -748,7 +769,7 @@ public final class ZapInputMethodService extends InputMethodService {
             else {trackCommit(connection,fallback,learningTicket);wroteText=true;}
         }
         if(!applicationCurrent(applicationEpoch,applicationStarts,connection))return;
-        preedit=value.optString("preedit","");
+        preedit=NineKeyDisplay.composition(value);
         if(!preedit.isEmpty()){traceComposition(CompositionTrace.Event.APPLY_PREEDIT);trackCompose(connection,preedit);}
         else {
             // Empty layout/view replies must not replace an editor selection.
@@ -809,7 +830,7 @@ public final class ZapInputMethodService extends InputMethodService {
         final long shownGeneration=generation,shownComposition=shownCompositionRevision;
         JSONArray ids=value.optJSONArray("candidate_ids");
         if(ids!=null&&ids.length()==words.length()&&words.length()>0)firstCandidateId=ids.optString(0,null);
-        for(int i=0;i<words.length();i++) { final int index=i;final String candidateId=ids!=null&&ids.length()==words.length()?ids.optString(i,null):null; Button b=Ui.button(this,words.optString(i),theme.toolbar,false);b.setTextSize(21);b.setTextColor(i==0?theme.accent:theme.ink);b.setPadding(dp(16),0,dp(16),0);candidates.addView(b,new LinearLayout.LayoutParams(-2,dp(44))); bind(b,() -> { try { JSONObject selection=new JSONObject().put("op","select").put("index",index).put("generation",shownGeneration);if(candidateId!=null&&shownComposition>=0)selection.put("id",candidateId).put("composition_revision",shownComposition);send(selection,null); } catch(JSONException ignored) {} },false); b.setOnLongClickListener(v -> { if(privateSession||searchActive)return false; try { JSONObject pin=new JSONObject().put("op","personal_pin").put("index",index).put("generation",shownGeneration);if(candidateId!=null&&shownComposition>=0)pin.put("id",candidateId).put("composition_revision",shownComposition);send(pin,null); return true; } catch(JSONException ignored) { return false; } }); }
+        for(int i=0;i<words.length();i++) { final int index=i;final String candidateId=ids!=null&&ids.length()==words.length()?ids.optString(i,null):null; Button b=Ui.button(this,words.optString(i),theme.toolbar,false);b.setTextSize(20);b.setSingleLine(true);if(i==0)b.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));b.setTextColor(i==0?theme.accent:theme.ink);b.setPadding(dp(13),0,dp(13),0);candidates.addView(b,new LinearLayout.LayoutParams(-2,dp(44))); bind(b,() -> { try { JSONObject selection=new JSONObject().put("op","select").put("index",index).put("generation",shownGeneration);if(candidateId!=null&&shownComposition>=0)selection.put("id",candidateId).put("composition_revision",shownComposition);send(selection,null); } catch(JSONException ignored) {} },false); b.setOnLongClickListener(v -> { if(privateSession||searchActive)return false; try { JSONObject pin=new JSONObject().put("op","personal_pin").put("index",index).put("generation",shownGeneration);if(candidateId!=null&&shownComposition>=0)pin.put("id",candidateId).put("composition_revision",shownComposition);send(pin,null); return true; } catch(JSONException ignored) { return false; } }); }
     }
     private void press(String key) {
         if(holdRestartAction(()->press(key),key.length(),false))return;
@@ -912,7 +933,7 @@ public final class ZapInputMethodService extends InputMethodService {
         if(value.has("error")){status.setText("搜索输入未完成，请重试");return;}generation=value.optLong("generation");
         if(!value.isNull("commit"))appendQuery(value.optString("commit"));
         if(!value.optBoolean("handled")&&fallback!=null){if(fallback.equals("⌫"))deleteQuery();else appendQuery(fallback);}
-        preedit=value.optString("preedit","");refreshSearchLabel();refreshStatus();renderResult(value);
+        preedit=NineKeyDisplay.composition(value);refreshSearchLabel();refreshStatus();renderResult(value);
     }
     private static boolean voicePermissionGranted(Context context){return context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED;}
     private void startVoice(){
@@ -931,7 +952,12 @@ public final class ZapInputMethodService extends InputMethodService {
             // Remote editor queries can wait seconds. Keep Cancel and the IME
             // main looper responsive even when the other App is not responding.
             VoiceWorker.EXECUTOR.execute(()->{
-                boolean modelReady=false;try{modelReady=engine.available(()->VoiceModels.installed(this)||VoiceModels.recoverable(this),()->VoiceKeyModels.installed(this)||VoiceKeyModels.recoverable(this));}catch(RuntimeException ignored){}
+                boolean modelReady=false;
+                try{
+                    if(!engine.voiceKey()&&!VoiceModels.installed(this)&&VoiceModels.bundled(this))
+                        VoiceModels.prepareBundled(this,Thread.currentThread()::isInterrupted);
+                    modelReady=engine.available(()->VoiceModels.installed(this)||VoiceModels.recoverable(this),()->VoiceKeyModels.installed(this)||VoiceKeyModels.recoverable(this));
+                }catch(Exception ignored){}
                 if(!modelReady){main.post(()->{if(ticket==voiceTicket&&epoch==active&&layer.equals("voice")){cancelVoice(true);open(VoiceSettingsActivity.class);}});return;}
                 String[] context=voiceContext(target);main.post(()->{
                 if(ticket!=voiceTicket||epoch!=active||!layer.equals("voice"))return;
@@ -1051,6 +1077,7 @@ public final class ZapInputMethodService extends InputMethodService {
     @Override public void onFinishInput() {++inputLifecycle;cancelVerifiedRestart("fresh_finished",false);editorInfoIdentity=null;editorConnection=null;editorAfterSnapshot=null;traceComposition(CompositionTrace.Event.INPUT_FINISHED); suspendRanking();latestCandidateView=null;firstCandidateId=null;shownCompositionRevision=-1;learning.suspend();cancelMarkerLoss();inputReplies.clear();replyUnits=0;selectionEcho.invalidate();editorPackage=null;cancelVoice(false);touches.cancel();++epoch;++dataQuerySerial; ready=false;searchReady=false;searchActive=false;searchClosing=false;searchQuery="";dataPanel=null; preedit=""; if(getCurrentInputConnection()!=null)getCurrentInputConnection().finishComposingText(); worker.execute(() -> { closeSearchCore();if(handle!=0) { NativeCore.close(handle); handle=0; } }); super.onFinishInput(); }
     @Override public void onDestroy() {
         AccountWorkspace.clearChangeListener(workspaceChanged);
+        AccountWorkspace.stopObservingData(synced);
         // InputMethodService.onDestroy invokes our onFinishInput. Keep the worker
         // accepting that final close before shutting it down; both closes are queued
         // on its owning thread and clear the handle so the core is closed once.

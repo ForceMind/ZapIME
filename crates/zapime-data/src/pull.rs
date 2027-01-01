@@ -167,6 +167,7 @@ impl Store {
             previous = change.revision;
         }
         let mut blocked = None;
+        let mut candidates = Vec::new();
         let result = workspace_budget(&mut self.db, |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             require_profile(&tx, profile)?;
@@ -373,7 +374,7 @@ impl Store {
                         }
                         if let Some((item, choice)) = resolution {
                             if choice == "local" {
-                                crate::scoped_conflicts::new_local_revision(
+                                record = crate::scoped_conflicts::new_local_revision(
                                     &tx,
                                     Some(&record),
                                     record.id,
@@ -392,7 +393,7 @@ impl Store {
                                         &item.local.content,
                                     ) {
                                         Ok(()) => {
-                                            crate::scoped_conflicts::new_local_revision(
+                                            let copy = crate::scoped_conflicts::new_local_revision(
                                                 &tx,
                                                 None,
                                                 Uuid::new_v4(),
@@ -400,6 +401,9 @@ impl Store {
                                                 item.local.content.clone(),
                                                 false,
                                             )?;
+                                            if copy.content.kind() <= 3 {
+                                                candidates.push(copy);
+                                            }
                                         }
                                         Err(Error::Duplicate) => {
                                             crate::scoped_conflicts::copy_local(&tx, &item.local)?
@@ -411,6 +415,9 @@ impl Store {
                             crate::scoped_conflicts::complete(&tx, &item)?;
                         }
                         // Applying a download never enqueues a new upload.
+                        if record.content.kind() <= 3 {
+                            candidates.push(record);
+                        }
                         report.applied += 1;
                     }
                     tx.execute("INSERT INTO sync_versions VALUES(?1,?2) ON CONFLICT(record_id) DO UPDATE SET server_revision=excluded.server_revision",params![op.record_id.to_string(),change.revision as i64])?;
@@ -448,6 +455,9 @@ impl Store {
             tx.commit()?;
             Ok(report)
         });
+        if result.is_ok() {
+            self.publish_candidates(&candidates);
+        }
         if let (Err(Error::SyncLocalConflict), Some(conflict), Some(binding)) =
             (&result, blocked, binding)
         {

@@ -153,7 +153,7 @@ impl InputSession {
         };
         let protected: Vec<_> = self
             .personal
-            .iter()
+            .values()
             .filter_map(|record| match &record.content {
                 Content::CandidateRule {
                     scheme, code, text, ..

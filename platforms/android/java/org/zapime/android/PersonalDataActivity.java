@@ -41,10 +41,10 @@ public final class PersonalDataActivity extends Activity {
         worker.execute(()->{try {ResourceInstaller.prepare(this,workspace);handle=NativeCore.open(workspace.getAbsolutePath(),false);if(handle==0)throw new IOException("open_failed");refresh();}catch(Exception|LinkageError error){message("资料打开失败，请重新进入。");}});
     }
     private void message(String value){main.post(()->{if(!closed)status.setText(value);});}
-    private JSONObject request(JSONObject input)throws Exception {if(handle==0)throw new IOException("not_ready");if(!workspace.equals(AccountWorkspace.activeRoot(this)))throw new IOException("workspace_changed");JSONObject result=new JSONObject(NativeCore.request(handle,input.toString()));if(result.has("error"))throw new IOException(result.optString("error"));if("personal_edit".equals(input.optString("op")))ForegroundSync.dataChanged();return result;}
+    private JSONObject request(JSONObject input)throws Exception {if(handle==0)throw new IOException("not_ready");if(!workspace.equals(AccountWorkspace.activeRoot(this)))throw new IOException("workspace_changed");JSONObject result=new JSONObject(NativeCore.request(handle,input.toString()));if(result.has("error"))throw new IOException(result.optString("error"));if("personal_edit".equals(input.optString("op")))ForegroundSync.dataChanged(this);return result;}
     private void refresh()throws Exception {
         JSONArray records=request(new JSONObject().put("op","personal_reload")).getJSONArray("records");
-        main.post(()->{if(closed)return;rows.removeAllViews();status.setText("已保存 "+records.length()+" 条 · 本机数据");
+        main.post(()->{if(closed || !workspace.equals(AccountWorkspace.activeRoot(this)))return;rows.removeAllViews();status.setText("已保存 "+records.length()+" 条 · 本机数据");
             for(int i=0;i<records.length();i++) {JSONObject record=records.optJSONObject(i);if(record==null)continue;JSONObject content=record.optJSONObject("content");if(content==null)continue;
                 LinearLayout item=Ui.card(rows);Button edit=Ui.button(this,"",android.graphics.Color.WHITE,false);edit.setAllCaps(false);edit.setText(content.optString("code",content.optString("title","收藏/剪贴板"))+"\n"+content.optString("text"));edit.setGravity(android.view.Gravity.START|android.view.Gravity.CENTER_VERTICAL);edit.setPadding(0,Ui.dp(this,8),0,Ui.dp(this,8));item.addView(edit);edit.setOnClickListener(v->{selected=record;String kind=content.optString("type");type.setSelection(kind.equals("snippet")?0:kind.equals("dictionary")?1:kind.equals("candidate_rule")?2:kind.equals("favorite")?3:4);code.setText(content.optString("code"));text.setText(content.optString("text"));position.setText(content.optString("position","1"));});
                 Button delete=Ui.button(this,"",Ui.BG,false);delete.setTextColor(0xffc45252);delete.setText("删除此条");Ui.addButton(item,delete);delete.setOnClickListener(v->new AlertDialog.Builder(this).setMessage("从有效资料中删除？备份与本地历史仍可能保留内容。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->worker.execute(()->{try{request(editRequest(record,content,true));refresh();}catch(Exception error){message("删除失败："+error.getMessage());}})).show());
@@ -72,6 +72,15 @@ public final class PersonalDataActivity extends Activity {
             if(operation==11){ByteArrayOutputStream bytes=new ByteArrayOutputStream();try(InputStream input=getContentResolver().openInputStream(uri)){if(input==null)throw new IOException("document_unavailable");byte[] buffer=new byte[8192];int count;while((count=input.read(buffer))!=-1){if(bytes.size()+count>32*1024*1024)throw new IOException("file_too_large");bytes.write(buffer,0,count);}}request(new JSONObject().put("op","personal_import").put("archive",new String(bytes.toByteArray(),StandardCharsets.UTF_8)));refresh();message("恢复完成，已验证归档内容。");}
         }catch(Exception error){message("文件操作未完成："+error.getMessage());}});
     }
-    @Override public void onResume(){super.onResume();if(!workspace.equals(AccountWorkspace.activeRoot(this))){finish();return;}worker.execute(()->{if(handle!=0&&!closed)try{refresh();}catch(Exception error){message("资料刷新未完成，请重新进入。");}});}
+    private final AccountWorkspace.DataListener synced = this::refreshVisible;
+    private void refreshVisible(File root) {
+        if (closed || !workspace.equals(root) || !workspace.equals(AccountWorkspace.activeRoot(this))) return;
+        // Only rebuild rows. Keep the draft and the selected record's original
+        // revision so a concurrent edit cannot be silently overwritten.
+        worker.execute(()->{if(handle!=0&&!closed)try{refresh();}catch(Exception error){message("资料刷新未完成，请重新进入。");}});
+    }
+    @Override public void onStart(){super.onStart();AccountWorkspace.observeData(synced);}
+    @Override public void onStop(){AccountWorkspace.stopObservingData(synced);super.onStop();}
+    @Override public void onResume(){super.onResume();if(!workspace.equals(AccountWorkspace.activeRoot(this))){finish();return;}refreshVisible(workspace);}
     @Override public void onDestroy(){closed=true;worker.execute(()->{if(handle!=0)NativeCore.close(handle);});worker.shutdown();super.onDestroy();}
 }

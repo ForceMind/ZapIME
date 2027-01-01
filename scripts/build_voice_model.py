@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Build an offline-importable X-ASR bundle; weights never enter Git or the APK."""
+"""Build an offline-importable X-ASR bundle; weights never enter Git or the ordinary APK."""
 import argparse
 import json
 from pathlib import Path

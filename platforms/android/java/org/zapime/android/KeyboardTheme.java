@@ -10,14 +10,14 @@ final class KeyboardTheme {
     final int deck, toolbar, key, special, ink, muted, accent, stroke, ripple;
     private KeyboardTheme(boolean dark) {
         this.dark=dark;
-        deck=dark?0xff171719:0xffe5e6ed;
-        toolbar=dark?0xff2c2c2f:0xfffafbfe;
+        deck=dark?0xff1b1d22:0xffe9edf4;
+        toolbar=dark?0xff24262c:0xfff8faff;
         key=dark?0xff4d4d50:0xffffffff;
-        special=dark?0xff2d2d30:0xffbdc6d4;
-        ink=dark?0xfff5f5f7:0xff303741;
+        special=dark?0xff31353e:0xffd4ddea;
+        ink=dark?0xfff5f7fc:0xff1a2940;
         muted=dark?0xffb9b9c1:0xff626e7e;
-        accent=dark?0xff99bfff:0xff2366cb;
-        stroke=dark?0xff555559:0xffcfd3dc;
+        accent=dark?0xff99bfff:0xff155ee8;
+        stroke=dark?0x20ffffff:0x14203961;
         ripple=dark?0x38ffffff:0x202b4267;
     }
     static KeyboardTheme load(Context c) {

@@ -27,6 +27,7 @@ def local_gateway(leaf, key):
     import threading
     from android_a3_oidc import LOGIN_HOST, RETURN_HOST
     routes = {}
+    offline, blocked = threading.Event(), threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -37,6 +38,12 @@ def local_gateway(leaf, key):
             size = int(self.headers.get("Content-Length", "0"))
             if not port or not 0 <= size <= 33554432 or self.headers.get("Transfer-Encoding"):
                 self.send_error(400)
+                return
+            if offline.is_set() and self.command == "POST" and self.path == "/v1/changes":
+                # Simulate an unavailable upstream only inside the disposable
+                # API 28 gateway. No host firewall, tunnel or device changes.
+                blocked.set()
+                self.send_error(503)
                 return
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
             try:
@@ -66,6 +73,8 @@ def local_gateway(leaf, key):
         finally:
             del routes[host]
 
+    route.offline = offline
+    route.blocked = blocked
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(leaf, key)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -327,7 +336,8 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
         verify(adb, api)
         try:
             stage("register_a")
-            adb.run("install", "-t", str(package), timeout=60)
+            initial = Path(package).with_name("previous.apk") if api == 28 else package
+            adb.run("install", "-t", str(initial), timeout=60)
             home("账号与同步")
             connect(a)
             register(count_a)
@@ -341,6 +351,27 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
             click("保存到本机")
             visible("已保存 1 条")
             wait_for(lambda: count_a("operations WHERE kind=3"), lambda n: n == 1, 65, "upload_a")
+            if api == 28:
+                stage("reject_wrong_signer")
+                verify(adb, api)
+                wrong = Path(package).with_name("incompatible.apk")
+                rejected = adb.run("install", "-r", "-t", str(wrong), timeout=60, check=False)
+                require(rejected.returncode != 0 and
+                        "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in rejected.stdout + rejected.stderr,
+                        "wrong_signer_not_rejected")
+                require("versionCode=2 " in adb.shell("dumpsys", "package", MAIN_PACKAGE), "previous_version")
+                stage("upgrade_signed_in")
+                adb.run("install", "-r", "-t", str(package), timeout=60)
+                require("versionCode=5 " in adb.shell("dumpsys", "package", MAIN_PACKAGE), "new_version")
+                home("账号与同步")
+                visible("已登录")
+                visible(a)
+                visible("本轮同步已检查")
+                home("个人资料 · 离线管理与备份")
+                visible("已保存 1 条")
+                require(count_a("automatic_devices") == 1 and count_a("operations") == 1,
+                        "upgrade_duplicate_registration_or_upload")
+                report["signed_in_upgrade"] = "PASS"
             stage("rejected_b")
             home("账号与同步")
             connect(b, True)
@@ -368,6 +399,42 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
             home("个人资料 · 离线管理与备份")
             visible("已保存 1 条")
             require(count_b("operations") == 0 and count_a("operations") == 1, "cross_site_data")
+            if api == 28:
+                stage("background_pending")
+                verify(adb, api)
+                route.offline.set()
+                try:
+                    fill("personal-code", "bg")
+                    fill("personal-text", "backgroundphrase")
+                    click("保存到本机")
+                    visible("已保存 2 条")
+                    require(route.blocked.wait(50), "pending_upload_not_attempted")
+                    require(count_a("operations") == 1, "unavailable_upload_accepted")
+                    stage("background_exit")
+                    adb.run("shell", "input", "keyevent", "KEYCODE_HOME")
+                    wait_for(nodes, lambda rows: not rows, 15, "activity_still_visible")
+                    verify(adb, api)
+                    adb.run("shell", "am", "kill", MAIN_PACKAGE)
+                    wait_for(lambda: adb.shell("pidof", MAIN_PACKAGE, check=False),
+                             lambda pid: not pid, 15, "old_process_still_alive")
+                    require(count_a("operations") == 1, "unexpected_early_upload")
+                finally:
+                    route.offline.clear()
+                stage("background_restart")
+                # Exercise the OS JobService without waiting for its periodic
+                # window. This is not evidence of natural wake-up latency.
+                verify(adb, api)
+                adb.run("shell", "cmd", "jobscheduler", "run", "-f", MAIN_PACKAGE, "7401")
+                wait_for(lambda: count_a("operations WHERE kind=3"), lambda n: n == 2,
+                         60, "background_upload_missing")
+                require(not nodes(), "unexpected_activity_launch")
+                home("账号与同步")
+                visible("本轮同步已检查")
+                home("个人资料 · 离线管理与备份")
+                visible("已保存 2 条")
+                require(count_a("automatic_devices") == 1 and count_a("operations") == 2
+                        and count_b("operations") == 0, "duplicate_or_wrong_site_after_restart")
+                report["background_job_after_process_exit"] = "PASS"
             stage("verified")
         finally:
             verify(adb, api)

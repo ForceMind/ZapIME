@@ -678,7 +678,7 @@ public final class AccountSyncActivity extends Activity {
 
     private static void pauseGeneration(UUID generation) {
         SyncConsentController.stop(generation);
-        ForegroundSync.pause();
+        ForegroundSync.consentStopped();
     }
 
     private void launchBrowser(boolean requestSync, int selection, UUID generation, UUID expectedAccount) {

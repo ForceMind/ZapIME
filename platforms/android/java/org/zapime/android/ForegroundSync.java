@@ -3,6 +3,7 @@ package org.zapime.android;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.os.Bundle;
@@ -66,14 +67,22 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
     }
 
     static void ready() {
-        if (instance != null) instance.request(true);
+        if (instance == null) return;
+        BackgroundSyncJob.refresh(instance.app, instance.visible.isEmpty() || !instance.connected);
+        instance.request(true);
     }
 
-    static void dataChanged() {
+    static void dataChanged(Context context) {
         ForegroundSync active=instance;
-        if(active==null)return;
+        if(active==null){
+            BackgroundSyncJob.refresh(context.getApplicationContext(),true);
+            return;
+        }
         active.main.post(()->{
-            if(active.visible.isEmpty())return;
+            if(active.visible.isEmpty() || !active.connected){
+                BackgroundSyncJob.refresh(active.app,true);
+                return;
+            }
             AccountLoginProtocol.Config config=NativeAccount.active(active.app);
             if(config==null||!config.builtin())return;
             active.main.removeCallbacks(active.edited);
@@ -81,10 +90,15 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         });
     }
 
-    static void pause() {
+    private static void pause() {
         if (instance == null) return;
         instance.rerun = false;
         if (instance.running != null) instance.running.cancel();
+    }
+
+    static void consentStopped() {
+        pause();
+        if (instance != null) BackgroundSyncJob.invalidate(instance.app, false);
     }
 
     /** Called on the main thread before submitting a switch to the control
@@ -93,6 +107,7 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         if (instance == null) return;
         instance.switching = true;
         pause();
+        BackgroundSyncJob.invalidate(instance.app, true);
     }
 
     static void resumeSwitch() {
@@ -100,7 +115,8 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         instance.switching = false;
         instance.last = null;
         instance.lastConfirmedWrite = null;
-        ready();
+        BackgroundSyncJob.switched(instance.app);
+        instance.request(true);
     }
 
     static Outcome last(UUID generation) {
@@ -139,6 +155,7 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
     @Override public void onActivityStarted(Activity activity) {
         if (activity instanceof AccountLoginCallbackActivity) return;
         if (visible.add(activity) && visible.size() == 1) {
+            BackgroundSyncJob.refresh(app, false);
             watchNetwork();
             main.postDelayed(periodic,60_000);
         }
@@ -146,6 +163,9 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
 
     @Override public void onActivityStopped(Activity activity) {
         if (!visible.remove(activity) || !visible.isEmpty()) return;
+        // Re-read the durable outbox, including a change whose debounce
+        // timer or submitted transfer has not completed before leaving.
+        BackgroundSyncJob.refresh(app, true);
         main.removeCallbacks(periodic);
         main.removeCallbacks(edited);
         pause();
@@ -251,6 +271,7 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         sending = false;
         boolean again = rerun;
         rerun = false;
+        if (outcome != null && "device_revoked".equals(outcome.error)) BackgroundSyncJob.refresh(app, false);
         if (!switching && !visible.isEmpty() && outcome != null && !SyncConsentController.isStopped(outcome.generation)) {
             last = outcome;
             if (outcome.result != null && outcome.result.confirmedRevision() > lastConfirmedRevision(outcome.generation)) {
@@ -263,7 +284,7 @@ final class ForegroundSync implements Application.ActivityLifecycleCallbacks {
         if (again) request(false);
     }
 
-    private static String error(Throwable failure) {
+    static String error(Throwable failure) {
         if (failure instanceof SyncTransfer.RejectedPage) return "page_rejected";
         if (failure instanceof SyncHttp.Failure) {
             String code = ((SyncHttp.Failure) failure).code;

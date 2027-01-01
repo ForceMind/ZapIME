@@ -2,6 +2,14 @@
 //! Local panel reads are independent of input generations and never return full bodies.
 use super::*;
 
+pub(super) fn load(store: &Store) -> Result<BTreeMap<Uuid, Record>, zapime_data::Error> {
+    Ok(store
+        .records(false)?
+        .into_iter()
+        .map(|r| (r.id, r))
+        .collect())
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -25,6 +33,27 @@ fn fields(content: &Content) -> Option<(&str, &str, &str, bool, u64)> {
     }
 }
 impl InputSession {
+    pub(super) fn receive_candidates(&mut self) {
+        let Some(updates) = &self.updates else { return };
+        if !updates.pending() || !self.engine.snapshot().preedit.is_empty() {
+            return;
+        }
+        for (id, record) in updates.take() {
+            if self
+                .personal
+                .get(&id)
+                .is_some_and(|r| r.revision >= record.revision)
+            {
+                continue;
+            }
+            if record.deleted {
+                self.personal.remove(&id);
+            } else {
+                self.personal.insert(id, record);
+            }
+        }
+    }
+
     pub(super) fn query_personal(&mut self, request: &Value) -> Value {
         let Some(store) = &mut self.store else {
             return json!({"error":"private_session"});
@@ -101,7 +130,7 @@ impl InputSession {
         store
             .edit(operation, id, revision, device, content, deleted)
             .map_err(|e| e.to_string())?;
-        self.personal = store.records(false).map_err(|e| e.to_string())?;
+        self.personal = load(store).map_err(|e| e.to_string())?;
         Ok(KeyResult::handled())
     }
 }

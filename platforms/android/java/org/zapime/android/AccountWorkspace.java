@@ -28,6 +28,20 @@ final class AccountWorkspace {
     private static final String INDEX = "active-v1.json";
     private static final Object MONITOR = new Object();
     private static volatile Runnable changeListener;
+    // These listeners only repaint already open lists. A pull is not a
+    // workspace switch and must never restart an editor or its composition.
+    interface DataListener { void applied(File root); }
+    private static final java.util.Set<DataListener> dataListeners = new java.util.HashSet<>();
+    static void observeData(DataListener listener) { dataListeners.add(listener); }
+    static void stopObservingData(DataListener listener) { dataListeners.remove(listener); }
+    static void dataApplied(String root) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            File workspace = new File(root);
+            for (DataListener listener : new java.util.ArrayList<>(dataListeners)) {
+                if (dataListeners.contains(listener)) listener.applied(workspace);
+            }
+        });
+    }
     private static volatile Snapshot cached;
     private static File cachedDirectory;
 

@@ -6,10 +6,15 @@ tools="$ANDROID_HOME/build-tools/35.0.0"
 platform="$ANDROID_HOME/platforms/android-36/android.jar"
 output=$1
 config=$2
+host=platforms/android
+if [[ $# -eq 3 && "$3" == --previous-host ]]; then
+  [[ "$GITHUB_ACTIONS" == true && "$config" == - ]]
+  host=target/previous-host/platforms/android
+fi
 config_args=()
 if [[ "$config" != - ]]; then config_args=(--config "$config"); fi
 mkdir -p "$output/classes" "$output/dex"
-python3 scripts/android_account_login_config.py platforms/android/AndroidManifest.xml "$output/AndroidManifest.xml" \
+python3 scripts/android_account_login_config.py "$host/AndroidManifest.xml" "$output/AndroidManifest.xml" \
   "$output/generated/org/zapime/android/AccountLoginDeployment.java" "${config_args[@]}"
 python3 - "$output/AndroidManifest.xml" <<'PY'
 import sys
@@ -25,10 +30,10 @@ ET.SubElement(manifest.getroot(), "instrumentation", {
 })
 manifest.write(sys.argv[1], encoding="utf-8", xml_declaration=True)
 PY
-"$tools/aapt2" compile --dir platforms/android/res -o "$output/resources.zip"
+"$tools/aapt2" compile --dir "$host/res" -o "$output/resources.zip"
 "$tools/aapt2" link -o "$output/source-only.apk" --manifest "$output/AndroidManifest.xml" -I "$platform" \
   "$output/resources.zip" -A "$output/assets" --java "$output/generated"
-find platforms/android/java "$output/generated" -name '*.java' > "$output/java-sources.txt"
+find "$host/java" "$output/generated" -name '*.java' > "$output/java-sources.txt"
 printf '%s\n' platforms/android/oidc-probe/java/{EnrollmentVaultProbe,ConsentStoreProbe,ForegroundSyncProbe,DefaultNetworkProbe}.java >> "$output/java-sources.txt"
 javac -source 8 -target 8 -encoding UTF-8 -classpath "$platform" -d "$output/classes" @"$output/java-sources.txt"
 jar cf "$output/classes.jar" -C "$output/classes" .
@@ -39,7 +44,7 @@ cp target/x86_64-linux-android/release/libzapime_core.so "$output/lib/x86_64/"
 (cd "$output" && zip -q -0 source-only.apk lib/x86_64/libzapime_core.so)
 "$tools/zipalign" -P 16 -f 4 "$output/source-only.apk" "$output/aligned.apk"
 
-if [[ $# -eq 3 ]]; then
+if [[ $# -eq 3 && "$3" != --previous-host ]]; then
   helper=$3
   mkdir -p "$helper/classes"
   cat > "$helper/AndroidManifest.xml" <<'XML'
