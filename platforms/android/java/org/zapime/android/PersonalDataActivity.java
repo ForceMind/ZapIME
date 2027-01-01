@@ -41,7 +41,7 @@ public final class PersonalDataActivity extends Activity {
         worker.execute(()->{try {ResourceInstaller.prepare(this,workspace);handle=NativeCore.open(workspace.getAbsolutePath(),false);if(handle==0)throw new IOException("open_failed");refresh();}catch(Exception|LinkageError error){message("资料打开失败，请重新进入。");}});
     }
     private void message(String value){main.post(()->{if(!closed)status.setText(value);});}
-    private JSONObject request(JSONObject input)throws Exception {if(handle==0)throw new IOException("not_ready");if(!workspace.equals(AccountWorkspace.activeRoot(this)))throw new IOException("workspace_changed");JSONObject result=new JSONObject(NativeCore.request(handle,input.toString()));if(result.has("error"))throw new IOException(result.optString("error"));if("personal_edit".equals(input.optString("op")))ForegroundSync.dataChanged();return result;}
+    private JSONObject request(JSONObject input)throws Exception {if(handle==0)throw new IOException("not_ready");if(!workspace.equals(AccountWorkspace.activeRoot(this)))throw new IOException("workspace_changed");JSONObject result=new JSONObject(NativeCore.request(handle,input.toString()));if(result.has("error"))throw new IOException(result.optString("error"));if("personal_edit".equals(input.optString("op")))ForegroundSync.dataChanged(this);return result;}
     private void refresh()throws Exception {
         JSONArray records=request(new JSONObject().put("op","personal_reload")).getJSONArray("records");
         main.post(()->{if(closed)return;rows.removeAllViews();status.setText("已保存 "+records.length()+" 条 · 本机数据");

@@ -149,7 +149,11 @@ public final class ZapInputMethodService extends InputMethodService {
     private void refreshTheme() {
         if(body!=null&&theme.dark!=KeyboardTheme.load(this).dark){setInputView(onCreateInputView());try{send(new JSONObject().put("op","view"),null);}catch(JSONException ignored){}}
     }
-    @Override public void onStartInputView(EditorInfo info,boolean restarting){super.onStartInputView(info,restarting);refreshTheme();learning.beginEditor(EnglishLearningEligibility.allows(info,privateSession));resumeRanking(info);rebindCandidateRail(info);}
+    @Override public void onStartInputView(EditorInfo info,boolean restarting){
+        super.onStartInputView(info,restarting);
+        if(!privateSession && !restarting) BackgroundSyncJob.keyboardShown(getApplicationContext());
+        refreshTheme();learning.beginEditor(EnglishLearningEligibility.allows(info,privateSession));resumeRanking(info);rebindCandidateRail(info);
+    }
     /** Draw only a proven cached view after Android replaces our InputView. Never edit the app or core. */
     private void rebindCandidateRail(EditorInfo info) {
         JSONObject saved=latestCandidateView;

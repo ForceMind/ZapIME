@@ -1,5 +1,9 @@
 # ZapIME 项目执行状态
 
+## 2027-01-01 UTC · Android 真实同步与后台调度
+
+从 `baaafe9` 接续。A1 的客户端及站点前置核对、A2 独立准备与尚缺的真机证据见[执行记录](ANDROID_ROADMAP.md#执行记录)。不修改现有日常账户或服务器配置。
+
 ## 2026-12-31 Android 优先
 
 17:49 UTC · [PR #159](https://github.com/ForceMind/ZapIME/pull/159) 源码 `1ffbd39`，dev.3 个人 ARM64 包完成本机固定开发签名与内容回读。API 28/35/36 模拟器输入、语音、账号及同签升级结果、首次试用与签名边界见[本轮记录](ANDROID_ROADMAP.md#执行记录)。尚无该版本的手机马达、自然语音、固定签名连续两版实装及真实 Windows ↔ Android 同步结论。
