@@ -65,7 +65,7 @@ with offline_product(adb, output):
         probe("previous")
         select(system)
         run("install", "-r", "target/android-personal/x86_64.apk")
-        if "versionCode=5 " not in run("shell", "dumpsys", "package", package):
+        if "versionCode=6 " not in run("shell", "dumpsys", "package", package):
             raise SystemExit("Missing new version")
         if ime not in run("shell", "ime", "list", "-s").splitlines():
             raise SystemExit("Lost IME enablement during upgrade")
@@ -84,4 +84,4 @@ with offline_product(adb, output):
     finally:
         select(system)
         run("pull", files + ".", str(output))
-    print("PASS A0 upgrade 2 -> 5 with enabled keyboard, retained layout and home trial")
+    print("PASS A0 upgrade 2 -> 6 with enabled keyboard, retained layout and home trial")

@@ -79,6 +79,12 @@ A9 再做指令写作、改写、纠错、翻译、精简和整句 AI 候选。�
 
 | 阶段 | 事实与证据 | 下一步 |
 | --- | --- | --- |
+| 九键体验反馈 | 在 dev.5 同一份拼音库上用合成按键重放。九键 `5468` 首选「今天」，反馈词排第 4，锁定 `ji` 后排第 1，还能进入长候选。未读取手机输入记录，实际按法未知。 | dev.6 修正六个易误推荐词及其组合，保留全键与个人条目。仅在自动推荐阶段筛选，不按词频批量删除。 |
+| 九键本机回归 | 新增三项回归在旧代码均失败。修正后离线输入 14 项、排序 19 项通过。同一完整词库复测 `5468` 仍首选「今天」，锁定 `ji` 后为「奇偶」及 `ji'ou`，长串 `546864` 不再推荐反馈词的组合，`64426` 首选「你好」。 | 现有 Android 验收增加系统键盘、编辑器拼音与空格提交断言。 |
+| dev.6 首轮 CI | [PR #161](https://github.com/ForceMind/ZapIME/pull/161) 源码 `daea4e6`。[API 35 VoiceKey](https://github.com/ForceMind/ZapIME/actions/runs/53287349977/job/165024648683) 在隔离准备时 adb 离线，清理命令也失败。[API 35 配置重启](https://github.com/ForceMind/ZapIME/actions/runs/53287349754/job/165025659439) 一次隐藏、两次 restart，报告 `interrupted_not_same_editor`，设置恢复和服务退出已通过。 | 仅重跑这两项。保留失败证据，不能将后续通过视作已根治间歇中断。 |
+| dev.6 CI 复核 | 2027-01-02 11:13 UTC，`daea4e6` 触发的 8 组工作流全部通过，含[共享核心](https://github.com/ForceMind/ZapIME/actions/runs/53287349772)、[Android](https://github.com/ForceMind/ZapIME/actions/runs/53287349801)、[候选复验](https://github.com/ForceMind/ZapIME/actions/runs/53287349754)和[语音复验](https://github.com/ForceMind/ZapIME/actions/runs/53287349977)。API 28、35、36 临时模拟器同签 2 → 6，系统输入、读音、空格、退出与现有离线语音通过。 | 未变更工作流。本分支未触发双站登录专项。未测 S25，未实施长按语音新交互或直接振动。 |
+| S25 / Android 16 | dev.5 的按键触感只请求系统键盘反馈。调用返回值不能证明马达动作，手机实际开关与触感尚未核对。 | 直接振动涉及新增权限，待机主确认。不得绕过系统或应用关闭状态。 |
+| 语音手势 | [录制、插入与编辑效果图](design/ANDROID_UI.md#语音手势效果图)待视觉确认，尚未更改录音和上屏行为。 | 视觉确认后出交互线稿，交互确认后再开发。A1 真机进度独立保留。 |
 | dev.5 验收 | 2027-01-01 05:53 UTC，`1807525` 的 9 组 Actions 通过。[共享核心](https://github.com/ForceMind/ZapIME/actions/runs/53095176056/job/164415431656) Windows 路径、全键、九键及整页回滚断言通过，另有 Linux 与 macOS 结果。[Android 原生输入](https://github.com/ForceMind/ZapIME/actions/runs/53095175951)、[候选](https://github.com/ForceMind/ZapIME/actions/runs/53095175975)、[VoiceKey 专项](https://github.com/ForceMind/ZapIME/actions/runs/53095175997)及[三档内置账号、双站与系统选择器](https://github.com/ForceMind/ZapIME/actions/runs/53095175935)通过。API 28 记录同签保留会话、进程退出后由系统任务接续、测试证书和站点清理。 | 验收使用合成资料与临时签名。未证明个人手机自然调度、锁屏、断网恢复、资料页草稿保持和真实跨端同步。 |
 | dev.5 首轮 CI | `5cb7b7f` 的 [Android 输入](https://github.com/ForceMind/ZapIME/actions/runs/53093351219) 与[账号 API 28](https://github.com/ForceMind/ZapIME/actions/runs/53093351168/job/164409733367)通过。API 35 临时 HTTPS 无法解析，API 36 双站注册遇 adb 命令失败。[候选 API 35](https://github.com/ForceMind/ZapIME/actions/runs/53093351239/job/164411028354)切换设置时观察到隐藏，不能证明同一编辑器连续。[VoiceKey 专项 API 36](https://github.com/ForceMind/ZapIME/actions/runs/53093351148/job/164410555892)在 adb root 阶段中断且清理命令失败。 | 保留失败，未签发该提交。修正 Windows 路径后由 `1807525` 复验，合成互通已在同一输入会话验证新增、选择、编辑与删除，临时库已清理。 |
 | A1/A2 Windows 路径回归 | `5cb7b7f` 的[共享核心 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/53093351214/job/164409733555)中全键、九键两个已打开会话断言失败。Linux、macOS 通过。Windows 临时库用同一文件的不同写法复现了数据可见而通知缺失。现改用已打开数据库的规范路径，增加别名回归，原断言保留，本机 36 项通过。 | 同步到分支并在新提交上重新验证，不认定首轮 Windows 通过。 |
@@ -103,6 +109,7 @@ A9 再做指令写作、改写、纠错、翻译、精简和整句 AI 候选。�
 
 | 源码 | versionName / versionCode | APK SHA-256 | v3 签名证书 SHA-256 |
 | --- | --- | --- | --- |
+| daea4e6 个人版 | 0.1.0-dev.6 / 6 | `81059b7c1f2d989712d76049783d59ba655a16b804cf8f98ee46d80ba2a0cc08` | `a1e6daf80b424efba04be3537e6d99a3f3734114d4b73939aa3d3c35b0be595c` |
 | 1807525 个人版 | 0.1.0-dev.5 / 5 | `6e73a37da2fb659943e7a590eb8c1262e21cdc1602223036d8c7232e62452e75` | `a1e6daf80b424efba04be3537e6d99a3f3734114d4b73939aa3d3c35b0be595c` |
 | ba53bab 个人版 | 0.1.0-dev.4 / 4 | `6629cefc4c89cbfe3fc1608a2f5139d837e9b6d6ece3901e3776b916beaa89ef` | `a1e6daf80b424efba04be3537e6d99a3f3734114d4b73939aa3d3c35b0be595c` |
 | 1ffbd39 个人版 | 0.1.0-dev.3 / 3 | `d3cb501cbb27788559b6b8a703140ed2f71bdb68a7ae0a941718f2f7e89f8977` | `a1e6daf80b424efba04be3537e6d99a3f3734114d4b73939aa3d3c35b0be595c` |
@@ -111,16 +118,22 @@ A9 再做指令写作、改写、纠错、翻译、精简和整句 AI 候选。�
 
 ### 个人体验包与语音
 
-本轮安装文件为 `target/verified/ZapIME-0.1.0-dev.5-arm64-v8a-1807525.apk`，188,073,300 字节，ARM64。来自 [Android 53095175951](https://github.com/ForceMind/ZapIME/actions/runs/53095175951) 的个人版产物 18383254186，已验证归档及构建日志中的原 APK 摘要。后台服务声明、刷新逻辑和内置 X-ASR 已核对。签发后逐项核对 528 个内容条目、内置词库、语音文件与许可证。Build Tools 35 验证 API 28–36 的 v3 单签、16 KiB 对齐、包名、图标和版本。与 dev.3 和 dev.4 个人包证书一致，未上传本机签名包或签名材料。dev.4 来自 [53088373223](https://github.com/ForceMind/ZapIME/actions/runs/53088373223) 的 18381238266，dev.3 来自 [53005323869](https://github.com/ForceMind/ZapIME/actions/runs/53005323869) 的 18345878896。
+本轮安装文件为 `target/verified/ZapIME-0.1.0-dev.6-arm64-v8a-daea4e6.apk`，188,073,300 字节，ARM64。来自 [Android 53287349801](https://github.com/ForceMind/ZapIME/actions/runs/53287349801) 的个人版产物 18461073754，已匹配源码、归档摘要与原 APK 摘要。本机签署后核对 528 个条目、内置词库、图标、X-ASR 与许可，验证包名、版本、16 KiB 对齐与 v3 单签。开发证书与 dev.5 相同，未上传私钥或本机签名包。真机覆盖和振动仍待机主核对。
+
+此前的 `target/verified/ZapIME-0.1.0-dev.5-arm64-v8a-1807525.apk` 来自 [Android 53095175951](https://github.com/ForceMind/ZapIME/actions/runs/53095175951) 的个人版产物 18383254186。已验证归档及构建日志中的原 APK 摘要。后台服务声明、刷新逻辑和内置 X-ASR 已核对。签发后逐项核对 528 个内容条目、内置词库、语音文件与许可证。Build Tools 35 验证 API 28–36 的 v3 单签、16 KiB 对齐、包名、图标和版本。与 dev.3 和 dev.4 个人包证书一致。dev.4 来自 [53088373223](https://github.com/ForceMind/ZapIME/actions/runs/53088373223) 的 18381238266，dev.3 来自 [53005323869](https://github.com/ForceMind/ZapIME/actions/runs/53005323869) 的 18345878896。
 
 后续保持原包名并递增 versionCode。签名使用当前 Windows 用户保护的 Android 开发专用 PKCS#12，解锁信息由 DPAPI 保护。签名前按上表核对证书指纹，签后复核开发包来源、内容与签名。普通 CI 的临时签名只证明升级流程，不用于本机渠道。验收区分模拟器同签升级、个人版签后回读和手机两版实装。
 
 
 机主要求安装后自动准备引擎。只在 A0 个人开发包增加已锁定的 X-ASR 中文和英语流式模型、许可证和来源声明。普通开发包仍不含语音权重。启动时由语音线程准备，复用本机校验与中断恢复，不改已有引擎选择，不申请录音权限，不访问网络。体验包须验证除了该受控资源以外所有内容与普通包一致，并检查就绪状态和语音回归。禁止把临时签名包当作固定签名更新提供。
 
+### S25 键盘核对
+
+在空白便签选九键，按 `5468` 后点左侧 `ji`，核对读音与候选，空格应选中可见首项。个人词、置顶和已有学习会影响排序。触感另核对闪电「键盘与反馈设置 → 轻触震动」、[三星系统振动与振动强度](https://www.samsung.com/levant/support/mobile-devices/sounds-vibrations-and-notifications-on-your-samsung-galaxy-devices/)及同机其他输入法的实际反馈。无需提交按键正文或截图。
+
 ### 手机配合步骤
 
-1. 从系统「应用信息」和首页底部核对版本。已装固定签名 dev.3 或 dev.4 时直接覆盖安装个人 dev.5，遇签名不兼容则停止，不卸载、不清库。核对输入法是否仍启用、键盘模式、登录和资料是否保留。
+1. 从系统「应用信息」和首页底部核对版本。已装固定签名 dev.3、dev.4 或 dev.5 时直接覆盖安装个人 dev.6，遇签名不兼容则停止，不卸载、不清库。核对输入法是否仍启用、键盘模式、登录和资料是否保留。
 2. 确认测试空间没有真实短语或未处理资料，使用同一测试身份登录。手机仅开启「常用短语」，其他类别不勾选。已有个人会话或类别不能直接替换；先约定测试范围。
 3. 电脑确认新增合成短语后，先将闪电主应用留在前台，记下到达时机。进入「我的资料 → 管理资料与备份」核对短语，使用全键中文键盘在空白便签输入约定短码，再选中目标候选。列表、键盘面板和短码候选分别记录。仅手动刷新后才到达时单列。
 4. 在「管理资料与备份」选中原短语，只改正文为约定的乙，保留短码并点击「保存到本机」。回到「账号与同步」观察进度。等电脑核对并删除合成记录后再检查消失和重开。回报用例号、是否自动、是否重复和错误类别即可。

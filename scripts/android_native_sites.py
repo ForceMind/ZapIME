@@ -362,7 +362,7 @@ def exercise(folder, report, api, adb, *, route=tunnel, verify=guard, package=No
                 require("versionCode=2 " in adb.shell("dumpsys", "package", MAIN_PACKAGE), "previous_version")
                 stage("upgrade_signed_in")
                 adb.run("install", "-r", "-t", str(package), timeout=60)
-                require("versionCode=5 " in adb.shell("dumpsys", "package", MAIN_PACKAGE), "new_version")
+                require("versionCode=6 " in adb.shell("dumpsys", "package", MAIN_PACKAGE), "new_version")
                 home("账号与同步")
                 visible("已登录")
                 visible(a)

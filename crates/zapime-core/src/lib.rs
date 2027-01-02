@@ -35,6 +35,13 @@ enum CommitSource {
     SavedData,
 }
 
+// 数字键的多音歧义会把这些词及其整句组合带到普通输入的首屏。
+// 只影响九键自动推荐。全键和用户明确保存的词、短语及置顶规则仍可用。
+fn omit_grid_suggestion(word: &str) -> bool {
+    const TERMS: [&str; 6] = ["妓女", "妓院", "嫖妓", "嫖娼", "卖淫", "婊子"];
+    TERMS.iter().any(|term| word.contains(term))
+}
+
 impl InputSession {
     /// 调用方在后台准备资源后创建；返回后按键处理无网络与资源下载。
     pub fn open(
@@ -192,10 +199,21 @@ impl InputSession {
                     // 标点隐式提交也使用用户看见的首选；部分候选继续由原引擎处理。
                     let visible = self.visible_candidate_index(request);
                     let index = visible.unwrap_or(0);
-                    if (self.ranking.applied() || visible.is_some())
-                        && self.display_answers_key(index)
+                    let hidden = byte.is_ascii_punctuation() && self.hidden_grid_default();
+                    if hidden
+                        || ((self.ranking.applied() || visible.is_some())
+                            && self.display_answers_key(index))
                     {
-                        let (mut selected, source) = self.select_display(index);
+                        // MSIME 的标点路径默认选引擎第 0 行，即使该行没有展示。
+                        // 没有可完整上屏的推荐时保留原码，避免自动拼回隐藏词。
+                        let (mut selected, source) = if hidden && !self.display_answers_key(index) {
+                            (
+                                self.engine.command(Command::CommitRaw),
+                                CommitSource::Engine,
+                            )
+                        } else {
+                            self.select_display(index)
+                        };
                         commit_source = source;
                         let punctuation = self.engine.punctuation(byte);
                         if let Some(text) = punctuation.commit {
@@ -223,6 +241,8 @@ impl InputSession {
                     let (result, source) = self.select_display(index);
                     commit_source = source;
                     result
+                } else if command == Command::CommitCandidate && self.hidden_grid_default() {
+                    self.engine.command(Command::CommitRaw)
                 } else {
                     self.engine.command(command)
                 }
@@ -335,13 +355,26 @@ impl InputSession {
         self.view(result, commit_source)
     }
 
+    fn hidden_grid_default(&self) -> bool {
+        self.engine.grid_composing()
+            && self
+                .engine
+                .snapshot()
+                .candidates
+                .first()
+                .is_some_and(|w| omit_grid_suggestion(&w.word))
+    }
+
     // 自定义条目只在整段编码精确匹配时覆盖；其余拼音解码继续走原引擎。
     fn base_display_candidates(&self) -> Vec<(String, Option<usize>)> {
         let snapshot = self.engine.snapshot();
+        let grid = self.engine.grid_composing();
         let mut rows: Vec<_> = snapshot
             .candidates
             .iter()
             .enumerate()
+            // 先枚举再过滤，保留引擎原始索引供重排、过期点击校验和选词。
+            .filter(|(_, w)| !grid || !omit_grid_suggestion(&w.word))
             .map(|(i, w)| (w.word.clone(), Some(i)))
             .collect();
         if snapshot.editing_text.is_empty() {
@@ -349,7 +382,7 @@ impl InputSession {
             return rows;
         }
         let matches = |code: &str| {
-            if self.engine.grid_composing() {
+            if grid {
                 nine_key_matches(code, &snapshot.preedit)
             } else {
                 code == snapshot.editing_text || code == snapshot.normalized_segmentation
@@ -420,7 +453,24 @@ impl InputSession {
 
     fn view(&self, result: KeyResult, source: CommitSource) -> Value {
         let snapshot = self.engine.snapshot();
-        let rows = self.display_candidates();
+        let mut rows = self.base_display_candidates();
+        // 引擎读音来自原第 0 行。该行被移除时只采用与按键及锁定读音完全
+        // 一致的拼音，否则回退到字母组。后台纯重排不能改写已显示的组字。
+        let reading = if self.engine.grid_composing()
+            && snapshot
+                .candidates
+                .first()
+                .is_some_and(|w| omit_grid_suggestion(&w.word))
+        {
+            rows.first()
+                .and_then(|(_, index)| *index)
+                .and_then(|index| snapshot.candidates.get(index))
+                .filter(|w| !w.fuzzy && nine_key_matches(&w.canonical_pinyin, &snapshot.preedit))
+                .map_or("", |w| w.canonical_pinyin.as_str())
+        } else {
+            snapshot.nine_key_reading.as_str()
+        };
+        self.ranking.reorder(&mut rows);
         // A candidate rule may only reorder an existing engine row. Keep that
         // row's engine identity; injected dictionary/snippet/rule text has no
         // engine index and is saved data, even if its text happens to match.
@@ -446,7 +496,7 @@ impl InputSession {
             "private": self.private,
             "layout": if self.nine_key {"nine_key"} else {"qwerty"},
             "spellings": snapshot.nine_key_spellings,
-            "reading": snapshot.nine_key_reading
+            "reading": reading
         })
     }
 }

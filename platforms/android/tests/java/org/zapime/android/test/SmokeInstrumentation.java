@@ -148,11 +148,24 @@ public final class SmokeInstrumentation extends Instrumentation {
         Rect r=bounds("九键 2");Bitmap bitmap=automation.takeScreenshot();if(bitmap==null)throw new Exception("Palette screenshot unavailable");
         try{int color=bitmap.getPixel(r.left+8,r.top+8);for(int shift:new int[]{0,8,16})if(Math.abs(((color>>shift)&255)-((expected>>shift)&255))>5)throw new Exception("Keyboard palette did not change");}finally{bitmap.recycle();}
     }
+    private void nineKeySuggestionAcceptance() throws Exception {
+        stage="nine_key_suggestions";
+        for(char digit:"5468".toCharArray())click("九键 "+digit);
+        waitFor("今天",true);
+        if(find("妓女",true)!=null)throw new Exception("Unexpected grid suggestion");
+        click("九键读音 ji");
+        requireEditor("ji'ou","nine_key_filtered_reading");
+        waitFor("奇偶",true);
+        if(find("妓女",true)!=null)throw new Exception("Unexpected locked grid suggestion");
+        click("空格");requireEditor("奇偶","nine_key_filtered_space");
+        click("⌫");click("⌫");requireEditor("","nine_key_filtered_cleanup");
+    }
     private void appearanceAcceptance(Intent probe) throws Exception {
         stage="appearance_settings";
         click("probe-open-settings",true);Thread.sleep(350);
         reveal("键盘与反馈设置");click("键盘与反馈设置");click("键盘主题 light",false);click("按键震动开关",false);waitFor("返回",true);click("返回");
         probe.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);getContext().startActivity(probe);click("probe-normal");waitFor("⚡ 闪电 · 离线");click("切换九键");waitFor("九键 6",true);requireKeyColor(0xffffffff);screenshot("nine-key-light.png");
+        nineKeySuggestionAcceptance();
         click("九键 6");click("九键 4");click("重输");requireEditor("","nine_key_retype");click("，");click("。");click("？");click("！");requireEditor("，。？！","punctuation_rail");
         click("表情");click("😀");requireEditor("，。？！😀","emoji_commit");click("⌫");requireEditor("，。？！","emoji_delete");click("❤️");requireEditor("，。？！❤️","heart_commit");click("⌫");requireEditor("，。？！","delete_heart_grapheme");click("返回");
         click("光标编辑");click("全选");click("复制");click("→");click("粘贴");requireEditor("，。？！，。？！","explicit_copy_paste");click("返回");
