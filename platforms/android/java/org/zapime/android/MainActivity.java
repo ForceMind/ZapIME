@@ -118,7 +118,7 @@ public final class MainActivity extends Activity {
         Ui.addButton(page, account);
         boolean builtin=syncConfig!=null&&syncConfig.builtin();
         if(!builtin){legacyConnection=Ui.button(this,"服务器与设备连接",Ui.BG,false);legacyConnection.setOnClickListener(v->startActivity(new Intent(this,SyncActivity.class)));Ui.addButton(page,legacyConnection);}
-        TextView note=Ui.text(this,"开发验证版 0.1.0-dev.5 · 拼音输入始终离线\n在账号与同步中选择需要同步的资料。",12,Ui.MUTED);note.setPadding(0,Ui.dp(this,20),0,Ui.dp(this,4));page.addView(note);
+        TextView note=Ui.text(this,"开发验证版 0.1.0-dev.6 · 拼音输入始终离线\n在账号与同步中选择需要同步的资料。",12,Ui.MUTED);note.setPadding(0,Ui.dp(this,20),0,Ui.dp(this,4));page.addView(note);
         Button legal = Ui.button(this,"",Ui.BG,false); legal.setText("开源许可与来源"); legal.setOnClickListener(v -> {
             try (java.io.InputStream in = getAssets().open("NOTICE.txt")) {
                 java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(); byte[] buffer = new byte[8192]; int count; while ((count = in.read(buffer)) != -1) bytes.write(buffer,0,count); String text = new String(bytes.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);

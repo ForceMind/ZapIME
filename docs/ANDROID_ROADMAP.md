@@ -79,6 +79,10 @@ A9 再做指令写作、改写、纠错、翻译、精简和整句 AI 候选。�
 
 | 阶段 | 事实与证据 | 下一步 |
 | --- | --- | --- |
+| 九键体验反馈 | 在 dev.5 同一份拼音库上用合成按键重放。九键 `5468` 首选「今天」，反馈词排第 4，锁定 `ji` 后排第 1，还能进入长候选。未读取手机输入记录，实际按法未知。 | dev.6 修正六个易误推荐词及其组合，保留全键与个人条目。仅在自动推荐阶段筛选，不按词频批量删除。 |
+| 九键本机回归 | 新增三项回归在旧代码均失败。修正后离线输入 14 项、排序 19 项通过。同一完整词库复测 `5468` 仍首选「今天」，锁定 `ji` 后为「奇偶」及 `ji'ou`，长串 `546864` 不再推荐反馈词的组合，`64426` 首选「你好」。 | 现有 Android 验收增加真实键盘、编辑器拼音与空格提交断言。待 CI、同签包与手机验证。 |
+| S25 / Android 16 | dev.5 的按键触感只请求系统键盘反馈。调用返回值不能证明马达动作，手机实际开关与触感尚未核对。 | 直接振动涉及新增权限，待机主确认。不得绕过系统或应用关闭状态。 |
+| 语音手势 | [录制、插入与编辑效果图](design/ANDROID_UI.md#语音手势效果图)待视觉确认，尚未更改录音和上屏行为。 | 视觉确认后出交互线稿，交互确认后再开发。A1 真机进度独立保留。 |
 | dev.5 验收 | 2027-01-01 05:53 UTC，`1807525` 的 9 组 Actions 通过。[共享核心](https://github.com/ForceMind/ZapIME/actions/runs/53095176056/job/164415431656) Windows 路径、全键、九键及整页回滚断言通过，另有 Linux 与 macOS 结果。[Android 原生输入](https://github.com/ForceMind/ZapIME/actions/runs/53095175951)、[候选](https://github.com/ForceMind/ZapIME/actions/runs/53095175975)、[VoiceKey 专项](https://github.com/ForceMind/ZapIME/actions/runs/53095175997)及[三档内置账号、双站与系统选择器](https://github.com/ForceMind/ZapIME/actions/runs/53095175935)通过。API 28 记录同签保留会话、进程退出后由系统任务接续、测试证书和站点清理。 | 验收使用合成资料与临时签名。未证明个人手机自然调度、锁屏、断网恢复、资料页草稿保持和真实跨端同步。 |
 | dev.5 首轮 CI | `5cb7b7f` 的 [Android 输入](https://github.com/ForceMind/ZapIME/actions/runs/53093351219) 与[账号 API 28](https://github.com/ForceMind/ZapIME/actions/runs/53093351168/job/164409733367)通过。API 35 临时 HTTPS 无法解析，API 36 双站注册遇 adb 命令失败。[候选 API 35](https://github.com/ForceMind/ZapIME/actions/runs/53093351239/job/164411028354)切换设置时观察到隐藏，不能证明同一编辑器连续。[VoiceKey 专项 API 36](https://github.com/ForceMind/ZapIME/actions/runs/53093351148/job/164410555892)在 adb root 阶段中断且清理命令失败。 | 保留失败，未签发该提交。修正 Windows 路径后由 `1807525` 复验，合成互通已在同一输入会话验证新增、选择、编辑与删除，临时库已清理。 |
 | A1/A2 Windows 路径回归 | `5cb7b7f` 的[共享核心 Windows 作业](https://github.com/ForceMind/ZapIME/actions/runs/53093351214/job/164409733555)中全键、九键两个已打开会话断言失败。Linux、macOS 通过。Windows 临时库用同一文件的不同写法复现了数据可见而通知缺失。现改用已打开数据库的规范路径，增加别名回归，原断言保留，本机 36 项通过。 | 同步到分支并在新提交上重新验证，不认定首轮 Windows 通过。 |

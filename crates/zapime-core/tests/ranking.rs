@@ -189,6 +189,124 @@ fn punctuation_commits_visible_ranked_candidate_and_wrong_id_is_rejected() {
     assert_eq!(punctuation["preedit"], "");
 }
 
+const AMBIGUOUS_GRID: &str = "
+    CREATE TABLE tbl_2_j(key TEXT,jp TEXT,value TEXT,weight INTEGER);
+    INSERT INTO tbl_2_j VALUES('ji''nv','jn','妓女',84850);
+    INSERT INTO tbl_2_j VALUES('ji''nv','jn','继女',1160);
+    INSERT INTO tbl_2_j VALUES('ji''nu','jn','激怒',15910);
+    INSERT INTO tbl_2_j VALUES('ji''mu','jm','积木',30000);
+    INSERT INTO tbl_2_j VALUES('jin''tian','jt','今天',120000);
+    CREATE TABLE tbl_3_j(key TEXT,jp TEXT,value TEXT,weight INTEGER);
+    INSERT INTO tbl_3_j VALUES('ji''nv''ni','jnn','妓女你',80000);";
+
+fn grid_ji(session: &mut InputSession) -> Value {
+    session.request(&json!({"op":"layout","name":"nine_key"}));
+    let view = type_code(session, "5468");
+    assert!(!view["candidates"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("妓女")));
+    let ji = view["spellings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|s| s == "ji")
+        .unwrap();
+    session.request(&json!({"op":"nine_spelling","index":ji,"generation":view["generation"]}))
+}
+
+#[test]
+fn nine_key_exclusions_preserve_engine_ids_ranking_and_commits() {
+    for mode in ["tap", "space", "punctuation"] {
+        let (_dir, mut session) = fixture_with_rows(false, AMBIGUOUS_GRID);
+        let view = grid_ji(&mut session);
+        let rows = view["candidates"].as_array().unwrap();
+        assert_eq!(rows[0], "积木");
+        assert_eq!(view["reading"], "ji'mu");
+        assert!(
+            rows.contains(&json!("积木")) && rows.contains(&json!("继女")),
+            "{view}"
+        );
+        assert!(!rows.contains(&json!("妓女")));
+        assert!(!view["candidate_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("engine:0")));
+        assert!(!view["ranking"]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["text"] == "妓女"));
+        let stale = session.request(&json!({"op":"select","composition_revision":view["composition_revision"],"id":"engine:0"}));
+        assert_eq!(stale["error"], "stale_candidate_id");
+        let action = match mode {
+            "tap" => {
+                let ranked = session.request(&reverse_request(&view));
+                assert_eq!(ranked["ranking"]["applied"], true, "{ranked}");
+                assert_eq!(ranked["reading"], view["reading"]);
+                json!({"op":"select","composition_revision":view["composition_revision"],"id":view["candidate_ids"][0]})
+            }
+            "space" => json!({"op":"command","name":"CommitCandidate"}),
+            _ => json!({"op":"key","text":","}),
+        };
+        let result = session.request(&action);
+        let mark = if mode == "punctuation" { "，" } else { "" };
+        assert_eq!(
+            result["commit"],
+            format!("{}{mark}", rows[0].as_str().unwrap())
+        );
+        assert_eq!(result["preedit"], "");
+    }
+}
+
+#[test]
+fn nine_key_exclusions_cover_compounds_but_respect_explicit_words() {
+    let (_dir, mut session) = fixture_with_rows(false, AMBIGUOUS_GRID);
+    let typed = type_code(&mut session, "jinv");
+    assert!(typed["candidates"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("妓女")));
+    session.request(&json!({"op":"reset"}));
+    session.request(&json!({"op":"layout","name":"nine_key"}));
+    let longer = type_code(&mut session, "546864");
+    assert!(!longer["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v.as_str().unwrap().contains("妓女")));
+    session.request(&json!({"op":"reset"}));
+    let edit = json!({"op":"personal_edit","id":uuid::Uuid::new_v4(),"operation_id":uuid::Uuid::new_v4(),
+        "expected_revision":0,"content":{"type":"candidate_rule","scheme":"pinyin","code":"jinv","text":"妓女","position":1}});
+    assert!(session.request(&edit).get("error").is_none());
+    let view = type_code(&mut session, "5468");
+    assert_eq!(view["candidates"][0], "妓女");
+    let result = session.request(&json!({"op":"command","name":"CommitCandidate"}));
+    assert_eq!(result["commit"], "妓女");
+    assert_eq!(result["commit_source"], "saved_data");
+}
+
+#[test]
+fn nine_key_no_visible_candidate_never_commits_hidden_default() {
+    for (command, expected) in [
+        (json!({"op":"command","name":"CommitCandidate"}), "5468"),
+        (json!({"op":"key","text":"."}), "5468。"),
+    ] {
+        let (_dir, mut session) = fixture_with_rows(
+            true,
+            "CREATE TABLE tbl_2_j(key TEXT,jp TEXT,value TEXT,weight INTEGER);
+             INSERT INTO tbl_2_j VALUES('ji''nv','jn','妓女',84850);",
+        );
+        session.request(&json!({"op":"layout","name":"nine_key"}));
+        let view = type_code(&mut session, "5468");
+        assert_eq!(view["candidates"], json!([]));
+        assert_eq!(view["reading"], "");
+        let result = session.request(&command);
+        assert_eq!(result["commit"], expected);
+        assert_eq!(result["preedit"], "");
+    }
+}
+
 #[test]
 fn nine_key_uses_engine_completeness_and_keeps_locked_reading() {
     let (_dir, mut session) = fixture(false);
